@@ -205,6 +205,10 @@ function parcelLoadJS(bundleId) {
   return import(distDir + (importMap[bundleId] || bundleId));
 }
 
+function parcelNodeRequire(name) {
+  return nodeRequire(distDir + name);
+}
+
 function parcelResolve(bundleId) {
   var name = importMap[bundleId] || bundleId;
   // In Node, bundles are referenced by their file URLs. Bundle ids are dist-root-relative, and
@@ -276,7 +280,7 @@ function parcelLoadCSS(bundleId, media) {
 
 parcelRequire.loadJS = parcelLoadJS;
 parcelRequire.load = parcelLoadJS;
-parcelRequire.nodeRequire = nodeRequire;
+parcelRequire.nodeRequire = parcelNodeRequire;
 parcelRequire.loadCSS = parcelLoadCSS;
 parcelRequire.resolve = parcelResolve;
 parcelRequire.extendImportMap = function (map) {

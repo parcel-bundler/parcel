@@ -653,11 +653,7 @@ impl RscModule {
 
   /// For a module that requires an async module synchronously, how the async module evaluator runs
   /// it (see `tla-runtime.js`).
-  pub(super) fn async_registration(
-    &self,
-    bundle_graph: &BundleGraph,
-    bundle: &Bundle,
-  ) -> Option<AsyncRegistration> {
+  pub(super) fn async_registration(&self, bundle_graph: &BundleGraph) -> Option<AsyncRegistration> {
     let RscModule::Resources {
       bundle: target_bundle,
       plan,
@@ -678,7 +674,7 @@ impl RscModule {
       // evaluation of its entry, and enters the original from here instead.
       format!(
         "module.bundle.nodeRequire({}).catch(()=>{{}});",
-        serde_json::to_string(&target_bundle.relative_specifier(bundle).unwrap()).unwrap()
+        serde_json::to_string(&target_bundle.name()).unwrap()
       )
     } else {
       String::new()
@@ -737,7 +733,6 @@ impl RscModule {
     dest: &mut W,
     should_optimize: bool,
     bundle_graph: &BundleGraph,
-    bundle: &Bundle,
   ) -> Result<(), DiagnosticList> {
     match self {
       RscModule::Empty { .. } => Ok(()),
@@ -788,7 +783,6 @@ impl RscModule {
         dest,
         should_optimize,
         bundle_graph,
-        bundle,
         *importer,
         *dependency,
         *runtime,
@@ -912,7 +906,6 @@ fn write_resources<W: std::fmt::Write>(
   dest: &mut W,
   should_optimize: bool,
   bundle_graph: &BundleGraph,
-  bundle: &Bundle,
   importer: AssetIndex,
   dependency: u32,
   runtime: AssetIndex,
@@ -975,7 +968,7 @@ fn write_resources<W: std::fmt::Write>(
     let mut css = Vec::new();
     for bundle_index in &plan.load_bundles {
       let load_bundle = &bundle_graph.bundles[*bundle_index as usize];
-      loads.push(js_bundle_load_expression(load_bundle, bundle));
+      loads.push(js_bundle_load_expression(load_bundle));
     }
     for url in &plan.client_css {
       // Start preloading CSS via React.
@@ -1024,7 +1017,7 @@ fn write_resources<W: std::fmt::Write>(
     {
       format!(
         "module.bundle.nodeRequire({})",
-        serde_json::to_string(&target_bundle.relative_specifier(bundle).unwrap())?
+        serde_json::to_string(&target_bundle.name())?
       )
     } else {
       format!("{}({})", require, original_id)

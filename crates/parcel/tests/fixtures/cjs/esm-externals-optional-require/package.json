@@ -1,4 +1,5 @@
 {
+  "type": "module",
   "targets": {
     "default": {
       "context": "node",

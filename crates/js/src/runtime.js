@@ -1,7 +1,7 @@
 /* global parcelRequireName, modules, localModules, mainEntry, entries, awaitedBundles, externals, manifest, distDir, publicUrl, bundleUrl */
 
-var require = createRequire(modules, localModules, externals, manifest, distDir, publicUrl, bundleUrl);
-function createRequire(modules, localModules, externals, manifest, distDir, publicUrl, bundleUrl) {
+var require = createRequire(modules, localModules, externals, manifest);
+function createRequire(modules, localModules, externals, manifest) {
   var queue;
   if (Array.isArray(globalThis[parcelRequireName])) {
     queue = globalThis[parcelRequireName];
@@ -132,6 +132,10 @@ function createRequire(modules, localModules, externals, manifest, distDir, publ
     return import(distDir + (importMap[bundleId] || bundleId));
   }
 
+  function parcelNodeRequire(name) {
+    return nodeRequire(distDir + name);
+  }
+
   function parcelResolve(bundleId) {
     var name = importMap[bundleId] || bundleId;
     // In Node, bundles are referenced by their file URLs. Bundle ids are dist-root-relative, and
@@ -202,7 +206,7 @@ function createRequire(modules, localModules, externals, manifest, distDir, publ
   }
 
   require.loadJS = parcelLoadJS;
-  require.nodeRequire = nodeRequire;
+  require.nodeRequire = parcelNodeRequire;
   require.load = parcelLoadJS;
   require.loadCSS = parcelLoadCSS;
   require.resolve = parcelResolve;

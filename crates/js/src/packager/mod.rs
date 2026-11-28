@@ -279,16 +279,6 @@ impl JsContent {
     )?;
 
     let mut first = !write_modules(&mut printer, modules)?;
-
-    let has_url_references = synthetic_assets.iter().any(|synthetic_asset| {
-      matches!(
-        synthetic_asset,
-        SyntheticAsset::Bundle {
-          kind: BundleShim::Url,
-          ..
-        }
-      )
-    });
     for synthetic_asset in synthetic_assets {
       if bundle.target.output_format == OutputFormat::Esmodule
         && matches!(
@@ -347,7 +337,6 @@ impl JsContent {
       rsc_server_entry,
       &externals,
       &sync_bundles,
-      has_url_references,
       &options.project_root,
       should_optimize,
       options,
@@ -360,7 +349,7 @@ impl JsContent {
     } else {
       write!(
         printer,
-        "var {RUNTIME_REQUIRE};(globalThis[{RUNTIME_PARCEL_REQUIRE_NAME}]=globalThis[{RUNTIME_PARCEL_REQUIRE_NAME}]||[]).push(g=>{{{RUNTIME_REQUIRE}=g({RUNTIME_MODULES},{RUNTIME_LOCAL_MODULES},{RUNTIME_EXTERNALS},{RUNTIME_MANIFEST},{RUNTIME_DIST_DIR},{RUNTIME_PUBLIC_URL},{RUNTIME_BUNDLE_URL})}})"
+        "var {RUNTIME_REQUIRE};(globalThis[{RUNTIME_PARCEL_REQUIRE_NAME}]=globalThis[{RUNTIME_PARCEL_REQUIRE_NAME}]||[]).push(g=>{{{RUNTIME_REQUIRE}=g({RUNTIME_MODULES},{RUNTIME_LOCAL_MODULES},{RUNTIME_EXTERNALS},{RUNTIME_MANIFEST})}})"
       )?;
     }
     if is_global {
@@ -1074,7 +1063,7 @@ fn write_synthetic_module(
   should_optimize: bool,
 ) -> Result<(), DiagnosticList> {
   let id = synthetic_asset.id(bundle_graph, project_root);
-  let registration = synthetic_asset.async_registration(bundle_graph, bundle);
+  let registration = synthetic_asset.async_registration(bundle_graph);
   printer.write_module_header(&id.into())?;
   if should_optimize {
     printer.write_str("function(module,exports){")?;
@@ -1129,7 +1118,6 @@ fn write_runtime_globals(
   rsc_server_entry: Option<String>,
   externals: &IndexSet<String>,
   sync_bundles: &IndexSet<u32>,
-  has_url_references: bool,
   project_root: &PathId,
   should_optimize: bool,
   options: &ParcelOptions,
@@ -1183,49 +1171,50 @@ fn write_runtime_globals(
   printer.write_str("};")?;
   printer.newline()?;
 
-  // The path from this bundle's directory back to the dist root. Bundle ids passed to
-  // parcelLoadJS are dist-root-relative, so the runtime resolves them against this prefix.
-  let dist_dir_prefix = dist_dir_prefix(
-    &bundle.target.dist_dir,
-    &bundle.dist_path().parent().unwrap(),
-  );
-  printer.write_var(
-    runtime_name(should_optimize, "distDir", RUNTIME_DIST_DIR),
-    &serde_json::to_string(&dist_dir_prefix)?,
-    true,
-  )?;
+  if !should_optimize || bundle.is_context_root() {
+    // The path from this bundle's directory back to the dist root. Bundle ids passed to
+    // parcelLoadJS are dist-root-relative, so the runtime resolves them against this prefix.
+    let dist_dir_prefix = dist_dir_prefix(
+      &bundle.target.dist_dir,
+      &bundle.dist_path().parent().unwrap(),
+    );
+    printer.write_var(
+      runtime_name(should_optimize, "distDir", RUNTIME_DIST_DIR),
+      &serde_json::to_string(&dist_dir_prefix)?,
+      true,
+    )?;
 
-  let mut public_url = bundle.target.public_url.clone();
-  if !public_url.ends_with('/') {
-    public_url.push('/');
-  }
-  printer.write_var(
-    runtime_name(should_optimize, "publicUrl", RUNTIME_PUBLIC_URL),
-    &serde_json::to_string(&public_url)?,
-    true,
-  )?;
-
-  // In Node, URLs to other bundles (e.g. `new URL('./file.txt', import.meta.url)`) refer to their
-  // files rather than public URLs, so the runtime resolves them against this bundle's file URL.
-  // Hot updates may add references to bundles that had none.
-  let may_reference_urls = has_url_references || (options.hmr.is_some() && !should_optimize);
-  let bundle_url = match bundle.target.environment {
-    Environment::Node | Environment::ElectronMain if may_reference_urls => {
-      if bundle.target.output_format == OutputFormat::Esmodule {
-        "import.meta.url"
-      } else {
-        "module.require('url').pathToFileURL(__filename).href"
-      }
+    let mut public_url = bundle.target.public_url.clone();
+    if !public_url.ends_with('/') {
+      public_url.push('/');
     }
-    _ => "null",
-  };
-  printer.write_var(
-    runtime_name(should_optimize, "bundleUrl", RUNTIME_BUNDLE_URL),
-    bundle_url,
-    true,
-  )?;
+    printer.write_var(
+      runtime_name(should_optimize, "publicUrl", RUNTIME_PUBLIC_URL),
+      &serde_json::to_string(&public_url)?,
+      true,
+    )?;
+  }
 
   if !should_optimize || bundle.is_context_root() {
+    // In Node, URLs to other bundles (e.g. `new URL('./file.txt', import.meta.url)`) refer to their
+    // files rather than public URLs, so the runtime resolves them against this bundle's file URL.
+    // Any bundle that joins this root's runtime may reference URLs, so roots always set it.
+    let bundle_url = match bundle.target.environment {
+      Environment::Node | Environment::ElectronMain => {
+        if bundle.target.output_format == OutputFormat::Esmodule {
+          "import.meta.url"
+        } else {
+          "module.require('url').pathToFileURL(__filename).href"
+        }
+      }
+      _ => "null",
+    };
+    printer.write_var(
+      runtime_name(should_optimize, "bundleUrl", RUNTIME_BUNDLE_URL),
+      bundle_url,
+      true,
+    )?;
+
     printer.write_var(
       runtime_name(should_optimize, "entries", RUNTIME_ENTRIES),
       "[",

@@ -121,13 +121,9 @@ impl SyntheticAsset {
     }
   }
 
-  pub(super) fn async_registration(
-    &self,
-    bundle_graph: &BundleGraph,
-    bundle: &Bundle,
-  ) -> Option<AsyncRegistration> {
+  pub(super) fn async_registration(&self, bundle_graph: &BundleGraph) -> Option<AsyncRegistration> {
     match self {
-      SyntheticAsset::Rsc(module) => module.async_registration(bundle_graph, bundle),
+      SyntheticAsset::Rsc(module) => module.async_registration(bundle_graph),
       _ => None,
     }
   }
@@ -205,7 +201,6 @@ impl SyntheticAsset {
         BundleShim::Async(main_entry_id) => {
           load_bundles(
             bundle_graph,
-            bundle,
             *bundle_index as usize,
             *main_entry_id,
             dest,
@@ -254,12 +249,12 @@ impl SyntheticAsset {
           }
         }
         BundleShim::Sync => {
+          // The runtime's nodeRequire resolves dist-root-relative names against its distDir.
           let resolved_bundle = &bundle_graph.bundles[*bundle_index as usize];
-          let specifier = resolved_bundle.relative_specifier(bundle).unwrap();
           write!(
             dest,
-            "module.exports=module.bundle.nodeRequire({:?})",
-            specifier
+            "module.exports=module.bundle.nodeRequire({})",
+            serde_json::to_string(&resolved_bundle.name())?
           )?;
         }
       },
@@ -291,7 +286,7 @@ impl SyntheticAsset {
         )?;
       }
       SyntheticAsset::Rsc(module) => {
-        module.write(dest, should_optimize, bundle_graph, bundle)?;
+        module.write(dest, should_optimize, bundle_graph)?;
       }
       SyntheticAsset::AsyncEvaluator => {
         dest.write_str(if should_optimize {
@@ -316,13 +311,13 @@ impl SyntheticAsset {
   }
 }
 
-pub(super) fn js_bundle_load_expression(bundle: &Bundle, from: &Bundle) -> String {
+pub(super) fn js_bundle_load_expression(bundle: &Bundle) -> String {
   if bundle.target.output_format == OutputFormat::Commonjs {
     // The path is relative to `from`, so require it with `from`'s own Node require. The runtime's
     // require would fall back to whichever bundle's Node require ends its chain.
     format!(
       "Promise.resolve(module.bundle.nodeRequire({}))",
-      serde_json::to_string(&bundle.relative_specifier(from).unwrap()).unwrap()
+      serde_json::to_string(&bundle.name()).unwrap()
     )
   } else {
     // parcelLoadJS resolves dist-root-relative names against the runtime's distDir prefix.
@@ -335,7 +330,6 @@ pub(super) fn js_bundle_load_expression(bundle: &Bundle, from: &Bundle) -> Strin
 
 fn load_bundles<W: std::fmt::Write>(
   bundle_graph: &BundleGraph,
-  from: &Bundle,
   bundle_index: usize,
   main_entry_id: AssetIndex,
   res: &mut W,
@@ -365,20 +359,15 @@ fn load_bundles<W: std::fmt::Write>(
   if !dependencies.is_empty() {
     write!(res, "module.exports=Promise.all([")?;
     for referenced_index in dependencies {
-      load_bundle(
-        bundle_graph,
-        &bundle_graph.bundles[referenced_index],
-        from,
-        res,
-      )?;
+      load_bundle(bundle_graph, &bundle_graph.bundles[referenced_index], res)?;
       write!(res, ", ")?;
     }
 
-    load_bundle(bundle_graph, bundle, from, res)?;
+    load_bundle(bundle_graph, bundle, res)?;
     write!(res, "]).then(()=>{});", load)?;
   } else {
     write!(res, "module.exports=")?;
-    load_bundle(bundle_graph, bundle, from, res)?;
+    load_bundle(bundle_graph, bundle, res)?;
     write!(res, ".then(()=>{});", load)?;
   }
 
@@ -388,12 +377,11 @@ fn load_bundles<W: std::fmt::Write>(
 fn load_bundle<W: std::fmt::Write>(
   bundle_graph: &BundleGraph,
   bundle: &Bundle,
-  from: &Bundle,
   res: &mut W,
 ) -> core::fmt::Result {
   match &bundle.ty {
     AssetType::Js => {
-      write!(res, "{}", js_bundle_load_expression(bundle, from))
+      write!(res, "{}", js_bundle_load_expression(bundle))
     }
     AssetType::Css => {
       // A common media gate lets the runtime mark the injected link so the
