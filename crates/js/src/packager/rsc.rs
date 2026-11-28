@@ -361,25 +361,39 @@ fn resource_plan(
 
         // Find the client entry in this bundle group if any.
         if importer.target.environment == Environment::ReactServer && plan.client_entry.is_none() {
-          plan.client_entry = bundle.assets.iter().find_map(|asset_index| {
-            let asset = &bundle_graph.asset_graph.asset(*asset_index);
-            asset
-              .content
-              .downcast_ref::<JsContent>()
-              .is_some_and(|content| {
-                content
-                  .directives
-                  .iter()
-                  .any(|directive| directive == "use client-entry")
-              })
-              .then_some(*asset_index)
-          });
+          plan.client_entry = client_entry(bundle_graph, bundle);
         }
       }
     }
   }
 
   plan
+}
+
+/// The RSC client entry (a `"use client-entry"` module) in `bundle`, if any.
+fn client_entry(bundle_graph: &BundleGraph, bundle: &Bundle) -> Option<AssetIndex> {
+  bundle.assets.iter().find_map(|asset_index| {
+    let asset = &bundle_graph.asset_graph.asset(*asset_index);
+    asset
+      .content
+      .downcast_ref::<JsContent>()
+      .is_some_and(|content| {
+        content
+          .directives
+          .iter()
+          .any(|directive| directive == "use client-entry")
+      })
+      .then_some(*asset_index)
+  })
+}
+
+/// Whether `bundle` holds a page's RSC client entry. The page's bootstrap script loads the client
+/// bundles and runs the entry itself (see `write_resources`), so none of them is a context root,
+/// and this one brings the runtime for them instead.
+pub(super) fn hosts_client_runtime(bundle_graph: &BundleGraph, bundle: &Bundle) -> bool {
+  bundle.ty == AssetType::Js
+    && bundle.target.environment == Environment::ReactClient
+    && client_entry(bundle_graph, bundle).is_some()
 }
 
 /// Resolves the RSC runtime module injected by the transformer for this asset.

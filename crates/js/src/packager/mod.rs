@@ -344,7 +344,7 @@ impl JsContent {
 
     if !should_optimize {
       printer.write_str(DEV_RUNTIME)?;
-    } else if bundle.is_context_root() {
+    } else if bundle.is_context_root() || rsc::hosts_client_runtime(bundle_graph, bundle) {
       printer.write_str(RUNTIME)?;
     } else {
       write!(
@@ -1171,7 +1171,11 @@ fn write_runtime_globals(
   printer.write_str("};")?;
   printer.newline()?;
 
-  if !should_optimize || bundle.is_context_root() {
+  // Whether this bundle includes the runtime, which reads the globals below.
+  let has_runtime =
+    !should_optimize || bundle.is_context_root() || rsc::hosts_client_runtime(bundle_graph, bundle);
+
+  if has_runtime {
     // The path from this bundle's directory back to the dist root. Bundle ids passed to
     // parcelLoadJS are dist-root-relative, so the runtime resolves them against this prefix.
     let dist_dir_prefix = dist_dir_prefix(
@@ -1195,7 +1199,7 @@ fn write_runtime_globals(
     )?;
   }
 
-  if !should_optimize || bundle.is_context_root() {
+  if has_runtime {
     // In Node, URLs to other bundles (e.g. `new URL('./file.txt', import.meta.url)`) refer to their
     // files rather than public URLs, so the runtime resolves them against this bundle's file URL.
     // Any bundle that joins this root's runtime may reference URLs, so roots always set it.
