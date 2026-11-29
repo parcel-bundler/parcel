@@ -1,0 +1,7 @@
+{
+  "description": "bundles that use a root's runtime load other bundles relative to their own file",
+  "input": "index.jsx",
+  "options": {"mode": "production"},
+  "skipNodeModules": true,
+  "output": 42
+}
