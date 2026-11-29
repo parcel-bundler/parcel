@@ -86,7 +86,6 @@ pub struct Collect {
   pub should_wrap: bool,
   /// local variable binding -> descriptor
   pub imports: HashMap<Id, Import>,
-  pub this_exprs: HashMap<JsWord, Span>,
   /// exported name -> descriptor
   pub exports: HashMap<JsWord, Export>,
   /// source of the export-all --> location
@@ -145,7 +144,6 @@ impl Collect {
       is_esm: false,
       should_wrap: false,
       imports: HashMap::new(),
-      this_exprs: HashMap::new(),
       exports: HashMap::new(),
       exports_all: HashMap::new(),
       used_imports: HashSet::new(),
@@ -426,13 +424,6 @@ impl Visit for Collect {
       }
     }
     self.in_module_this = false;
-
-    for (key, span) in std::mem::take(&mut self.this_exprs) {
-      if self.exports.contains_key(&key) {
-        self.should_wrap = true;
-        self.add_bailout(span, BailoutReason::ThisInExport);
-      }
-    }
 
     if let Some(bailouts) = &mut self.bailouts {
       for (key, Import { specifier, .. }) in &self.imports {
@@ -857,10 +848,15 @@ impl Visit for Collect {
           if !self.is_module {
             handle_export!();
           }
-        } else if !self.in_class {
-          if let MemberProp::Ident(prop) = &node.prop {
-            self.this_exprs.insert(prop.sym.clone(), node.span);
-          }
+        } else if !self.in_class
+          && let MemberProp::Ident(prop) = &node.prop
+        {
+          // A function called through a namespace (`ns.foo()`) gets the exports object as
+          // `this`, so `this.bar` may read the export `bar`, which must be kept even though
+          // nothing imports it. Names that aren't exports are ignored in `into_symbols`.
+          self
+            .self_references
+            .push((prop.sym.clone(), self.export_owner.clone()));
         }
         // Visit computed property keys so imported symbols used there are tracked.
         if let MemberProp::Computed(_) = &node.prop {
@@ -1973,12 +1969,17 @@ mod tests {
 
   /// The exports a CommonJS script references itself, and the references between its exports.
   fn self_references(code: &str) -> (Vec<String>, Vec<(String, String)>) {
+    module_self_references(code, false)
+  }
+
+  /// The exports a module or script references itself, and the references between its exports.
+  fn module_self_references(code: &str, is_module: bool) -> (Vec<String>, Vec<(String, String)>) {
     let (_, symbols) = run_with_transformation(code, |context, module| {
       let mut collect = Collect::new(
         context.unresolved_mark,
         Mark::fresh(Mark::root()),
         false,
-        false,
+        is_module,
       );
       module.visit_with(&mut collect);
       collect.into_symbols(|_| 0)
@@ -2002,6 +2003,60 @@ mod tests {
       .map(|reference| (name(reference.from), name(reference.to)))
       .collect();
     (self_referenced, references)
+  }
+
+  #[test]
+  fn this_reads_of_exports_keep_them() {
+    // `ns.foo()` calls `foo` with the exports object as `this`, so `bar` must be kept even though
+    // only `foo` is imported.
+    for code in [
+      "export function foo() { return this.bar(); } export function bar() {}",
+      "export const foo = function () { return this.bar(); }; export const bar = 1;",
+      // `this` here is whatever the method is called on, but keeping `bar` is cheap and safe.
+      "export const foo = make({ m() { return this.bar(); } }); export function bar() {}",
+    ] {
+      assert_eq!(
+        module_self_references(code, true),
+        (vec!["bar".into()], vec![]),
+        "{code}"
+      );
+    }
+  }
+
+  #[test]
+  fn this_reads_of_non_exports_are_ignored() {
+    for code in [
+      "export function foo() { return this.other(); }",
+      "export class Foo { m() { return this.bar(); } } export function bar() {}",
+    ] {
+      assert_eq!(
+        module_self_references(code, true),
+        (vec![], vec![]),
+        "{code}"
+      );
+    }
+  }
+
+  #[test]
+  fn this_reads_of_exports_keep_the_module_static() {
+    // Reading an export through `this` used to disable tree shaking of the module and import the
+    // whole namespace of each of its dependencies.
+    let code = "import * as core from 'core';
+      export const Schema = core.make({ m() { return this.check(core.rule()); } });
+      export function check() {}";
+    let (_, (bailouts, is_static)) = run_with_transformation(code, |context, module| {
+      let mut collect = Collect::new(
+        context.unresolved_mark,
+        Mark::fresh(Mark::root()),
+        true,
+        true,
+      );
+      module.visit_with(&mut collect);
+      let bailouts = collect.bailouts.take().unwrap_or_default().len();
+      (bailouts, collect.is_static())
+    });
+    assert!(is_static, "module should stay static");
+    assert_eq!(bailouts, 0);
   }
 
   #[test]
@@ -2067,7 +2122,17 @@ mod tests {
   fn this_in_a_function_is_not_a_self_reference() {
     assert_eq!(
       self_references("this.a = 1; exports.b = function () { return this.a; };"),
-      (vec![], vec![])
+      (vec![], vec![("b".into(), "a".into())])
+    );
+  }
+
+  #[test]
+  fn this_in_an_exported_function_references_exports() {
+    // `require('./x').b()` calls `b` with the exports object as `this`, so `this.a` reads the
+    // export `a` when `b` is used.
+    assert_eq!(
+      self_references("this.a = 1; exports.b = function () { return this.a; };"),
+      (vec![], vec![("b".into(), "a".into())])
     );
   }
 }
