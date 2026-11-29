@@ -2063,6 +2063,7 @@ mod tests {
     );
   }
 
+  #[test]
   fn this_in_a_function_is_not_a_self_reference() {
     assert_eq!(
       self_references("this.a = 1; exports.b = function () { return this.a; };"),
