@@ -90,7 +90,8 @@ impl BundleShim {
     let asset_id = |a| graph.asset_id(a);
     match self {
       BundleShim::Url | BundleShim::Inline(InlineType::Text) | BundleShim::Sync => {
-        format!("b{bundle:x}")
+        // Padded so it can't be a short asset id (see `BundleGraph::asset_id`).
+        format!("b{bundle:016x}")
       }
       BundleShim::Async(a) => format!("a{bundle:x}_{}", asset_id(*a)),
       BundleShim::AsyncInterop(a) => format!("a{bundle:x}_{}i", asset_id(*a)),
@@ -103,42 +104,26 @@ impl BundleShim {
 impl SyntheticAsset {
   pub fn id(&self, bundle_graph: &BundleGraph, project_root: &PathId) -> String {
     match self {
-      SyntheticAsset::CssModuleExports(asset_index) => bundle_graph
-        .asset_graph
-        .asset(*asset_index)
-        .id(project_root),
+      SyntheticAsset::CssModuleExports(asset_index) => bundle_graph.asset_id(*asset_index).into(),
       SyntheticAsset::Bundle { bundle, kind } => kind.id(*bundle, bundle_graph),
-      SyntheticAsset::Internalized(asset_index) => format!(
-        "i_{}",
-        bundle_graph
-          .asset_graph
-          .asset(*asset_index)
-          .id(project_root)
-      ),
+      SyntheticAsset::Internalized(asset_index) => {
+        format!("i_{}", bundle_graph.asset_id(*asset_index))
+      }
       SyntheticAsset::InternalizedInterop(asset_index) => format!(
         "{}_esm",
         SyntheticAsset::Internalized(*asset_index).id(bundle_graph, project_root)
       ),
       SyntheticAsset::Rsc(module) => module.id(bundle_graph),
       SyntheticAsset::AsyncEvaluator => ASYNC_EVALUATOR_ID.into(),
-      SyntheticAsset::AsyncEntry(asset_index) => format!(
-        "e_{}",
-        bundle_graph
-          .asset_graph
-          .asset(*asset_index)
-          .id(project_root)
-      ),
+      SyntheticAsset::AsyncEntry(asset_index) => {
+        format!("e_{}", bundle_graph.asset_id(*asset_index))
+      }
     }
   }
 
-  pub(super) fn async_registration(
-    &self,
-    bundle_graph: &BundleGraph,
-    bundle: &Bundle,
-    project_root: &PathId,
-  ) -> Option<AsyncRegistration> {
+  pub(super) fn async_registration(&self, bundle_graph: &BundleGraph) -> Option<AsyncRegistration> {
     match self {
-      SyntheticAsset::Rsc(module) => module.async_registration(bundle_graph, bundle, project_root),
+      SyntheticAsset::Rsc(module) => module.async_registration(bundle_graph),
       _ => None,
     }
   }
@@ -146,7 +131,6 @@ impl SyntheticAsset {
   pub fn dependencies<'a>(
     &self,
     bundle_graph: &'a BundleGraph,
-    project_root: &PathId,
   ) -> IndexMap<String, Resolution<'a>> {
     let mut dependencies = IndexMap::new();
     match self {
@@ -154,8 +138,10 @@ impl SyntheticAsset {
         kind: BundleShim::Async(entry_asset),
         ..
       } => {
-        let asset = &bundle_graph.asset_graph.asset(*entry_asset);
-        dependencies.insert("bundle".into(), Resolution::Asset(asset.id(project_root)));
+        dependencies.insert(
+          "bundle".into(),
+          Resolution::Asset(bundle_graph.asset_id(*entry_asset).into()),
+        );
       }
       SyntheticAsset::Bundle {
         bundle,
@@ -163,15 +149,17 @@ impl SyntheticAsset {
       } => {
         dependencies.insert(
           "bundle".into(),
-          Resolution::Asset(BundleShim::Async(*asset).id(*bundle, bundle_graph)),
+          Resolution::Asset(BundleShim::Async(*asset).id(*bundle, bundle_graph).into()),
         );
       }
       // The HMR runtime finds a module's importers through these, so it can bubble updates to the
       // modules that imported the original through this one.
       SyntheticAsset::Rsc(module) => {
         if let Some(original) = module.required_asset() {
-          let asset = &bundle_graph.asset_graph.asset(original);
-          dependencies.insert("original".into(), Resolution::Asset(asset.id(project_root)));
+          dependencies.insert(
+            "original".into(),
+            Resolution::Asset(bundle_graph.asset_id(original).into()),
+          );
         }
       }
       _ => {}
@@ -213,11 +201,9 @@ impl SyntheticAsset {
         BundleShim::Async(main_entry_id) => {
           load_bundles(
             bundle_graph,
-            bundle,
             *bundle_index as usize,
             *main_entry_id,
             dest,
-            project_root,
             runtime_name(should_optimize, "require", RUNTIME_REQUIRE),
           )?;
         }
@@ -263,18 +249,17 @@ impl SyntheticAsset {
           }
         }
         BundleShim::Sync => {
+          // The runtime's nodeRequire resolves dist-root-relative names against its distDir.
           let resolved_bundle = &bundle_graph.bundles[*bundle_index as usize];
-          let specifier = resolved_bundle.relative_specifier(bundle).unwrap();
           write!(
             dest,
-            "module.exports=module.bundle.nodeRequire({:?})",
-            specifier
+            "module.exports=module.bundle.nodeRequire({})",
+            serde_json::to_string(&resolved_bundle.name())?
           )?;
         }
       },
       SyntheticAsset::Internalized(asset_index) => {
-        let asset = bundle_graph.asset_graph.asset(*asset_index);
-        let id = asset.id(project_root);
+        let id = bundle_graph.asset_id(*asset_index);
         let require = runtime_name(should_optimize, "require", RUNTIME_REQUIRE);
         // Evaluation starts in a later job, like a native dynamic import, and never within
         // another module's evaluation.
@@ -301,7 +286,7 @@ impl SyntheticAsset {
         )?;
       }
       SyntheticAsset::Rsc(module) => {
-        module.write(dest, should_optimize, bundle_graph, bundle, project_root)?;
+        module.write(dest, should_optimize, bundle_graph)?;
       }
       SyntheticAsset::AsyncEvaluator => {
         dest.write_str(if should_optimize {
@@ -311,13 +296,12 @@ impl SyntheticAsset {
         })?;
       }
       SyntheticAsset::AsyncEntry(asset_index) => {
-        let asset = bundle_graph.asset_graph.asset(*asset_index);
         write!(
           dest,
           "module.exports={}",
           evaluate_async_expression(
             runtime_name(should_optimize, "require", RUNTIME_REQUIRE),
-            &asset.id(project_root)
+            &bundle_graph.asset_id(*asset_index)
           )
         )?;
       }
@@ -327,13 +311,13 @@ impl SyntheticAsset {
   }
 }
 
-pub(super) fn js_bundle_load_expression(bundle: &Bundle, from: &Bundle) -> String {
+pub(super) fn js_bundle_load_expression(bundle: &Bundle) -> String {
   if bundle.target.output_format == OutputFormat::Commonjs {
     // The path is relative to `from`, so require it with `from`'s own Node require. The runtime's
     // require would fall back to whichever bundle's Node require ends its chain.
     format!(
       "Promise.resolve(module.bundle.nodeRequire({}))",
-      serde_json::to_string(&bundle.relative_specifier(from).unwrap()).unwrap()
+      serde_json::to_string(&bundle.name()).unwrap()
     )
   } else {
     // parcelLoadJS resolves dist-root-relative names against the runtime's distDir prefix.
@@ -346,16 +330,13 @@ pub(super) fn js_bundle_load_expression(bundle: &Bundle, from: &Bundle) -> Strin
 
 fn load_bundles<W: std::fmt::Write>(
   bundle_graph: &BundleGraph,
-  from: &Bundle,
   bundle_index: usize,
   main_entry_id: AssetIndex,
   res: &mut W,
-  project_root: &PathId,
   require_name: &str,
 ) -> core::fmt::Result {
-  let asset = &bundle_graph.asset_graph.asset(main_entry_id);
   let bundle = &bundle_graph.bundles[bundle_index];
-  let id = asset.id(project_root);
+  let id = bundle_graph.asset_id(main_entry_id);
   let load = if bundle_graph.is_async_asset(main_entry_id) {
     evaluate_async_expression(require_name, &id)
   } else {
@@ -378,20 +359,15 @@ fn load_bundles<W: std::fmt::Write>(
   if !dependencies.is_empty() {
     write!(res, "module.exports=Promise.all([")?;
     for referenced_index in dependencies {
-      load_bundle(
-        bundle_graph,
-        &bundle_graph.bundles[referenced_index],
-        from,
-        res,
-      )?;
+      load_bundle(bundle_graph, &bundle_graph.bundles[referenced_index], res)?;
       write!(res, ", ")?;
     }
 
-    load_bundle(bundle_graph, bundle, from, res)?;
+    load_bundle(bundle_graph, bundle, res)?;
     write!(res, "]).then(()=>{});", load)?;
   } else {
     write!(res, "module.exports=")?;
-    load_bundle(bundle_graph, bundle, from, res)?;
+    load_bundle(bundle_graph, bundle, res)?;
     write!(res, ".then(()=>{});", load)?;
   }
 
@@ -401,12 +377,11 @@ fn load_bundles<W: std::fmt::Write>(
 fn load_bundle<W: std::fmt::Write>(
   bundle_graph: &BundleGraph,
   bundle: &Bundle,
-  from: &Bundle,
   res: &mut W,
 ) -> core::fmt::Result {
   match &bundle.ty {
     AssetType::Js => {
-      write!(res, "{}", js_bundle_load_expression(bundle, from))
+      write!(res, "{}", js_bundle_load_expression(bundle))
     }
     AssetType::Css => {
       // A common media gate lets the runtime mark the injected link so the

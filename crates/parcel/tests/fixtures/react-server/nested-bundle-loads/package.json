@@ -1,0 +1,10 @@
+{
+  "name": "react-server-nested-bundle-loads-test",
+  "private": true,
+  "dependencies": {
+    "react": "^19"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

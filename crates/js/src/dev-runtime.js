@@ -71,12 +71,18 @@ function parcelRequire(name, jumped) {
     var module = (cache[name] = new parcelRequire.Module(name));
     module.require = localRequire;
 
+    // The ESM helpers the bundle defines are also passed to hot updates, which run outside of it
+    // (see `hot_update_code`).
     modules[name][0].call(
       module.exports,
       module,
       module.exports,
       localRequire,
       globalThis,
+      $parcel$export,
+      $parcel$exportAll,
+      $parcel$interopDefault,
+      $parcel$defineInteropFlag,
     );
 
     // A module that replaced its exports object (e.g. `module.exports = ...`) can't be updated in
@@ -199,6 +205,10 @@ function parcelLoadJS(bundleId) {
   return import(distDir + (importMap[bundleId] || bundleId));
 }
 
+function parcelNodeRequire(name) {
+  return nodeRequire(distDir + name);
+}
+
 function parcelResolve(bundleId) {
   var name = importMap[bundleId] || bundleId;
   // In Node, bundles are referenced by their file URLs. Bundle ids are dist-root-relative, and
@@ -270,7 +280,7 @@ function parcelLoadCSS(bundleId, media) {
 
 parcelRequire.loadJS = parcelLoadJS;
 parcelRequire.load = parcelLoadJS;
-parcelRequire.nodeRequire = nodeRequire;
+parcelRequire.nodeRequire = parcelNodeRequire;
 parcelRequire.loadCSS = parcelLoadCSS;
 parcelRequire.resolve = parcelResolve;
 parcelRequire.extendImportMap = function (map) {
