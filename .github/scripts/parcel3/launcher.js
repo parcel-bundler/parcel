@@ -10,9 +10,9 @@
  *
  * It also tries to take itself out of the loop. Starting Node costs ~30ms on
  * every single invocation, which is a large tax on a tool whose whole
- * point is being fast, so on the first run it rewrites the `node_modules/.bin`
- * entry that launched it into a launcher that execs the binary without Node.
- * See `launcher` for why that launcher looks the way it does.
+ * point is being fast, so on the first run it replaces the `node_modules/.bin`
+ * entry that launched it with a symlink to the binary. See `replace` for why it
+ * is a symlink rather than a shell script.
  *
  * Install scripts would be the natural place for this, but npm and pnpm both
  * block them by default now, so first run is the earliest moment available.
@@ -159,47 +159,31 @@ function* binEntries() {
 }
 
 /**
- * The launcher gets read two different ways and has to work as both.
+ * Point the entry straight at the binary.
  *
- * Normally the kernel reads `#!/bin/sh` and sh execs the binary, which is the
- * whole point: no Node anywhere. But an invocation that started just before the
- * rename has already told Node to load this path as its entry module, and Node
- * opens it ~30ms later - after the swap. Writing anything Node cannot parse, a
- * symlink to the binary included, makes those invocations die trying to read a
- * Mach-O or ELF file as JavaScript.
+ * A symlink, not a `#!/bin/sh` script that execs the binary. On macOS, a
+ * process whose exec went through a `#!` interpreter runs measurably slower for
+ * its whole lifetime even after it execs the real binary: ~25% on large builds,
+ * with more instructions retired and more time spent runnable. Only an entry
+ * that is the binary itself avoids that.
  *
- * So the rest of the file is also valid JavaScript. `":"` is the sh no-op and a
- * bare string in JS; everything after `//` is an sh argument and a JS comment.
- * A straggler falls through to the last line and runs the binary anyway, paying
- * for Node one final time.
- */
-function launcher(entry) {
-  // Relative to the launcher, so the tree stays movable: renaming the project or
-  // copying node_modules into an image keeps it working.
-  const rel = path.relative(path.dirname(entry), binPath);
-  if (/["$`\\\n]/.test(rel)) return null; // not safely quotable for sh
-
-  return (
-    '#!/bin/sh\n' +
-    `":" //# ; exec "\${0%/*}/${rel}" "$@"\n` +
-    `require("child_process").spawnSync(require("path").join(__dirname, ${JSON.stringify(
-      rel,
-    )}), ` +
-    `process.argv.slice(2), {stdio: "inherit"});\n`
-  );
-}
-
-/**
- * Write beside the entry, then rename over it. A concurrent invocation sees
- * either the old entry or the new one, never a half-written file.
+ * The cost is a race on first run: an invocation that started just before the
+ * swap has already told Node to load this path as its entry module, and Node
+ * opens it ~30ms later. If that lands after the swap, Node reads the binary as
+ * JavaScript and fails with a SyntaxError. That takes concurrent invocations in
+ * the moment just after install, it happens at most once, and a rerun works.
+ *
+ * Created beside the entry, then renamed over it, so a concurrent invocation
+ * sees either the old entry or the new one, never a missing one.
  */
 function replace(entry) {
-  const contents = launcher(entry);
-  if (contents == null) return;
+  // Relative to the entry, so the tree stays movable: renaming the project or
+  // copying node_modules into an image keeps it working.
+  const target = path.relative(path.dirname(entry), binPath);
 
   const tmp = `${entry}.${process.pid}.tmp`;
   try {
-    fs.writeFileSync(tmp, contents, {mode: 0o755});
+    fs.symlinkSync(target, tmp);
     fs.renameSync(tmp, entry);
   } catch (err) {
     try {
