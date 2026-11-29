@@ -210,8 +210,17 @@ impl Collect {
     // A namespace import, require or dynamic import that is only accessed statically (e.g.
     // `ns.foo`) imports just the accessed properties. Any other usage, e.g. a computed access,
     // passing the namespace around or re-assigning the binding, observes the whole namespace.
-    // Each with the binding it is imported as, if any.
-    let mut imported: Vec<(Span, &JsWord, &JsWord, &JsWord, Option<&Id>)> = Vec::new();
+    // Each with the binding it is imported as, if any, and the properties read from that binding
+    // if that's all it is used for (see `ImportedSymbol::members`).
+    type Imported<'a> = (
+      Span,
+      &'a JsWord,
+      &'a JsWord,
+      &'a JsWord,
+      Option<&'a Id>,
+      Option<Box<[SymbolName]>>,
+    );
+    let mut imported: Vec<Imported> = Vec::new();
     for (local, import) in &imports {
       if !used_imports.contains(local) {
         continue;
@@ -224,16 +233,31 @@ impl Collect {
         let mut seen = HashSet::new();
         for (name, span) in accesses {
           if seen.insert(name) {
-            imported.push((*span, name, &import.source, name, Some(local)));
+            imported.push((*span, name, &import.source, name, Some(local), None));
           }
         }
       } else {
+        // The same for a named import, which may turn out to be a namespace re-exported by name,
+        // e.g. `import {z} from 'zod'` where zod does `import * as z from './z'; export {z}`.
+        let members = if non_static_access.contains_key(local) {
+          None
+        } else {
+          static_access.get(local).map(|accesses| {
+            let mut seen = HashSet::new();
+            accesses
+              .iter()
+              .filter(|(name, _)| seen.insert(name))
+              .map(|(name, _)| SymbolName::from(name.as_str()))
+              .collect()
+          })
+        };
         imported.push((
           import.span,
           &local.0,
           &import.source,
           &import.specifier,
           Some(local),
+          members,
         ));
       }
     }
@@ -241,7 +265,7 @@ impl Collect {
     let mut seen = HashSet::new();
     for (source, name, span) in &static_require_access {
       if seen.insert((source, name)) {
-        imported.push((*span, name, source, name, None));
+        imported.push((*span, name, source, name, None, None));
       }
     }
 
@@ -253,13 +277,14 @@ impl Collect {
     let mut import_locals = Vec::new();
     symbols.imports = imported
       .into_iter()
-      .map(|(_, _, source, symbol, local)| {
+      .map(|(_, _, source, symbol, local, members)| {
         import_locals.push(local);
         ImportedSymbol {
           dep_index: dep_index(source),
           symbol: SymbolName::from(symbol.as_str()),
           resolved: SymbolResolution::None,
           owners: Vec::new(),
+          members,
         }
       })
       .collect();
@@ -400,6 +425,7 @@ pub fn import_namespace(symbols: &mut AssetSymbols, dep_index: u32) {
       symbol: SymbolName::Namespace,
       resolved: SymbolResolution::None,
       owners: Vec::new(),
+      members: None,
     });
   }
 }
@@ -1937,6 +1963,58 @@ mod tests {
       },
     );
     assert_eq!(symbols.imports.len(), 1);
+  }
+
+  /// The members recorded for each import, by imported name.
+  fn import_members(code: &str) -> Vec<(String, Option<Vec<String>>)> {
+    let (_, symbols) = run_with_transformation(code, |context, module| {
+      let mut collect = Collect::new(
+        context.unresolved_mark,
+        Mark::fresh(Mark::root()),
+        false,
+        true,
+      );
+      module.visit_with(&mut collect);
+      collect.into_symbols(|_| 0)
+    });
+    symbols
+      .imports
+      .iter()
+      .map(|import| {
+        (
+          import.symbol.as_str().to_string(),
+          import
+            .members
+            .as_ref()
+            .map(|members| members.iter().map(|m| m.as_str().to_string()).collect()),
+        )
+      })
+      .collect()
+  }
+
+  #[test]
+  fn static_accesses_of_named_imports_are_members() {
+    assert_eq!(
+      import_members("import {z} from 'zod'; z.string(); z.object({ a: z.string() });"),
+      vec![("z".into(), Some(vec!["string".into(), "object".into()]))]
+    );
+    assert_eq!(
+      import_members("import z from 'zod'; z.string();"),
+      vec![("default".into(), Some(vec!["string".into()]))]
+    );
+  }
+
+  #[test]
+  fn other_uses_of_named_imports_have_no_members() {
+    for code in [
+      "import {z} from 'zod'; z.string(); z();",
+      "import {z} from 'zod'; z.string(); use(z);",
+      "import {z} from 'zod'; z[key];",
+      "import {z} from 'zod'; use({ z });",
+      "import {z} from 'zod'; z();",
+    ] {
+      assert_eq!(import_members(code), vec![("z".into(), None)], "{code}");
+    }
   }
 
   #[test]

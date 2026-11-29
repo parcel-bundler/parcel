@@ -423,6 +423,7 @@ impl AssetGraphBuilder {
                 transform_result.index,
                 name,
                 None,
+                None,
                 &mut HashSet::new(),
                 &mut queue,
               );
@@ -442,6 +443,7 @@ impl AssetGraphBuilder {
               let dep = &asset.dependencies[symbol.dep_index as usize];
               if let DependencyResolution::Asset(resolved_node_index) = dep.resolution {
                 let name = symbol.symbol.clone();
+                let members = symbol.members.clone();
                 let environment = asset.target.environment;
                 request_symbol(
                   &mut self.asset_nodes,
@@ -449,6 +451,7 @@ impl AssetGraphBuilder {
                   resolved_node_index,
                   name,
                   Some(environment),
+                  members.as_deref(),
                   &mut HashSet::new(),
                   &mut queue,
                 );
@@ -511,6 +514,7 @@ impl AssetGraphBuilder {
           &mut self.assets,
           node_index,
           SymbolName::Namespace,
+          None,
           None,
           &mut HashSet::new(),
           &mut queue,
@@ -825,6 +829,7 @@ fn finalize_import(
     return;
   };
   let name = symbol.symbol.clone();
+  let members = symbol.members.clone();
   let environment = asset.target.environment;
   let priority = dep.priority;
   let requested = resolve_symbol(
@@ -841,6 +846,7 @@ fn finalize_import(
     // Only synchronous imports read symbols from where they resolve; other imports read them from
     // the namespace of the module they load.
     priority != Priority::Sync,
+    members.as_deref(),
     &mut HashSet::new(),
   );
   // Lazy imports resolve at runtime, but the request above still marks the
@@ -918,6 +924,7 @@ fn finalize_unneeded_import(
       Some(environment),
       Some((asset_index, dep_index)),
       false,
+      None,
       &mut HashSet::new(),
     );
   }
@@ -1055,6 +1062,8 @@ trait SymbolGraph {
   fn mark_export_requested(&mut self, _node_index: AssetNodeIndex, _export_index: usize) {}
   fn mark_indirect_requested(&mut self, _node_index: AssetNodeIndex, _indirect_index: usize) {}
   fn request_all(&mut self, _node_index: AssetNodeIndex) {}
+  /// Called instead of `request_all` when the importer of a namespace only reads these members.
+  fn request_members(&mut self, _node_index: AssetNodeIndex, _members: &[SymbolName]) {}
   /// Called when an importer requests a name through a dependency whose asset's exports are all
   /// known, but none of them provide it.
   fn missing_symbol(&mut self, _importer: Importer, _name: &SymbolName) {}
@@ -1121,6 +1130,30 @@ impl SymbolGraph for RequestSymbols<'_> {
     request_all(self.asset_nodes, self.assets, node_index, self.queue);
   }
 
+  fn request_members(&mut self, node_index: AssetNodeIndex, members: &[SymbolName]) {
+    // The importer reads each member from the namespace object, i.e. the asset's exports object,
+    // so it must provide them, including through its `export *` re-exports.
+    for member in members {
+      request_symbol(
+        self.asset_nodes,
+        self.assets,
+        node_index,
+        member.clone(),
+        None,
+        None,
+        &mut HashSet::new(),
+        self.queue,
+      );
+      request_runtime_star_exports(
+        self.asset_nodes,
+        self.assets,
+        node_index,
+        member,
+        &mut HashSet::new(),
+      );
+    }
+  }
+
   fn missing_symbol(&mut self, importer: Importer, name: &SymbolName) {
     if let Some(missing) = &mut self.missing {
       add_missing_symbol(missing, importer, name);
@@ -1138,6 +1171,7 @@ impl RequestSymbols<'_> {
       let dep = &asset.dependencies[import.dep_index as usize];
       if let DependencyResolution::Asset(resolved) = dep.resolution {
         let name = import.symbol.clone();
+        let members = import.members.clone();
         let environment = asset.target.environment;
         let keep_reexports = dep.priority != Priority::Sync;
         resolve_symbol(
@@ -1147,6 +1181,7 @@ impl RequestSymbols<'_> {
           Some(environment),
           None,
           keep_reexports,
+          members.as_deref(),
           &mut HashSet::new(),
         );
       }
@@ -1205,6 +1240,7 @@ fn request_symbol(
   node_index: AssetNodeIndex,
   name: SymbolName,
   boundary_environment: Option<Environment>,
+  members: Option<&[SymbolName]>,
   resolve_set: &mut HashSet<(AssetNodeIndex, SymbolName)>,
   queue: &mut TransformQueue,
 ) -> SymbolResolution {
@@ -1221,6 +1257,7 @@ fn request_symbol(
     None,
     // Without an importer, the symbol may be read through the module's exports object.
     true,
+    None,
     resolve_set,
   )
 }
@@ -1235,6 +1272,7 @@ fn resolve_symbol<G: SymbolGraph>(
   boundary_environment: Option<Environment>,
   importer: Option<Importer>,
   keep_reexports: bool,
+  members: Option<&[SymbolName]>,
   resolve_set: &mut HashSet<(AssetNodeIndex, SymbolName)>,
 ) -> SymbolResolution {
   if !resolve_set.insert((asset_node_index, name.clone())) {
@@ -1244,11 +1282,24 @@ fn resolve_symbol<G: SymbolGraph>(
   graph.visit_node(asset_node_index);
 
   let Some(asset_index) = graph.asset_node(asset_node_index).asset else {
+    // Only the members of a namespace the importer reads are needed. They are requested once the
+    // asset is transformed, as reads through its exports object (see `request_members`).
+    if name == SymbolName::Namespace
+      && let Some(members) = members
+    {
+      for member in members {
+        graph.resolve_deferred(asset_node_index, member.clone());
+      }
+      return SymbolResolution::Ambiguous;
+    }
     return graph.resolve_deferred(asset_node_index, name);
   };
 
   if name == SymbolName::Namespace {
-    graph.request_all(asset_node_index);
+    match members {
+      Some(members) => graph.request_members(asset_node_index, members),
+      None => graph.request_all(asset_node_index),
+    }
     return SymbolResolution::Namespace { asset_index };
   }
 
@@ -1291,6 +1342,9 @@ fn resolve_symbol<G: SymbolGraph>(
         boundary_environment,
         Some((asset_index, dep_index)),
         keep_reexports,
+        // A namespace re-exported by name (`export {ns}`, `export * as ns from`) is read only
+        // through the members the importer accesses.
+        members,
         resolve_set,
       );
 
@@ -1335,6 +1389,7 @@ fn resolve_symbol<G: SymbolGraph>(
           boundary_environment,
           None,
           keep_reexports,
+          None,
           resolve_set,
         );
 
@@ -1425,7 +1480,9 @@ fn request_all(
 
     let asset = &mut assets[asset_index.index()];
     let export = &mut asset.symbols.indirect[indirect_index];
-    if export.requested {
+    // A requested re-export of a namespace may only have had some of its members requested (see
+    // `request_members`), so request the rest. Requesting a whole namespace again is a no-op.
+    if export.requested && export.imported != SymbolName::Namespace {
       continue;
     }
 
@@ -1439,6 +1496,7 @@ fn request_all(
         assets,
         resolved_asset_index,
         name,
+        None,
         None,
         &mut HashSet::new(),
         queue,
@@ -1456,12 +1514,11 @@ fn request_all(
       continue;
     };
 
+    // A requested `export *` may only provide the members of the namespace an importer reads (see
+    // `request_runtime_star_exports`), so its target's namespace is requested regardless. That is a
+    // no-op once its namespace is used, which also ends cycles of `export *`.
     let asset = &mut assets[asset_index.index()];
     let export = &mut asset.symbols.star[star_index];
-    if export.requested {
-      continue;
-    }
-
     export.requested = true;
 
     let dep = &asset.dependencies[export.dep_index as usize];
@@ -1471,6 +1528,7 @@ fn request_all(
         assets,
         resolved_asset_index,
         SymbolName::Namespace,
+        None,
         None,
         &mut HashSet::new(),
         queue,
@@ -1534,6 +1592,7 @@ fn request_runtime_star_exports(
       None,
       None,
       true,
+      None,
       &mut HashSet::new(),
     ) != SymbolResolution::None;
 
@@ -1744,6 +1803,7 @@ impl<'a> AssetGraph<'a> {
       Some(boundary_environment),
       None,
       true,
+      None,
       &mut HashSet::new(),
     )
   }
@@ -1929,6 +1989,7 @@ mod tests {
         asset_index: AssetIndex::from_index(resolved),
       },
       owners: Vec::new(),
+      members: None,
     }
   }
 

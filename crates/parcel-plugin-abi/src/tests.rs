@@ -1093,6 +1093,7 @@ fn bundle_graph_iterates_resolved_dependencies_with_a_cursor() {
         asset_index: CoreAssetIndex(asset),
       },
       owners: Vec::new(),
+      members: None,
     })
     .collect();
   let mut assets = vec![source];
