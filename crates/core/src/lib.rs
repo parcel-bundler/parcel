@@ -13,6 +13,7 @@ mod diagnostic;
 mod entry;
 mod fs;
 mod invalidations;
+mod linker;
 mod location;
 mod namer;
 mod optimizer;
@@ -52,6 +53,9 @@ pub use diagnostic::*;
 pub use entry::*;
 pub use fs::*;
 pub use invalidations::*;
+pub use linker::{
+  LinkCode, LinkDependency, LinkImport, LinkKey, LinkTable, LinkedCode, LinkedModule, Linker,
+};
 pub use location::*;
 pub use namer::*;
 pub use optimizer::Optimizer;
@@ -460,7 +464,10 @@ fn bundle_and_package<'a>(
   prev_inline_bundles: &mut HashMap<u64, Vec<AssetIndex>>,
 ) -> Result<(BundleGraph<'a>, bool), DiagnosticList> {
   // Group assets into bundles.
-  let bundle_graph = bundle(asset_graph, config, options)?;
+  let mut bundle_graph = bundle(asset_graph, config, options)?;
+  // Decide what importers see for dependencies that need generated modules.
+  let links = linker::link(&bundle_graph, &config.linkers)?;
+  bundle_graph.set_links(links);
   let bundles = &bundle_graph.bundles;
 
   // Diff the new bundle graph against the previous build's metadata to find dirty bundles.
@@ -484,18 +491,22 @@ fn bundle_and_package<'a>(
     let mut assets = bundle.assets.clone();
     assets.sort_unstable();
 
-    let prev_assets = if bundle.bundle_behavior == BundleBehavior::Inline {
-      prev_inline_bundles.get(&bundle.id)
+    let links = bundle_graph.links().hash_bundle(bundle.id, &assets);
+    // TODO: track links of inline bundles too. Nothing links dependencies of assets in them yet.
+    let (prev_assets, prev_links) = if bundle.bundle_behavior == BundleBehavior::Inline {
+      (prev_inline_bundles.get(&bundle.id), links)
     } else {
-      prev_bundles
-        .get(&bundle.dist_path.unwrap())
-        .map(|prev| &prev.assets)
+      match prev_bundles.get(&bundle.dist_path.unwrap()) {
+        Some(prev) => (Some(&prev.assets), prev.links),
+        None => (None, links),
+      }
     };
 
     dirty[bundle_index] = match prev_assets {
       None => true,
       Some(prev_assets) => {
         *prev_assets != assets
+          || prev_links != links
           || bundle.assets.iter().any(|i| changed.contains(i.index()))
           || (!changed.is_clear()
             && bundle_content(&bundle_graph, bundle).is_some_and(|content| {
@@ -510,7 +521,7 @@ fn bundle_and_package<'a>(
     if bundle.bundle_behavior == BundleBehavior::Inline {
       new_prev_inline.insert(bundle.id, assets.clone());
     }
-    sorted_assets.push(assets);
+    sorted_assets.push((assets, links));
   }
 
   // An inline bundle's content is embedded in the bundles referencing it rather than written
@@ -673,13 +684,14 @@ fn bundle_and_package<'a>(
     .zip(sorted_assets)
     .zip(content_hashes)
     .filter(|((bundle, _), _)| bundle.bundle_behavior != BundleBehavior::Inline)
-    .map(|((bundle, assets), content_hash)| {
+    .map(|((bundle, (assets, links)), content_hash)| {
       (
         bundle.dist_path.unwrap(),
         PrevBundle {
           assets,
           final_path: bundle.dist_path(),
           content_hash,
+          links,
         },
       )
     })

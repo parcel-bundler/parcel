@@ -10,6 +10,7 @@ mod runtime_modules;
 mod transformer;
 
 pub use runtime_modules::{RuntimeModule, runtime_module};
+pub use packager::RscLinker;
 pub use transformer::JsTransformer;
 
 struct JsContent {

@@ -24,9 +24,10 @@ use parcel_core::{
   Asset, AssetGraph, AssetIndex, AssetRequest, AssetType, BufferContent, BuildMode, BuildOptions,
   Bundle, BundleBehavior, BundleFlags, BundleGraph, Bundler, Content, ContentType, Dependency,
   DependencyFlags, DependencyResolution, Diagnostic, DiagnosticList, DirEntry, ExportsCondition,
-  FileKind, FileStat, FileSystem, ImportType, LogLevel, LogMessage, MemoryFileSystem, Namer,
-  Optimizer, ParcelConfig, ParcelOptions, PathId, PluginFactory, Priority, Reporter, ReporterEvent,
-  Resolver, SourceLocation, SourceUrl, SpecifierType, SubPath, Transformer,
+  FileKind, FileStat, FileSystem, ImportType, LinkCode, LinkDependency, LinkedModule, Linker,
+  LogLevel, LogMessage, MemoryFileSystem, Namer, Optimizer, ParcelConfig, ParcelOptions, PathId,
+  PluginFactory, Priority, Reporter, ReporterEvent, Resolver, SourceLocation, SourceUrl,
+  SpecifierType, SubPath, Transformer,
 };
 
 // ===========================================================================
@@ -213,12 +214,52 @@ impl Content for MockContent {
       let asset = &bundle_graph.asset_graph.asset(index);
       out.extend_from_slice(&asset.content.read()?);
       out.push(b'\n');
+      for (_, module) in bundle_graph.links().for_asset(index) {
+        let mut code = String::new();
+        for part in module.code.parts() {
+          if let LinkCode::Text(text) = part {
+            code.push_str(text);
+          }
+        }
+        out.extend_from_slice(format!("@link {} {}\n", module.id, code).as_bytes());
+      }
     }
     Ok(Arc::new(BufferContent::new(out)))
   }
 
   fn ty(&self) -> ContentType {
     parcel_core::content_type!("MockContent")
+  }
+}
+
+// ===========================================================================
+// Mock linker
+// ===========================================================================
+
+/// Links each dependency on an asset with an `@export <text>` line to a module whose code is
+/// `<text>`, so importers' bundles embed content from the asset they depend on.
+struct MockLinker;
+
+impl Linker for MockLinker {
+  fn link(
+    &self,
+    dependency: &LinkDependency,
+    bundle_graph: &BundleGraph,
+  ) -> Result<Option<LinkedModule>, DiagnosticList> {
+    let code = String::from_utf8(dependency.target.content.read()?).map_err(Diagnostic::from)?;
+    let Some(exported) = code.lines().find_map(|line| line.strip_prefix("@export ")) else {
+      return Ok(None);
+    };
+    Ok(Some(LinkedModule {
+      id: format!(
+        "link_{}_{}",
+        bundle_graph.asset_id(dependency.importer_index),
+        dependency.dependency_index
+      ),
+      imports: Vec::new(),
+      code: exported.to_owned().into(),
+      ..Default::default()
+    }))
   }
 }
 
@@ -665,6 +706,10 @@ impl Reporter for MockReporter {
 }
 
 impl PluginFactory for MockPluginFactory {
+  fn linkers(&self) -> Vec<Arc<dyn Linker>> {
+    vec![Arc::new(MockLinker)]
+  }
+
   fn config(&self, _specifier: &str, from: PathId) -> Result<ParcelConfig, DiagnosticList> {
     let config = match self.reporter {
       Some(_) => MOCK_CONFIG_WITH_REPORTER,

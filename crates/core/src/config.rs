@@ -6,7 +6,7 @@ use std::{borrow::Cow, collections::HashSet, ffi::OsStr, path::Path, slice, sync
 
 use crate::{
   Diagnostic, DiagnosticList, FileSystem, ImportType, PathId, SourceUrl, bundler::Bundler,
-  namer::Namer, optimizer::Optimizer, reporter::Reporter, resolver::Resolver,
+  linker::Linker, namer::Namer, optimizer::Optimizer, reporter::Reporter, resolver::Resolver,
   transformer::Transformer,
 };
 
@@ -15,6 +15,8 @@ pub struct ParcelConfig {
   pub transformers: PipelineMap<dyn Transformer>,
   pub bundler: Arc<dyn Bundler>,
   pub namers: Vec<Arc<dyn Namer>>,
+  /// Built in, not configurable yet (see `PluginFactory::linkers`).
+  pub linkers: Vec<Arc<dyn Linker>>,
   pub optimizers: PipelineMap<dyn Optimizer>,
   pub compressors: PipelineMap<()>,
   pub reporters: Vec<Arc<dyn Reporter>>,
@@ -402,6 +404,10 @@ pub trait PluginFactory {
     config: Option<serde_json::Value>,
     from: PathId,
   ) -> Result<Arc<dyn Reporter>, DiagnosticList>;
+  /// The linkers every build uses, in order (see `linker`). They aren't configurable yet.
+  fn linkers(&self) -> Vec<Arc<dyn Linker>> {
+    Vec::new()
+  }
   /// Warnings found while loading plugins, e.g. a plugin with no `engines.parcel`
   /// range. They are logged once the reporters are ready.
   fn take_warnings(&self) -> Vec<Diagnostic> {
@@ -463,6 +469,7 @@ impl RawParcelConfig {
         &|name, config| factory.namer(name, config, from),
         extended_namers.into_iter(),
       )?,
+      linkers: factory.linkers(),
       optimizers,
       compressors: Default::default(),
       reporters: self.reporters.unwrap_or_default().resolve_extended(

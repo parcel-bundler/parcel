@@ -53,11 +53,17 @@ pub(crate) fn bundle_dependencies(bundle_graph: &BundleGraph, bundle: &Bundle) -
         referenced as u32,
       ));
     }
-    // Client references embed the names of the bundles they load.
-    dependencies.extend(rsc::client_reference_dependencies(bundle_graph, bundle));
   }
 
+  // Linked modules embed the names of the bundles they refer to.
+  for module in bundle_graph.links().for_bundle(bundle.id) {
+    dependencies.extend(module.bundle_refs());
+  }
   for &asset_index in &bundle.assets {
+    for (_, module) in bundle_graph.links().for_asset(asset_index) {
+      dependencies.extend(module.code.bundle_refs());
+    }
+
     let asset = bundle_graph.asset_graph.asset(asset_index);
     for (dep_index, dep) in asset.dependencies.iter().enumerate() {
       let BundleGraphDependencyResolution::Bundle { bundle_index, .. } =
@@ -153,8 +159,8 @@ fn holds_manifest(bundle_graph: &BundleGraph, bundle: &Bundle) -> bool {
 /// the closure for import all of them. Parcel's loader, pages and RSC load a bundle's static closure
 /// within its environment, so other bundles only import the bundles they reference in other
 /// environments (e.g. server code importing modules `with {env: 'react-client'}`). Bundles also
-/// import the bundle groups their synchronous RSC boundaries require modules from, which are
-/// outside their static closure.
+/// import the bundles their linked modules require modules from synchronously, which are outside
+/// their static closure (see `LinkedModule::requires_bundles`).
 pub(super) fn static_imports(bundle_graph: &BundleGraph, bundle: &Bundle) -> Vec<usize> {
   let is_root = holds_manifest(bundle_graph, bundle);
   let mut imports: Vec<usize> = js_closure(bundle_graph, bundle)
@@ -163,9 +169,18 @@ pub(super) fn static_imports(bundle_graph: &BundleGraph, bundle: &Bundle) -> Vec
       is_root || bundle_graph.bundles[index].target.environment != bundle.target.environment
     })
     .collect();
-  for index in rsc::sync_boundary_bundles(bundle_graph, bundle) {
-    if !imports.contains(&index) {
-      imports.push(index);
+  let links = bundle_graph.links();
+  let modules = links.for_bundle(bundle.id).iter().chain(
+    bundle
+      .assets
+      .iter()
+      .flat_map(|&asset| links.for_asset(asset).iter().map(|(_, module)| module)),
+  );
+  for module in modules {
+    for &index in &module.requires_bundles {
+      if !imports.contains(&index) {
+        imports.push(index);
+      }
     }
   }
   imports
@@ -278,25 +293,20 @@ pub fn asset_dependencies<'a>(
       return Err(require_async_module_diagnostic(asset, dep));
     }
 
-    if let Some((resolved_asset, bundle_index)) = resolved
-      && let Some(module) = rsc::resolve_dependency(
-        asset_index,
-        dep_index,
-        asset,
-        dep,
-        resolved_asset,
-        bundle_index,
-        bundle_graph,
-      )?
+    if resolved.is_some()
+      && let Some(module) = bundle_graph.links().get(asset_index, dep_index)
     {
       dependencies.insert(
         (&**placeholder).into(),
-        Resolution::Asset(module.id(bundle_graph).into()),
+        Resolution::Asset(module.id.as_str().into()),
       );
-      if module.needs_async_evaluator(bundle_graph) {
+      if module.code.evaluates_async() {
         additional_assets.insert(SyntheticAsset::AsyncEvaluator);
       }
-      additional_assets.insert(SyntheticAsset::Rsc(module));
+      additional_assets.insert(SyntheticAsset::Link(LinkKey::Dependency {
+        importer: asset_index,
+        dependency: dep_index as u32,
+      }));
       continue;
     }
 

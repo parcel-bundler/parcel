@@ -7,7 +7,7 @@ use fixedbitset::FixedBitSet;
 
 use crate::{
   AssetFlags, AssetIndex, AssetType, BundleBehavior, BundleFlags, DependencyResolution,
-  Environment, PathId, asset_graph::AssetGraph, bundle::Bundle,
+  Environment, PathId, asset_graph::AssetGraph, bundle::Bundle, linker::LinkTable,
 };
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
@@ -121,6 +121,9 @@ pub struct BundleGraph<'a> {
   /// Assets that something outside the one bundle containing them may refer to by id (see
   /// `is_bundle_private`), computed on first use.
   externally_referenced: OnceLock<FixedBitSet>,
+  /// The generated modules linked dependencies resolve to (see `linker`). Empty until linking,
+  /// which happens after bundling and naming.
+  links: LinkTable,
 }
 
 impl<'a> BundleGraph<'a> {
@@ -143,7 +146,20 @@ impl<'a> BundleGraph<'a> {
       context_closures: OnceLock::new(),
       bundle_environments: OnceLock::new(),
       externally_referenced: OnceLock::new(),
+      links: LinkTable::default(),
     }
+  }
+
+  /// The generated modules linked dependencies resolve to.
+  pub fn links(&self) -> &LinkTable {
+    &self.links
+  }
+
+  /// Sets the link table, once linking is done.
+  pub(crate) fn set_links(&mut self, links: LinkTable) {
+    self.links = links;
+    // Linked modules import assets by id, so which assets are bundle private may have changed.
+    self.externally_referenced = OnceLock::new();
   }
 
   /// Whether nothing outside the one bundle that contains `asset` refers to it by id: no other
@@ -177,6 +193,12 @@ impl<'a> BundleGraph<'a> {
       for entry in bundle.entry_assets.iter().chain(&bundle.main_entry_asset) {
         referenced.insert(entry.index());
       }
+      // Modules that run before the bundle's entries refer to assets by id too.
+      for module in self.links.for_bundle(bundle.id) {
+        for asset in module.referenced_assets() {
+          referenced.insert(asset.index());
+        }
+      }
     }
 
     for (bundle_index, bundle) in self.bundles.iter().enumerate() {
@@ -202,6 +224,12 @@ impl<'a> BundleGraph<'a> {
         for import in &asset.symbols.imports {
           if let Some(target) = import.resolved.asset_index() {
             reference(&mut referenced, target);
+          }
+        }
+        // Generated modules import assets by id, from wherever the importer is.
+        for (_, module) in self.links.for_asset(asset_index) {
+          for asset in module.referenced_assets() {
+            referenced.insert(asset.index());
           }
         }
       }
