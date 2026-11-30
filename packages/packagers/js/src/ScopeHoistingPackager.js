@@ -716,10 +716,16 @@ ${code}
     for (let dep of deps) {
       let specifierType =
         dep.specifierType === 'esm' ? `:${dep.specifierType}` : '';
+      // Placeholder dependencies are keyed without their specifier type, because
+      // e.g. a dynamic import's placeholder has no `:esm` suffix in the code.
+      // Static imports and exports with a placeholder (e.g. swc helpers rewritten
+      // to their CommonJS version for libraries) keep the `:esm` suffix.
+      let isStaticImport =
+        dep.meta.kind === 'Import' || dep.meta.kind === 'Export';
       depMap
         .get(
           `${assetId}:${getSpecifier(dep)}${
-            !dep.meta.placeholder ? specifierType : ''
+            !dep.meta.placeholder || isStaticImport ? specifierType : ''
           }`,
         )
         .push(dep);
