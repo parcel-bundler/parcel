@@ -316,6 +316,42 @@ fn incremental_rebuild_change_inside_async_bundle() {
 }
 
 #[test]
+fn incremental_rebuild_repackages_importer_when_its_link_changes() {
+  let (mut parcel, input, output) = setup(
+    &[
+      (
+        "/project/index.js",
+        "@async ./page.js\nconsole.log('index')",
+      ),
+      ("/project/page.js", "@export v1\nconsole.log('page')"),
+    ],
+    &["/project/index.js"],
+  );
+
+  parcel.build().expect("initial build failed");
+  let _ = written_names(&output);
+  let index_out = read_dist(&output, "index.js");
+  assert!(index_out.contains("@link"), "got: {index_out}");
+  assert!(index_out.contains(" v1\n"), "got: {index_out}");
+
+  // Only page.js changes, but the module index.js's dependency is linked to embeds its content,
+  // so index.js must be re-packaged too.
+  write_file(
+    &input,
+    "/project/page.js",
+    "@export v2\nconsole.log('page')",
+  );
+  parcel
+    .invalidate(&[path_id("/project/page.js")], &[], &[])
+    .unwrap();
+  parcel.build().expect("incremental build failed");
+
+  assert_eq!(written_names(&output), vec!["index.js", "page.js"]);
+  let index_out = read_dist(&output, "index.js");
+  assert!(index_out.contains(" v2\n"), "got: {index_out}");
+}
+
+#[test]
 fn incremental_rebuild_no_changes_writes_nothing() {
   let (mut parcel, _input, output) = setup(
     &[

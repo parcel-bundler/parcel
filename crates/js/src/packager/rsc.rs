@@ -1,75 +1,15 @@
-//! React Server Components support. This hooks into the packager at two points:
-//! dependency resolution, where imports crossing the server/client boundary are
-//! replaced with generated reference modules ([`resolve_dependency`]), and entry
-//! emission, where server entry bundles get a setup module ([`server_entry`]).
+//! React Server Components support. Dependencies that cross an RSC boundary, or a bundle group
+//! boundary within a React environment, are linked to generated modules before packaging, and
+//! server entry bundles get a setup module that runs before their entries ([`RscLinker`]).
+
+use std::fmt::Write;
 
 use fixedbitset::FixedBitSet;
 use indexmap::IndexMap;
 use parcel_core::*;
 
-use super::{
-  RUNTIME_REQUIRE,
-  dependencies::is_async_bundle_dependency,
-  runtime_name,
-  synthetic::{AsyncRegistration, evaluate_async_expression, js_bundle_load_expression},
-};
+use super::dependencies::is_async_bundle_dependency;
 use crate::JsContent;
-
-/// A packager-generated module implementing an RSC boundary or entry.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum RscModule {
-  /// Resolves a "use client-entry" import to an empty module so the client
-  /// entry does not run on the server.
-  Empty {
-    importer: AssetIndex,
-    dependency: u32,
-  },
-  /// Replaces a server dependency on a client component with a client
-  /// reference for each export.
-  ClientReference {
-    importer: AssetIndex,
-    dependency: u32,
-    runtime: AssetIndex,
-    exports: Vec<(SymbolName, SymbolResolution)>,
-    bundles: Vec<String>,
-    /// Final names of content hashed `bundles`, by stable key. The client adds them to its runtime's
-    /// import map before loading the bundles.
-    import_map: Vec<(String, String)>,
-    /// Indices of `bundles` and the bundles of `css_resources` (see `client_reference_bundles`).
-    bundle_indices: Vec<usize>,
-    css_resources: Vec<String>,
-    is_async: bool,
-  },
-  /// Replaces a "use server" import with a client proxy module that will call
-  /// the server (on the client), or wraps the original module to register its
-  /// functions as server references (on the server).
-  ServerReference {
-    importer: AssetIndex,
-    dependency: u32,
-    runtime: AssetIndex,
-    original: AssetIndex,
-    exports: Vec<(SymbolName, SymbolResolution)>,
-    is_client: bool,
-    is_async: bool,
-  },
-  /// Handles bundle group boundaries to automatically inject resources like CSS.
-  /// This is normally handled by the JS runtime, but the resources also need to be
-  /// attached to the React tree so they get loaded during SSR as well.
-  Resources {
-    importer: AssetIndex,
-    dependency: u32,
-    runtime: AssetIndex,
-    bundle: u32,
-    plan: RscResourcePlan,
-    is_async: bool,
-  },
-  /// Server entry setup: initializes AsyncLocalStorage and registers server actions.
-  ServerEntry {
-    entry: AssetIndex,
-    runtime: AssetIndex,
-    actions: Vec<RscServerAction>,
-  },
-}
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct RscServerAction {
@@ -84,239 +24,42 @@ enum RscResourceKind {
   ScriptPreload,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct RscResource {
-  kind: RscResourceKind,
-  url: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct RscResourcePlan {
-  original_asset: AssetIndex,
-  resources: Vec<RscResource>,
-  load_bundles: Vec<u32>,
-  client_css: Vec<String>,
+/// What a bundle group boundary attaches to the React tree (see `link_resources`). Bundles are
+/// referred to by index, since their final names aren't known until packaging.
+struct RscResourcePlan {
+  resources: Vec<(RscResourceKind, usize)>,
+  load_bundles: Vec<usize>,
+  client_css: Vec<usize>,
   client_entry: Option<AssetIndex>,
-  bootstrap_modules: Vec<String>,
+  bootstrap_modules: Vec<usize>,
 }
 
-/// Determines whether a dependency crosses an RSC boundary, and if so, returns
-/// the generated module that should replace its resolution.
-pub(super) fn resolve_dependency(
-  importer_index: AssetIndex,
-  dependency_index: usize,
+/// Whether a dependency may cross an RSC boundary: one from a React environment that resolves to a
+/// module, rather than to a URL string or embedded content.
+fn is_rsc_boundary_candidate(
   importer: &Asset,
   dependency: &Dependency,
-  resolved_index: AssetIndex,
   bundle_index: Option<u32>,
   bundle_graph: &BundleGraph,
-) -> Result<Option<RscModule>, DiagnosticList> {
-  if importer.target.flags.contains(EnvironmentFlags::IS_LIBRARY)
-    || !matches!(
+) -> bool {
+  !importer.target.flags.contains(EnvironmentFlags::IS_LIBRARY)
+    && matches!(
       importer.target.environment,
       Environment::ReactServer | Environment::ReactClient
     )
-  {
-    return Ok(None);
-  }
-
-  // URL and inline dependencies resolve to a URL string or embedded content,
-  // so they must never be replaced with a synthetic RSC reference module.
-  if dependency.specifier_type == SpecifierType::Url
-    || dependency.bundle_behavior == BundleBehavior::Inline
-    || bundle_index.is_some_and(|bundle_index| {
+    && dependency.specifier_type != SpecifierType::Url
+    && dependency.bundle_behavior != BundleBehavior::Inline
+    && !bundle_index.is_some_and(|bundle_index| {
       bundle_graph.bundles[bundle_index as usize].bundle_behavior == BundleBehavior::Inline
     })
-  {
-    return Ok(None);
-  }
-
-  let resolved = &bundle_graph.asset_graph.asset(resolved_index);
-  let directives = resolved
-    .content
-    .downcast_ref::<JsContent>()
-    .map(|content| content.directives.as_slice())
-    .unwrap_or_default();
-
-  if importer.target.environment == Environment::ReactServer
-    && directives
-      .iter()
-      .any(|directive| directive == "use client-entry")
-  {
-    return Ok(Some(RscModule::Empty {
-      importer: importer_index,
-      dependency: dependency_index as u32,
-    }));
-  }
-
-  if importer.target.environment == Environment::ReactServer
-    && resolved.target.environment == Environment::ReactClient
-    && directives.iter().any(|directive| directive == "use client")
-  {
-    // React requires client components synchronously once their bundles load.
-    if bundle_graph.is_async_asset(resolved_index) {
-      return Err(async_boundary_diagnostic(
-        "client components",
-        resolved,
-        dependency.loc.as_ref(),
-      ));
-    }
-    let bundles = client_reference_bundles(bundle_graph, resolved_index)?;
-    let is_async = dependency.priority == Priority::Lazy;
-    // If this is an async boundary, inject CSS. JS for client components is
-    // injected by prepareDestinationForModule in React.
-    let css_resources = if is_async {
-      bundles
-        .iter()
-        .map(|&bundle_index| &bundle_graph.bundles[bundle_index])
-        .filter(|bundle| bundle.ty == AssetType::Css)
-        .map(|bundle| bundle.absolute_url())
-        .collect()
-    } else {
-      Vec::new()
-    };
-    let js_bundles: Vec<usize> = bundles
-      .iter()
-      .copied()
-      .filter(|&bundle_index| bundle_graph.bundles[bundle_index].ty == AssetType::Js)
-      .collect();
-    return Ok(Some(RscModule::ClientReference {
-      importer: importer_index,
-      dependency: dependency_index as u32,
-      runtime: runtime_asset(importer_index, importer, bundle_graph)?,
-      exports: bundle_graph
-        .asset_graph
-        .get_exports(resolved_index, importer.target.environment),
-      bundles: js_bundles
-        .iter()
-        .map(|&bundle_index| bundle_graph.bundles[bundle_index].name())
-        .collect(),
-      import_map: client_bundle_import_map(bundle_graph, &js_bundles),
-      bundle_indices: bundles,
-      css_resources,
-      is_async,
-    }));
-  }
-
-  if directives.iter().any(|directive| directive == "use server") {
-    let is_client = importer.target.environment == Environment::ReactClient;
-    return Ok(Some(RscModule::ServerReference {
-      importer: importer_index,
-      dependency: dependency_index as u32,
-      runtime: runtime_asset(importer_index, importer, bundle_graph)?,
-      original: resolved_index,
-      exports: if is_client {
-        // Only create server references for exports that were actually imported.
-        let mut exports = bundle_graph
-          .asset_graph
-          .get_exports(resolved_index, importer.target.environment);
-        exports.retain(|(_, resolution)| resolution.is_used(&bundle_graph.asset_graph));
-        exports
-      } else {
-        Vec::new()
-      },
-      is_client,
-      is_async: dependency.priority == Priority::Lazy,
-    }));
-  }
-
-  if let Some(bundle_index) = bundle_index {
-    let target_bundle = &bundle_graph.bundles[bundle_index as usize];
-    let plan = resource_plan(importer, resolved_index, bundle_index, bundle_graph);
-    let should_proxy = is_async_bundle_dependency(dependency, target_bundle)
-      || !plan.resources.is_empty()
-      || (dependency.priority != Priority::Lazy && plan.client_entry.is_some());
-    if !should_proxy {
-      return Ok(None);
-    }
-
-    return Ok(Some(RscModule::Resources {
-      importer: importer_index,
-      dependency: dependency_index as u32,
-      runtime: runtime_asset(importer_index, importer, bundle_graph)?,
-      bundle: bundle_index,
-      plan,
-      is_async: dependency.priority == Priority::Lazy,
-    }));
-  }
-
-  Ok(None)
-}
-
-/// Bundles that `bundle`'s synchronous bundle group boundaries require their original module from
-/// (see `write_resources`). Except in CommonJS, where the boundary loads the bundle itself, `bundle`
-/// must load them before it runs.
-pub(super) fn sync_boundary_bundles(bundle_graph: &BundleGraph, bundle: &Bundle) -> Vec<usize> {
-  let mut bundles = Vec::new();
-  if !matches!(
-    bundle.target.environment,
-    Environment::ReactServer | Environment::ReactClient
-  ) {
-    return bundles;
-  }
-  for &asset_index in &bundle.assets {
-    let asset = bundle_graph.asset_graph.asset(asset_index);
-    for (dep_index, dep) in asset.dependencies.iter().enumerate() {
-      let BundleGraphDependencyResolution::Bundle {
-        bundle_index,
-        asset_index: resolved,
-      } = bundle_graph.dependency_resolution(asset_index, dep_index)
-      else {
-        continue;
-      };
-      if let Ok(Some(RscModule::Resources {
-        bundle: target,
-        is_async: false,
-        ..
-      })) = resolve_dependency(
-        asset_index,
-        dep_index,
-        asset,
-        dep,
-        resolved,
-        Some(bundle_index),
-        bundle_graph,
-      ) {
-        let target = target as usize;
-        if bundle_graph.bundles[target].target.output_format != OutputFormat::Commonjs
-          && !bundles.contains(&target)
-        {
-          bundles.push(target);
-        }
-      }
-    }
-  }
-  bundles
-}
-
-/// Returns the setup module for a React server entry bundle, if this is one.
-pub(super) fn server_entry(
-  bundle: &Bundle,
-  bundle_graph: &BundleGraph,
-) -> Result<Option<RscModule>, DiagnosticList> {
-  if bundle.flags.contains(BundleFlags::ENTRY)
-    && bundle.target.environment == Environment::ReactServer
-    && let Some(entry) = bundle.main_entry_asset
-  {
-    let asset = &bundle_graph.asset_graph.asset(entry);
-    Ok(Some(RscModule::ServerEntry {
-      entry: entry,
-      runtime: runtime_asset(entry, asset, bundle_graph)?,
-      actions: server_actions(bundle_graph)?,
-    }))
-  } else {
-    Ok(None)
-  }
 }
 
 fn resource_plan(
   importer: &Asset,
-  original_asset: AssetIndex,
   bundle_index: u32,
   bundle_graph: &BundleGraph,
 ) -> RscResourcePlan {
   let mut plan = RscResourcePlan {
-    original_asset,
     resources: Vec::new(),
     load_bundles: Vec::new(),
     client_css: Vec::new(),
@@ -331,32 +74,29 @@ fn resource_plan(
     }
 
     if bundle.ty == AssetType::Css {
-      let url = bundle.absolute_url();
-      plan.resources.push(RscResource {
-        kind: RscResourceKind::Stylesheet,
-        url: url.clone(),
-      });
+      plan
+        .resources
+        .push((RscResourceKind::Stylesheet, bundle_index));
       if importer.target.environment == Environment::ReactClient {
-        plan.client_css.push(url);
+        plan.client_css.push(bundle_index);
       }
     } else if bundle.ty == AssetType::Js {
       if bundle.target.environment == importer.target.environment {
-        plan.load_bundles.push(bundle_index as u32);
+        plan.load_bundles.push(bundle_index);
       }
       if bundle.target.environment == Environment::ReactClient {
-        let url = bundle.absolute_url();
-        plan.bootstrap_modules.push(url.clone());
+        plan.bootstrap_modules.push(bundle_index);
         if importer.target.environment == Environment::ReactClient {
           // Preload scripts for dynamic imports during SSR.
           // Can't use <script> because there might not be a prelude available yet.
-          plan.resources.push(RscResource {
-            kind: if bundle.target.output_format == OutputFormat::Esmodule {
+          plan.resources.push((
+            if bundle.target.output_format == OutputFormat::Esmodule {
               RscResourceKind::ModulePreload
             } else {
               RscResourceKind::ScriptPreload
             },
-            url,
-          });
+            bundle_index,
+          ));
         }
 
         // Find the client entry in this bundle group if any.
@@ -388,7 +128,7 @@ fn client_entry(bundle_graph: &BundleGraph, bundle: &Bundle) -> Option<AssetInde
 }
 
 /// Whether `bundle` holds a page's RSC client entry. The page's bootstrap script loads the client
-/// bundles and runs the entry itself (see `write_resources`), so none of them is a context root,
+/// bundles and runs the entry itself (see `link_resources`), so none of them is a context root,
 /// and this one brings the runtime for them instead.
 pub(super) fn hosts_client_runtime(bundle_graph: &BundleGraph, bundle: &Bundle) -> bool {
   bundle.ty == AssetType::Js
@@ -468,28 +208,6 @@ fn client_reference_bundles(
   Ok(bundles)
 }
 
-/// Final names of content hashed client bundles by stable key: the JS bundles a client reference
-/// loads, and everything they may load in turn (e.g. lazy components), which no client page or root
-/// maps. React also emits the bundles' final names as script and preload URLs while server
-/// rendering, without applying the import map, so they can't be stable keys. Server bundles aren't
-/// content hashed, so naming them doesn't cascade.
-fn client_bundle_import_map(
-  bundle_graph: &BundleGraph,
-  bundles: &[usize],
-) -> Vec<(String, String)> {
-  let mut entries: Vec<(String, String)> =
-    import_map_dependencies(bundle_graph, bundles.iter().copied())
-      .into_iter()
-      .map(|index| &bundle_graph.bundles[index])
-      .filter(|bundle| bundle.has_final_path())
-      .map(|bundle| (bundle.stable_key(), bundle.name()))
-      .filter(|(stable_key, name)| stable_key != name)
-      .collect();
-  entries.sort_unstable();
-  entries.dedup();
-  entries
-}
-
 /// The client JS `bundles`, and the bundles they may load in turn.
 fn import_map_dependencies(
   bundle_graph: &BundleGraph,
@@ -518,46 +236,6 @@ pub(super) fn client_bundle_import_map_dependencies(
     bundle_graph,
     bundle_graph.referenced_bundles(bundle_index as usize),
   )
-}
-
-/// Bundles whose names the client references in `bundle` embed: the bundles they load (see
-/// `client_reference_bundles`) and the names in their import maps.
-pub(super) fn client_reference_dependencies(
-  bundle_graph: &BundleGraph,
-  bundle: &Bundle,
-) -> Vec<usize> {
-  let mut dependencies = Vec::new();
-  for &asset_index in &bundle.assets {
-    let asset = bundle_graph.asset_graph.asset(asset_index);
-    for (dep_index, dep) in asset.dependencies.iter().enumerate() {
-      let (resolved, bundle_index) =
-        match bundle_graph.dependency_resolution(asset_index, dep_index) {
-          BundleGraphDependencyResolution::Asset(asset_index) => (asset_index, None),
-          BundleGraphDependencyResolution::Bundle {
-            bundle_index,
-            asset_index,
-          } => (asset_index, Some(bundle_index)),
-          _ => continue,
-        };
-      // Errors are reported when the bundle is packaged.
-      if let Ok(Some(RscModule::ClientReference { bundle_indices, .. })) = resolve_dependency(
-        asset_index,
-        dep_index,
-        asset,
-        dep,
-        resolved,
-        bundle_index,
-        bundle_graph,
-      ) {
-        dependencies.extend(import_map_dependencies(
-          bundle_graph,
-          bundle_indices.iter().copied(),
-        ));
-        dependencies.extend(bundle_indices);
-      }
-    }
-  }
-  dependencies
 }
 
 fn server_actions(bundle_graph: &BundleGraph) -> Result<Vec<RscServerAction>, DiagnosticList> {
@@ -651,447 +329,494 @@ fn async_boundary_diagnostic(
   }])
 }
 
-impl RscModule {
-  /// The asset this module requires by id, if any.
-  pub(super) fn required_asset(&self) -> Option<AssetIndex> {
-    match self {
-      RscModule::Resources { plan, .. } => Some(plan.original_asset),
-      RscModule::ServerReference {
-        original,
-        is_client: false,
-        ..
-      } => Some(*original),
-      _ => None,
-    }
-  }
+/// Links the dependencies that cross an RSC boundary to a generated module (see `Linker`):
+///
+/// - Client components imported from the server resolve to client references, which tell React the
+///   bundles that load each export.
+/// - "use server" modules imported from the client resolve to a proxy that calls the server for
+///   each export the importer uses. From the server, they resolve to a wrapper that registers the
+///   original module's functions as server references, so they can be passed to client components
+///   as props.
+/// - Client entries imported from the server resolve to an empty module, so they don't run there.
+/// - Other dependencies on another bundle group resolve to a proxy that attaches the group's
+///   resources (e.g. CSS) to the React tree, so they're loaded during SSR too (see
+///   `link_resources`).
+///
+/// Server entry bundles also start with a setup module (see `link_server_entry`).
+pub struct RscLinker;
 
-  /// For a module that requires an async module synchronously, how the async module evaluator runs
-  /// it (see `tla-runtime.js`).
-  pub(super) fn async_registration(&self, bundle_graph: &BundleGraph) -> Option<AsyncRegistration> {
-    let RscModule::Resources {
-      bundle: target_bundle,
-      plan,
-      is_async: false,
-      ..
-    } = self
-    else {
-      return None;
-    };
-    if !bundle_graph.is_async_asset(plan.original_asset) {
-      return None;
-    }
-    // The proxy wraps the original's exports, which it defines (dynamic names included) when it's
-    // entered. Importers wait for its evaluation through this module.
-    let target_bundle = &bundle_graph.bundles[*target_bundle as usize];
-    let link = if target_bundle.target.output_format == OutputFormat::Commonjs {
-      // Loading a CommonJS bundle registers the original. The evaluator defers the bundle's own
-      // evaluation of its entry, and enters the original from here instead.
-      format!(
-        "module.bundle.nodeRequire({}).catch(()=>{{}});",
-        serde_json::to_string(&target_bundle.name()).unwrap()
-      )
-    } else {
-      String::new()
-    };
-    Some(AsyncRegistration {
-      imports: vec![bundle_graph.asset_id(plan.original_asset).into()],
-      link,
-    })
-  }
-
-  /// Whether this module evaluates an async module itself, so needs the evaluator.
-  pub(super) fn needs_async_evaluator(&self, bundle_graph: &BundleGraph) -> bool {
-    matches!(
-      self,
-      RscModule::Resources { plan, is_async: true, .. }
-        if bundle_graph.is_async_asset(plan.original_asset)
-    )
-  }
-
-  /// A stable id: the importer's asset id (from its path) and the dependency's index within it.
-  /// Asset indices aren't stable between builds.
-  pub fn id(&self, bundle_graph: &BundleGraph) -> String {
-    let asset_id = |asset| bundle_graph.asset_id(asset);
-    match self {
-      RscModule::Empty {
-        importer,
-        dependency,
-      } => format!("rsc_e_{}_{}", asset_id(*importer), dependency),
-      RscModule::ClientReference {
-        importer,
-        dependency,
-        ..
-      } => format!("rsc_c_{}_{}", asset_id(*importer), dependency),
-      RscModule::ServerReference {
-        importer,
-        dependency,
-        is_client,
-        ..
-      } => format!(
-        "rsc_s{}_{}_{}",
-        if *is_client { "c" } else { "s" },
-        asset_id(*importer),
-        dependency
-      ),
-      RscModule::Resources {
-        importer,
-        dependency,
-        ..
-      } => format!("rsc_r_{}_{}", asset_id(*importer), dependency),
-      RscModule::ServerEntry { entry, .. } => format!("rsc_entry_{}", asset_id(*entry)),
-    }
-  }
-
-  pub(super) fn write<W: std::fmt::Write>(
+impl Linker for RscLinker {
+  fn link(
     &self,
-    dest: &mut W,
-    should_optimize: bool,
+    dependency: &LinkDependency,
     bundle_graph: &BundleGraph,
-  ) -> Result<(), DiagnosticList> {
-    match self {
-      RscModule::Empty { .. } => Ok(()),
-      RscModule::ClientReference {
-        runtime,
-        exports,
-        bundles,
-        import_map,
-        css_resources,
-        is_async,
-        ..
-      } => write_client_reference(
-        dest,
-        should_optimize,
-        bundle_graph,
-        *runtime,
-        exports,
-        bundles,
-        import_map,
-        css_resources,
-        *is_async,
-      ),
-      RscModule::ServerReference {
-        runtime,
-        original,
-        exports,
-        is_client,
-        is_async,
-        ..
-      } => write_server_reference(
-        dest,
-        should_optimize,
-        bundle_graph,
-        *runtime,
-        *original,
-        exports,
-        *is_client,
-        *is_async,
-      ),
-      RscModule::Resources {
-        importer,
-        dependency,
-        runtime,
-        bundle: target_bundle,
-        plan,
-        is_async,
-      } => write_resources(
-        dest,
-        should_optimize,
-        bundle_graph,
-        *importer,
-        *dependency,
-        *runtime,
-        *target_bundle,
-        plan,
-        *is_async,
-      ),
-      RscModule::ServerEntry {
-        runtime, actions, ..
-      } => write_server_entry(dest, should_optimize, bundle_graph, *runtime, actions),
+  ) -> Result<Option<LinkedModule>, DiagnosticList> {
+    let LinkDependency {
+      importer,
+      dependency: dep,
+      target,
+      bundle_index,
+      ..
+    } = *dependency;
+    if !is_rsc_boundary_candidate(importer, dep, bundle_index, bundle_graph) {
+      return Ok(None);
+    }
+
+    let directives = target
+      .content
+      .downcast_ref::<JsContent>()
+      .map(|content| content.directives.as_slice())
+      .unwrap_or_default();
+    let has_directive = |name: &str| directives.iter().any(|directive| directive == name);
+    let is_server = importer.target.environment == Environment::ReactServer;
+    // Client entries don't run on the server.
+    if is_server && has_directive("use client-entry") {
+      return Ok(Some(LinkedModule {
+        id: format!(
+          "rsc_e_{}_{}",
+          bundle_graph.asset_id(dependency.importer_index),
+          dependency.dependency_index
+        ),
+        ..Default::default()
+      }));
+    }
+    if is_server
+      && target.target.environment == Environment::ReactClient
+      && has_directive("use client")
+    {
+      return link_client_reference(dependency, bundle_graph).map(Some);
+    }
+    if has_directive("use server") {
+      return link_server_reference(dependency, bundle_graph).map(Some);
+    }
+    if let Some(bundle_index) = bundle_index {
+      return link_resources(dependency, bundle_index, bundle_graph);
+    }
+    Ok(None)
+  }
+
+  fn link_entry(
+    &self,
+    bundle_index: usize,
+    bundle_graph: &BundleGraph,
+  ) -> Result<Option<LinkedModule>, DiagnosticList> {
+    let bundle = &bundle_graph.bundles[bundle_index];
+    if bundle.flags.contains(BundleFlags::ENTRY)
+      && bundle.target.environment == Environment::ReactServer
+      && let Some(entry) = bundle.main_entry_asset
+    {
+      link_server_entry(entry, bundle_graph).map(Some)
+    } else {
+      Ok(None)
     }
   }
 }
 
-fn write_client_reference<W: std::fmt::Write>(
-  dest: &mut W,
-  should_optimize: bool,
+/// The setup module of a React server entry bundle. It runs before the bundle's entries, and so
+/// before React's server modules first evaluate in most apps, which is when they check for
+/// `AsyncLocalStorage`. It also registers every server action, so `loadServerAction` finds them
+/// wherever the app calls it from.
+fn link_server_entry(
+  entry: AssetIndex,
   bundle_graph: &BundleGraph,
-  runtime: AssetIndex,
-  exports: &[(SymbolName, SymbolResolution)],
-  bundles: &[String],
-  import_map: &[(String, String)],
-  css_resources: &[String],
-  is_async: bool,
-) -> Result<(), DiagnosticList> {
-  write_preamble(dest, should_optimize, bundle_graph, runtime)?;
-  let mut bundles = serde_json::to_string(bundles)?;
-  if !import_map.is_empty() {
-    let import_map: serde_json::Map<String, serde_json::Value> = import_map
-      .iter()
-      .map(|(stable_key, name)| (stable_key.clone(), name.clone().into()))
-      .collect();
-    bundles.push(',');
-    bundles.push_str(&serde_json::to_string(&import_map)?);
-  }
-  if !css_resources.is_empty() {
-    write!(dest, "let $resources=[")?;
-    for resource in css_resources {
-      write!(
-        dest,
-        "$rsc.stylesheetResource({}),",
-        serde_json::to_string(resource)?
-      )?;
+) -> Result<LinkedModule, DiagnosticList> {
+  let actions = server_actions(bundle_graph)?;
+  let mut code = LinkedCode::default();
+  // React needs AsyncLocalStorage defined as a global for the edge environment.
+  // Without this, preinit scripts won't be inserted during SSR.
+  code.push_str("$rsc.ensureAsyncLocalStorage();\n");
+  // Register server actions, with the stable keys of the bundles that load them.
+  if !actions.is_empty() {
+    code.push_str("$rsc.registerServerActions({");
+    for action in &actions {
+      code.push(LinkCode::AssetId(action.asset_index));
+      write!(code, ":{},", serde_json::to_string(&action.bundles)?)?;
     }
-    write!(dest, "];\n")?;
+    code.push_str("});\n");
   }
-  for (export_as, referenced_asset, export_name) in resolved_exports(exports) {
-    let export_as = serde_json::to_string(export_as.as_str())?;
-    write!(dest, "exports[{}]=", export_as)?;
-    if !css_resources.is_empty() {
-      write!(dest, "$rsc.wrapClientReferenceWithResources(")?;
+  Ok(LinkedModule {
+    id: format!("rsc_entry_{}", bundle_graph.asset_id(entry)),
+    imports: vec![LinkImport {
+      local: "$rsc".into(),
+      asset: runtime_asset(entry, bundle_graph.asset_graph.asset(entry), bundle_graph)?,
+    }],
+    code,
+    ..Default::default()
+  })
+}
+
+/// A client reference for each export of a client component imported from the server.
+fn link_client_reference(
+  dependency: &LinkDependency,
+  bundle_graph: &BundleGraph,
+) -> Result<LinkedModule, DiagnosticList> {
+  let LinkDependency {
+    importer_index,
+    importer,
+    dependency_index,
+    dependency: dep,
+    target_index,
+    target,
+    ..
+  } = *dependency;
+  // React requires client components synchronously once their bundles load.
+  if bundle_graph.is_async_asset(target_index) {
+    return Err(async_boundary_diagnostic(
+      "client components",
+      target,
+      dep.loc.as_ref(),
+    ));
+  }
+  let bundles = client_reference_bundles(bundle_graph, target_index)?;
+  let is_async = dep.priority == Priority::Lazy;
+  let js_bundles: Vec<usize> = bundles
+    .iter()
+    .copied()
+    .filter(|&bundle_index| bundle_graph.bundles[bundle_index].ty == AssetType::Js)
+    .collect();
+
+  // The bundles that load the component, and the final names of content hashed client bundles by
+  // stable key: those it loads, and everything they may load in turn (e.g. lazy components), which
+  // no client page or root maps. React also emits the bundles' final names as script and preload
+  // URLs while server rendering, without applying the import map, so they can't be stable keys.
+  // Server bundles aren't content hashed, so naming them doesn't cascade.
+  let mut bundles_arg = LinkedCode::default();
+  bundles_arg.push_str("[");
+  for (i, &bundle_index) in js_bundles.iter().enumerate() {
+    if i > 0 {
+      bundles_arg.push_str(",");
+    }
+    bundles_arg.push(LinkCode::BundleName(bundle_index));
+  }
+  bundles_arg.push_str("]");
+  let mut import_map = import_map_dependencies(bundle_graph, js_bundles.iter().copied());
+  import_map.sort_unstable();
+  import_map.dedup();
+  bundles_arg.push(LinkCode::ImportMap {
+    prefix: ",".into(),
+    bundles: import_map,
+  });
+
+  let mut code = LinkedCode::default();
+  // If this is an async boundary, inject CSS. JS for client components is injected by
+  // prepareDestinationForModule in React.
+  let css_bundles: Vec<usize> = if is_async {
+    bundles
+      .iter()
+      .copied()
+      .filter(|&bundle_index| bundle_graph.bundles[bundle_index].ty == AssetType::Css)
+      .collect()
+  } else {
+    Vec::new()
+  };
+  if !css_bundles.is_empty() {
+    code.push_str("let $resources=[");
+    for bundle_index in &css_bundles {
+      code.push_str("$rsc.stylesheetResource(");
+      code.push(LinkCode::BundleUrl(*bundle_index));
+      code.push_str("),");
+    }
+    code.push_str("];\n");
+  }
+  let exports = bundle_graph
+    .asset_graph
+    .get_exports(target_index, importer.target.environment);
+  for (export_as, referenced_asset, export_name) in resolved_exports(&exports) {
+    write!(
+      code,
+      "exports[{}]=",
+      serde_json::to_string(export_as.as_str())?
+    )?;
+    if !css_bundles.is_empty() {
+      code.push_str("$rsc.wrapClientReferenceWithResources(");
     }
     write!(
-      dest,
-      "$rsc.createClientReference({},{},{})",
+      code,
+      "$rsc.createClientReference({},{},",
       serde_json::to_string(&bundle_graph.asset_id(referenced_asset))?,
       serde_json::to_string(export_name.as_str())?,
-      bundles,
     )?;
-    if !css_resources.is_empty() {
-      write!(dest, ",$resources)")?;
+    code.extend(&bundles_arg);
+    code.push_str(")");
+    if !css_bundles.is_empty() {
+      code.push_str(",$resources)");
     }
-    write!(dest, ";\n")?;
+    code.push_str(";\n");
   }
-  write!(dest, "exports.__esModule=true;\n")?;
+  code.push_str("exports.__esModule=true;\n");
   if is_async {
-    write!(dest, "module.exports=Promise.resolve(exports);\n")?;
+    code.push_str("module.exports=Promise.resolve(exports);\n");
   }
-  Ok(())
+
+  Ok(LinkedModule {
+    id: format!(
+      "rsc_c_{}_{}",
+      bundle_graph.asset_id(importer_index),
+      dependency_index
+    ),
+    imports: vec![LinkImport {
+      local: "$rsc".into(),
+      asset: runtime_asset(importer_index, importer, bundle_graph)?,
+    }],
+    code,
+    ..Default::default()
+  })
 }
 
-fn write_server_reference<W: std::fmt::Write>(
-  dest: &mut W,
-  should_optimize: bool,
+/// A proxy for, or wrapper around, a "use server" module.
+fn link_server_reference(
+  dependency: &LinkDependency,
   bundle_graph: &BundleGraph,
-  runtime: AssetIndex,
-  original: AssetIndex,
-  exports: &[(SymbolName, SymbolResolution)],
-  is_client: bool,
-  is_async: bool,
-) -> Result<(), DiagnosticList> {
-  let require = write_preamble(dest, should_optimize, bundle_graph, runtime)?;
-  if is_client {
-    // Dependency on a "use server" module from a client environment.
-    // Create a client proxy module that will call the server.
-    for (export_as, referenced_asset, export_name) in resolved_exports(exports) {
+) -> Result<LinkedModule, DiagnosticList> {
+  let LinkDependency {
+    importer_index,
+    importer,
+    dependency_index,
+    dependency: dep,
+    target_index,
+    ..
+  } = *dependency;
+  let is_server = importer.target.environment == Environment::ReactServer;
+  let mut imports = vec![LinkImport {
+    local: "$rsc".into(),
+    asset: runtime_asset(importer_index, importer, bundle_graph)?,
+  }];
+  let mut code = LinkedCode::default();
+  if is_server {
+    // Mark each export as a server reference that can be passed to a client component as a prop.
+    imports.push(LinkImport {
+      local: "$original".into(),
+      asset: target_index,
+    });
+    let original_id = serde_json::to_string(&bundle_graph.asset_id(target_index))?;
+    code.push_str("for(let key in $original){\n");
+    code.push_str("Object.defineProperty(exports,key,{enumerable:true,get:()=>{\n");
+    code.push_str("let value=$original[key];\n");
+    write!(
+      code,
+      "if(typeof value==='function'&&!value.$$typeof){{$rsc.registerServerReference(value,{},key);}}\n",
+      original_id,
+    )?;
+    code.push_str("return value;}});\n}\n");
+  } else {
+    // A client proxy that calls the server, for each export that was actually imported.
+    let mut exports = bundle_graph
+      .asset_graph
+      .get_exports(target_index, importer.target.environment);
+    exports.retain(|(_, resolution)| resolution.is_used(&bundle_graph.asset_graph));
+    for (export_as, referenced_asset, export_name) in resolved_exports(&exports) {
       write!(
-        dest,
+        code,
         "exports[{}]=$rsc.createServerReference({},{});\n",
         serde_json::to_string(export_as.as_str())?,
         serde_json::to_string(&bundle_graph.asset_id(referenced_asset))?,
         serde_json::to_string(export_name.as_str())?,
       )?;
     }
-  } else {
-    // Dependency on a "use server" module from a server environment.
-    // Mark each export as a server reference that can be passed to a client component as a prop.
-    let original_id = serde_json::to_string(&bundle_graph.asset_id(original))?;
-    write!(dest, "let $original={}({});\n", require, original_id)?;
-    write!(dest, "for(let key in $original){{\n")?;
-    write!(
-      dest,
-      "Object.defineProperty(exports,key,{{enumerable:true,get:()=>{{\n"
-    )?;
-    write!(dest, "let value=$original[key];\n")?;
-    write!(
-      dest,
-      "if(typeof value==='function'&&!value.$$typeof){{$rsc.registerServerReference(value,{},key);}}\n",
-      original_id,
-    )?;
-    write!(dest, "return value;}}}});\n}}\n")?;
   }
-  write!(dest, "exports.__esModule=true;\n")?;
-  if is_async {
-    write!(dest, "module.exports=Promise.resolve(exports);\n")?;
+  code.push_str("exports.__esModule=true;\n");
+  if dep.priority == Priority::Lazy {
+    code.push_str("module.exports=Promise.resolve(exports);\n");
   }
-  Ok(())
+
+  Ok(LinkedModule {
+    id: format!(
+      "rsc_s{}_{}_{}",
+      if is_server { "s" } else { "c" },
+      bundle_graph.asset_id(importer_index),
+      dependency_index
+    ),
+    imports,
+    code,
+    ..Default::default()
+  })
 }
 
-fn write_resources<W: std::fmt::Write>(
-  dest: &mut W,
-  should_optimize: bool,
+/// A proxy for a dependency on another bundle group that attaches the group's resources to all of
+/// the original module's exports. The JSX runtime renders them, e.g. CSS, at bundle group
+/// boundaries. The JS runtime normally loads them, but they also need to be attached to the React
+/// tree so they get loaded during SSR as well. A sync boundary from the server, i.e. a page, also
+/// gets a bootstrap script that loads its client entry, which is injected into the initial HTML.
+fn link_resources(
+  dependency: &LinkDependency,
+  bundle_index: u32,
   bundle_graph: &BundleGraph,
-  importer: AssetIndex,
-  dependency: u32,
-  runtime: AssetIndex,
-  target_bundle_index: u32,
-  plan: &RscResourcePlan,
-  is_async: bool,
-) -> Result<(), DiagnosticList> {
-  let importer_asset = &bundle_graph.asset_graph.asset(importer);
-  let dependency = &importer_asset.dependencies[dependency as usize];
-  let target_bundle = &bundle_graph.bundles[target_bundle_index as usize];
-  let original_asset = &bundle_graph.asset_graph.asset(plan.original_asset);
-  let original_id = serde_json::to_string(&bundle_graph.asset_id(plan.original_asset))?;
+) -> Result<Option<LinkedModule>, DiagnosticList> {
+  let LinkDependency {
+    importer_index,
+    importer,
+    dependency_index,
+    dependency: dep,
+    target_index: original,
+    target: original_asset,
+    ..
+  } = *dependency;
+  let target_bundle = &bundle_graph.bundles[bundle_index as usize];
+  let plan = resource_plan(importer, bundle_index, bundle_graph);
+  let is_async = dep.priority == Priority::Lazy;
+  if !is_async_bundle_dependency(dep, target_bundle)
+    && plan.resources.is_empty()
+    && (is_async || plan.client_entry.is_none())
+  {
+    return Ok(None);
+  }
 
-  let require = write_preamble(dest, should_optimize, bundle_graph, runtime)?;
+  let is_async_original = bundle_graph.is_async_asset(original);
+  let is_esm = original_asset.flags.contains(AssetFlags::IS_ESM);
+  let mut module = LinkedModule {
+    id: format!(
+      "rsc_r_{}_{}",
+      bundle_graph.asset_id(importer_index),
+      dependency_index
+    ),
+    imports: vec![LinkImport {
+      local: "$rsc".into(),
+      asset: runtime_asset(importer_index, importer, bundle_graph)?,
+    }],
+    ..Default::default()
+  };
+  let code = &mut module.code;
 
-  write!(dest, "let $resources=[")?;
-  for resource in &plan.resources {
-    let helper = match resource.kind {
+  code.push_str("let $resources=[");
+  for &(kind, bundle) in &plan.resources {
+    let helper = match kind {
       RscResourceKind::Stylesheet => "stylesheetResource",
       RscResourceKind::ModulePreload => "modulePreloadResource",
       RscResourceKind::ScriptPreload => "scriptPreloadResource",
     };
-    write!(
-      dest,
-      "$rsc.{}({}),",
-      helper,
-      serde_json::to_string(&resource.url)?
-    )?;
+    write!(code, "$rsc.{}(", helper)?;
+    code.push(LinkCode::BundleUrl(bundle));
+    code.push_str("),");
   }
-  write!(dest, "];\n")?;
+  code.push_str("];\n");
 
-  // A bootstrap script that loads the client entry, which will be injected into
-  // the initial HTML. Only applies to sync bundle group boundaries, i.e. the page.
-  let bootstrap_script = plan.client_entry.map(|client_entry| {
-    let imports = plan
-      .bootstrap_modules
-      .iter()
-      .map(|url| format!("import({})", serde_json::to_string(url).unwrap()))
-      .collect::<Vec<_>>()
-      .join(",");
-    let entry = bundle_graph.asset_id(client_entry);
-    format!(
-      "Promise.all([{}]).then(()=>parcelRequire({}))",
-      imports,
-      serde_json::to_string(&entry).unwrap()
-    )
-  });
-  if let Some(bootstrap_script) = &bootstrap_script {
-    write!(
-      dest,
-      "let $bootstrapScript={};\n",
-      serde_json::to_string(bootstrap_script)?
-    )?;
-  }
-
-  // Use a proxy to attach resources to all exports. This will be used by the JSX
-  // runtime to automatically render CSS at bundle group boundaries.
-  if is_async {
-    let mut loads = Vec::new();
-    let mut css = Vec::new();
-    for bundle_index in &plan.load_bundles {
-      let load_bundle = &bundle_graph.bundles[*bundle_index as usize];
-      loads.push(js_bundle_load_expression(load_bundle));
+  // A bootstrap script that loads the client entry, which will be injected into the initial HTML.
+  // Only applies to sync bundle group boundaries, i.e. the page.
+  let has_bootstrap_script = if let Some(client_entry) = plan.client_entry {
+    let mut script = LinkedCode::default();
+    script.push_str("Promise.all([");
+    for (i, &bundle) in plan.bootstrap_modules.iter().enumerate() {
+      if i > 0 {
+        script.push_str(",");
+      }
+      script.push_str("import(");
+      script.push(LinkCode::BundleUrl(bundle));
+      script.push_str(")");
     }
-    for url in &plan.client_css {
+    write!(
+      script,
+      "]).then(()=>parcelRequire({}))",
+      serde_json::to_string(&bundle_graph.asset_id(client_entry))?
+    )?;
+    code.push_str("let $bootstrapScript=");
+    code.push(LinkCode::Quoted(script));
+    code.push_str(";\n");
+    true
+  } else {
+    false
+  };
+
+  if is_async {
+    // Load the bundle group, then attach the resources to the original's exports.
+    for &bundle in &plan.client_css {
       // Start preloading CSS via React.
-      write!(
-        dest,
-        "$rsc.preinit({},{{as:'style',precedence:'default'}});\n",
-        serde_json::to_string(url)?
-      )?;
-      // If the promise is not being loaded by React.lazy, wait for CSS to load.
-      // Otherwise, React will suspend on the rendered <link> element in the resources.
-      // This allows React to start rendering earlier if the CSS takes longer to load.
-      if !dependency.flags.contains(DependencyFlags::REACT_LAZY) {
-        css.push(format!("$rsc.waitForCSS({})", serde_json::to_string(url)?));
+      code.push_str("$rsc.preinit(");
+      code.push(LinkCode::BundleUrl(bundle));
+      code.push_str(",{as:'style',precedence:'default'});\n");
+    }
+    code.push_str("let $promise=Promise.all([");
+    for (i, &bundle) in plan.load_bundles.iter().enumerate() {
+      if i > 0 {
+        code.push_str(",");
+      }
+      let load_bundle = &bundle_graph.bundles[bundle];
+      if load_bundle.target.output_format == OutputFormat::Commonjs {
+        // The path is relative to this bundle, so require it with its own Node require.
+        code.push_str("Promise.resolve(module.bundle.nodeRequire(");
+        code.push(LinkCode::BundleName(bundle));
+        code.push_str("))");
+      } else {
+        // Loaded by stable key, which the runtime resolves to the final name.
+        write!(
+          code,
+          "module.bundle.loadJS({})",
+          serde_json::to_string(&load_bundle.stable_key())?
+        )?;
       }
     }
-    write!(dest, "let $promise=Promise.all([{}])", loads.join(","))?;
-    if !css.is_empty() {
-      write!(dest, ".then(()=>Promise.all([{}]))", css.join(","))?;
+    code.push_str("])");
+    // If the promise is not being loaded by React.lazy, wait for CSS to load. Otherwise, React will
+    // suspend on the rendered <link> element in the resources. This allows React to start rendering
+    // earlier if the CSS takes longer to load.
+    if !plan.client_css.is_empty() && !dep.flags.contains(DependencyFlags::REACT_LAZY) {
+      code.push_str(".then(()=>Promise.all([");
+      for (i, &bundle) in plan.client_css.iter().enumerate() {
+        if i > 0 {
+          code.push_str(",");
+        }
+        code.push_str("$rsc.waitForCSS(");
+        code.push(LinkCode::BundleUrl(bundle));
+        code.push_str(")");
+      }
+      code.push_str("]))");
     }
-    if bundle_graph.is_async_asset(plan.original_asset) {
-      write!(
-        dest,
-        ".then(()=>{}).then($original=>{{return $rsc.createResourcesProxy($original,{},$resources",
-        evaluate_async_expression(require, &bundle_graph.asset_id(plan.original_asset)),
-        original_asset.flags.contains(AssetFlags::IS_ESM)
-      )?;
+    if is_async_original {
+      code.push_str(".then(()=>");
+      code.push(LinkCode::EvaluateAsync(original));
+      code.push_str(").then($original=>{return ");
     } else {
-      write!(
-        dest,
-        ".then(()=>{{let $original={}({});return $rsc.createResourcesProxy($original,{},$resources",
-        require,
-        original_id,
-        original_asset.flags.contains(AssetFlags::IS_ESM)
-      )?;
+      code.push_str(".then(()=>{let $original=");
+      code.push(LinkCode::Require(original));
+      code.push_str(";return ");
     }
-    if bootstrap_script.is_some() {
-      write!(dest, ",$bootstrapScript")?;
-    }
-    write!(dest, ");}});\nmodule.exports=$promise;\n")?;
-  } else {
-    // A CommonJS target bundle is required by its path relative to this bundle, with this bundle's
-    // own Node require.
-    // An async original has already been loaded and entered (see `RscModule::async_registration`).
-    let original = if target_bundle.target.output_format == OutputFormat::Commonjs
-      && !bundle_graph.is_async_asset(plan.original_asset)
-    {
-      format!(
-        "module.bundle.nodeRequire({})",
-        serde_json::to_string(&target_bundle.name())?
-      )
-    } else {
-      format!("{}({})", require, original_id)
-    };
     write!(
-      dest,
-      "let $original={};\nmodule.exports=$rsc.createResourcesProxy($original,{},$resources",
-      original,
-      original_asset.flags.contains(AssetFlags::IS_ESM)
+      code,
+      "$rsc.createResourcesProxy($original,{},$resources",
+      is_esm
     )?;
-    if bootstrap_script.is_some() {
-      write!(dest, ",$bootstrapScript")?;
+    if has_bootstrap_script {
+      code.push_str(",$bootstrapScript");
     }
-    write!(dest, ");\n")?;
-  }
-  Ok(())
-}
-
-fn write_server_entry<W: std::fmt::Write>(
-  dest: &mut W,
-  should_optimize: bool,
-  bundle_graph: &BundleGraph,
-  runtime: AssetIndex,
-  actions: &[RscServerAction],
-) -> Result<(), DiagnosticList> {
-  write_preamble(dest, should_optimize, bundle_graph, runtime)?;
-  // React needs AsyncLocalStorage defined as a global for the edge environment.
-  // Without this, preinit scripts won't be inserted during SSR.
-  write!(dest, "$rsc.ensureAsyncLocalStorage();\n")?;
-  // Register server actions in the server entry point.
-  if !actions.is_empty() {
-    write!(dest, "$rsc.registerServerActions({{")?;
-    for action in actions {
-      write!(
-        dest,
-        "{}:{},",
-        serde_json::to_string(&bundle_graph.asset_id(action.asset_index))?,
-        serde_json::to_string(&action.bundles)?
-      )?;
+    code.push_str(");});\nmodule.exports=$promise;\n");
+  } else {
+    code.push_str("let $original=");
+    if target_bundle.target.output_format == OutputFormat::Commonjs && !is_async_original {
+      // A CommonJS target bundle is required by its path relative to this bundle, with this
+      // bundle's own Node require, which loads it.
+      code.push_str("module.bundle.nodeRequire(");
+      code.push(LinkCode::BundleName(bundle_index as usize));
+      code.push_str(")");
+    } else {
+      // The target bundle is loaded before this one runs, or by `async_link` if the original is
+      // async, and the original then entered.
+      code.push(LinkCode::Require(original));
     }
-    write!(dest, "}});\n")?;
-  }
-  Ok(())
-}
+    write!(
+      code,
+      ";\nmodule.exports=$rsc.createResourcesProxy($original,{},$resources",
+      is_esm
+    )?;
+    if has_bootstrap_script {
+      code.push_str(",$bootstrapScript");
+    }
+    code.push_str(");\n");
 
-/// Requires the RSC runtime module into `$rsc`, returning the require name.
-fn write_preamble<W: std::fmt::Write>(
-  dest: &mut W,
-  should_optimize: bool,
-  bundle_graph: &BundleGraph,
-  runtime: AssetIndex,
-) -> Result<&'static str, DiagnosticList> {
-  let require = runtime_name(should_optimize, "require", RUNTIME_REQUIRE);
-  write!(
-    dest,
-    "let $rsc={}({});\n",
-    require,
-    serde_json::to_string(&bundle_graph.asset_id(runtime))?
-  )?;
-  Ok(require)
+    if target_bundle.target.output_format == OutputFormat::Commonjs {
+      if is_async_original {
+        // Loading a CommonJS bundle registers the original. The evaluator defers the bundle's own
+        // evaluation of its entry, and enters the original from here instead.
+        module.async_link.push_str("module.bundle.nodeRequire(");
+        module
+          .async_link
+          .push(LinkCode::BundleName(bundle_index as usize));
+        module.async_link.push_str(").catch(()=>{});");
+      }
+    } else {
+      module.requires_bundles.push(bundle_index as usize);
+    }
+  }
+
+  Ok(Some(module))
 }
 
 fn resolved_exports(

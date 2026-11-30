@@ -5,15 +5,15 @@ use std::{
 
 use parcel_core::{
   AssetType, CodeFrame, CodeHighlight, Diagnostic, DiagnosticList, DiagnosticSeverity, FileKind,
-  FileSystem, JsonSourceLocationType, Namer, Optimizer, ParcelConfig, ParcelOptions, PathId,
-  PluginFactory, Reporter, SourceUrl, Transformer, json_source_location,
+  FileSystem, JsonSourceLocationType, Linker, Namer, Optimizer, ParcelConfig, ParcelOptions,
+  PathId, PluginFactory, Reporter, SourceUrl, Transformer, json_source_location,
 };
 use parcel_css::{CssTransformer, StyleAttrTransformer};
 use parcel_html::{
   HtmlTransformer, MarkdownTransformer, SvgToJsxTransformer, SvgTransformer, XmlTransformer,
 };
 use parcel_image::{ImageOptimizer, ImageTransformer};
-use parcel_js::JsTransformer;
+use parcel_js::{JsTransformer, RscLinker};
 use parcel_plugin_abi::{
   CPlugin, PARCEL_ABI_VERSION, PluginKind,
   manifest::{PluginPackage, TARGET},
@@ -199,6 +199,10 @@ impl PluginFactory for DefaultPluginFactory {
         ResolvedPlugin::Js(plugin) => plugin,
       },
     )
+  }
+
+  fn linkers(&self) -> Vec<Arc<dyn Linker>> {
+    vec![Arc::new(RscLinker)]
   }
 
   fn config(&self, specifier: &str, from: PathId) -> Result<ParcelConfig, DiagnosticList> {

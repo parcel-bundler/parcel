@@ -29,7 +29,7 @@ pub use dependencies::asset_dependencies;
 use dependencies::{awaited_bundles, manifest_entries, static_import_ids, static_imports};
 pub(crate) use dependencies::{bundle_dependencies, embedded_assets, embedded_css_modules};
 pub use local_modules::LocalModules;
-pub use rsc::RscModule;
+pub use rsc::RscLinker;
 use synthetic::AsyncRegistration;
 pub use synthetic::{BundleShim, SyntheticAsset};
 pub use tree_shake::{ModuleId, Resolution, tree_shake};
@@ -234,13 +234,23 @@ impl JsContent {
       }
     }
 
-    let rsc_server_entry = if let Some(module) = rsc::server_entry(bundle, bundle_graph)? {
-      let id = module.id(bundle_graph);
-      synthetic_assets.insert(SyntheticAsset::Rsc(module));
-      Some(id)
-    } else {
-      None
-    };
+    // Linked modules that run before the bundle's entries (see `Linker::link_entry`).
+    let mut setup_modules = Vec::new();
+    for (index, module) in bundle_graph
+      .links()
+      .for_bundle(bundle.id)
+      .iter()
+      .enumerate()
+    {
+      if module.code.evaluates_async() {
+        synthetic_assets.insert(SyntheticAsset::AsyncEvaluator);
+      }
+      synthetic_assets.insert(SyntheticAsset::Link(LinkKey::Entry {
+        bundle: bundle.id,
+        index: index as u32,
+      }));
+      setup_modules.push(module.id.as_str());
+    }
 
     let mut printer = Printer::new(should_build_source_map, should_optimize);
     if let Some(main) = bundle.main_entry_asset {
@@ -334,7 +344,7 @@ impl JsContent {
       &mut printer,
       bundle_graph,
       bundle,
-      rsc_server_entry,
+      &setup_modules,
       &externals,
       &sync_bundles,
       &options.project_root,
@@ -1063,7 +1073,7 @@ fn write_synthetic_module(
   should_optimize: bool,
 ) -> Result<(), DiagnosticList> {
   let id = synthetic_asset.id(bundle_graph, project_root);
-  let registration = synthetic_asset.async_registration(bundle_graph);
+  let registration = synthetic_asset.async_registration(bundle_graph, should_optimize)?;
   printer.write_module_header(&id.into())?;
   if should_optimize {
     printer.write_str("function(module,exports){")?;
@@ -1115,7 +1125,7 @@ fn write_runtime_globals(
   printer: &mut Printer,
   bundle_graph: &BundleGraph,
   bundle: &Bundle,
-  rsc_server_entry: Option<String>,
+  setup_modules: &[&str],
   externals: &IndexSet<String>,
   sync_bundles: &IndexSet<u32>,
   project_root: &PathId,
@@ -1224,8 +1234,8 @@ fn write_runtime_globals(
       "[",
       false,
     )?;
-    if let Some(entry) = rsc_server_entry {
-      write!(printer, "'{}',", entry)?;
+    for id in setup_modules {
+      write!(printer, "'{}',", id)?;
     }
     // A classic script's entry runs after the module table rather than from it.
     let is_script = bundle.target.source_type == SourceType::Script;
