@@ -5339,6 +5339,57 @@ describe('scope hoisting', function () {
 
       assert.deepEqual(await run(b), {value: 'cjs'});
     });
+
+    it('should inline bundled swc helpers before the code that calls them in commonjs libraries', async () => {
+      await fsFixture(overlayFS, __dirname)`
+        swc-helpers-commonjs-library
+          index.ts:
+            function log(target: object, key: string): void {
+              calls.push(key);
+            }
+
+            export class Example {
+              @log
+              run(): void {}
+            }
+
+          tsconfig.json:
+            {
+              "compilerOptions": {
+                "experimentalDecorators": true
+              }
+            }
+
+          package.json:
+            {
+              "targets": {
+                "default": {
+                  "context": "node",
+                  "outputFormat": "commonjs",
+                  "isLibrary": true,
+                  "includeNodeModules": true
+                }
+              },
+              "dependencies": {
+                "@swc/helpers": "^0.5.0",
+                "tslib": "^2.0.0"
+              }
+            }
+
+          yarn.lock:`;
+
+      let b = await bundle(
+        path.join(__dirname, 'swc-helpers-commonjs-library/index.ts'),
+        {
+          inputFS: overlayFS,
+        },
+      );
+
+      let calls = [];
+      let output = await run(b, {calls});
+      assert.equal(typeof output.Example, 'function');
+      assert.deepEqual(calls, ['run']);
+    });
   });
 
   it('should not throw with JS included from HTML', async function () {
