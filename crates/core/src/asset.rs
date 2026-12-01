@@ -485,6 +485,11 @@ pub struct ImportedSymbol {
   /// of them is requested, which packagers rely on removing the code of the others. Empty if the
   /// asset uses the import otherwise, e.g. at the top level, so it is always needed.
   pub owners: Vec<u32>,
+  /// The properties the asset reads from the imported value, if that is all it does with it
+  /// (e.g. `z.string` for `import {z} from 'zod'`). When the import resolves to a namespace
+  /// (e.g. `import * as z from './z'; export {z}`), only these exports of it are requested
+  /// rather than all of them. None if the value is used otherwise, so it may be anything.
+  pub members: Option<Box<[SymbolName]>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
@@ -689,6 +694,7 @@ mod tests {
         symbol: SymbolName::from("x"),
         resolved: SymbolResolution::None,
         owners,
+        members: None,
       })
       .collect();
     let needed = |symbols: &AssetSymbols| {
@@ -719,6 +725,7 @@ mod tests {
         symbol: SymbolName::from("x"),
         resolved: SymbolResolution::None,
         owners,
+        members: None,
       })
       .collect();
     // `c` is requested through `b`'s reference to it.

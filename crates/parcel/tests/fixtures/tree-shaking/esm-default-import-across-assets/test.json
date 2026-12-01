@@ -1,0 +1,19 @@
+[
+  {
+    "description": "default imports of a dependency whose imports resolve to several assets read its default export",
+    "input": "default.js",
+    "options": {"mode": "production"},
+    "output": ["a-default", "b"]
+  },
+  {
+    "description": "default imports of a namespace re-exported as default read the namespace",
+    "input": "namespace.js",
+    "options": {"mode": "production"},
+    "output": ["b", "a-default"]
+  },
+  {
+    "description": "default imports of a dependency whose imports resolve to several assets work in development",
+    "input": "default.js",
+    "output": ["a-default", "b"]
+  }
+]
