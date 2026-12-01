@@ -1812,21 +1812,29 @@ impl<'g> ResolvedDependencies<'g> {
 
   fn is_dependency_used(&self, dep_index: usize) -> bool {
     let asset = self.asset;
-    asset.dependencies[dep_index]
+    let symbols = &asset.symbols;
+    debug_assert!(symbols.indirect.is_sorted_by_key(|i| i.dep_index));
+    debug_assert!(symbols.star.is_sorted_by_key(|i| i.dep_index));
+    let dep_index = dep_index as u32;
+    // Both lists are sorted by dependency, so find this dependency's range rather than scanning
+    // them all: barrel files can have thousands of dependencies and re-exports.
+    let indirect_start = symbols
+      .indirect
+      .partition_point(|i| i.dep_index < dep_index);
+    let star_start = symbols.star.partition_point(|i| i.dep_index < dep_index);
+    asset.dependencies[dep_index as usize]
       .flags
       .contains(DependencyFlags::SIDE_EFFECTS)
-      || asset.symbols.used_namespace
+      || symbols.used_namespace
       // TODO: check
-      || asset
-        .symbols
-        .indirect
+      || symbols.indirect[indirect_start..]
         .iter()
-        .any(|i| i.dep_index == dep_index as u32 && i.requested)
-      || asset
-        .symbols
-        .star
+        .take_while(|i| i.dep_index == dep_index)
+        .any(|i| i.requested)
+      || symbols.star[star_start..]
         .iter()
-        .any(|i| i.dep_index == dep_index as u32 && i.requested)
+        .take_while(|i| i.dep_index == dep_index)
+        .any(|i| i.requested)
   }
 }
 

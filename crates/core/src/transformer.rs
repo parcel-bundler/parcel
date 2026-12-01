@@ -1,12 +1,17 @@
 use std::{borrow::Cow, sync::Arc};
 
+use rayon::prelude::*;
+
 use crate::{
-  Asset, AssetFlags, AssetNodeIndex, AssetRequest, AssetSymbols, AssetType, DependencyFlags,
-  DependencyResolution, Diagnostic, DiagnosticList, FileContent, FileSystem, Invalidations,
-  ParcelOptions, PathId, Pipeline, PluginContext, SourceUrl, Target, TrackingFileSystem,
-  config::ParcelConfig,
+  Asset, AssetFlags, AssetNodeIndex, AssetRequest, AssetSymbols, AssetType, Dependency,
+  DependencyFlags, DependencyResolution, Diagnostic, DiagnosticList, FileContent, FileSystem,
+  Invalidations, ParcelOptions, PathId, Pipeline, PluginContext, SourceUrl, Target,
+  TrackingFileSystem, config::ParcelConfig,
 };
 use path_slash::PathBufExt;
+
+/// The number of dependencies above which an asset's dependencies are resolved in parallel.
+const PARALLEL_RESOLVE_THRESHOLD: usize = 64;
 
 pub trait Transformer: Send + Sync {
   /// Transforms an asset.
@@ -114,7 +119,7 @@ impl TransformRequest {
       let mut asset = transform(asset, transformer_pipeline, &ctx)?;
       asset.target = Target::normalize(&asset.target, &asset.ty);
 
-      for dep in &mut asset.dependencies {
+      let resolve = |dep: &mut Dependency| -> Result<(), DiagnosticList> {
         if dep.resolution == DependencyResolution::None {
           dep.resolution = ctx.resolve(dep)?;
         }
@@ -123,6 +128,24 @@ impl TransformRequest {
           if req.side_effects {
             dep.flags |= DependencyFlags::SIDE_EFFECTS;
           }
+        }
+        Ok(())
+      };
+
+      // Barrel files can have thousands of dependencies, which would otherwise be resolved one
+      // at a time while the rest of the pool sits idle waiting on this asset.
+      if asset.dependencies.len() >= PARALLEL_RESOLVE_THRESHOLD {
+        let results: Vec<_> = asset
+          .dependencies
+          .par_iter_mut()
+          .with_min_len(PARALLEL_RESOLVE_THRESHOLD / 2)
+          .map(resolve)
+          .collect();
+        // Report the first error in dependency order, as resolving sequentially would.
+        results.into_iter().collect::<Result<(), _>>()?;
+      } else {
+        for dep in &mut asset.dependencies {
+          resolve(dep)?;
         }
       }
 

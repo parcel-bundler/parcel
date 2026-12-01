@@ -980,6 +980,8 @@ fn asset_symbols(
     import_namespace(&mut symbols, dep_index);
   }
   symbols.imports.sort_by_key(|symbol| symbol.dep_index);
+  symbols.indirect.sort_by_key(|symbol| symbol.dep_index);
+  symbols.star.sort_by_key(|symbol| symbol.dep_index);
   (symbols, flags)
 }
 

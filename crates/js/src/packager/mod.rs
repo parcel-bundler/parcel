@@ -8,7 +8,7 @@ use crate::transformer::{
 };
 use indexmap::{IndexMap, IndexSet};
 use parcel_core::*;
-use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
+use rayon::iter::{IndexedParallelIterator, IntoParallelRefIterator, ParallelIterator};
 use swc_core::{
   common::{DUMMY_SP, SyntaxContext},
   ecma::ast::{
@@ -147,39 +147,63 @@ impl JsContent {
     // assets it needs, which are merged in bundle order, as if resolved one after the other.
     let source_root: Option<Arc<str>> =
       bundle_source_root(bundle, &options.project_root).map(Into::into);
-    let rendered = bundle
+    let render = |asset_index: AssetIndex| -> Result<_, DiagnosticList> {
+      let asset = bundle_graph.asset_graph.asset(asset_index);
+      let mut synthetic = IndexSet::new();
+      let dependencies = asset_dependencies(
+        asset_index,
+        asset,
+        bundle_graph,
+        Some(bundle),
+        &mut synthetic,
+        None,
+        &local_modules,
+        skips_interop,
+        &options.project_root,
+      )?;
+      let module = render_asset_module(
+        asset,
+        local_modules.id(bundle_graph, asset_index),
+        bundle,
+        bundle_graph.is_async_asset(asset_index),
+        dependencies,
+        skips_interop && !asset.symbols.exports_object_used,
+        source_root.as_ref(),
+        should_build_source_map,
+        should_optimize,
+      )?;
+      Ok((synthetic, module))
+    };
+    // Start with the largest modules, so that one big module (e.g. react-dom) isn't picked up
+    // last and left to finish alone while the rest of the pool is idle. The results are put back
+    // in bundle order below.
+    let mut order: Vec<(usize, AssetIndex)> = bundle
       .assets
+      .iter()
+      .copied()
+      .filter(|&asset_index| script != Some(asset_index))
+      .enumerate()
+      .collect();
+    order.sort_by_cached_key(|&(_, asset_index)| {
+      std::cmp::Reverse(
+        bundle_graph
+          .asset_graph
+          .asset(asset_index)
+          .content
+          .estimate_size()
+          .unwrap_or(0),
+      )
+    });
+    // One module per task: rayon otherwise hands each thread a contiguous chunk to render
+    // sequentially, which after sorting would put all the largest modules on one thread.
+    let mut rendered = order
       .par_iter()
-      .filter(|asset_index| script != Some(**asset_index))
-      .map(|&asset_index| {
-        let asset = bundle_graph.asset_graph.asset(asset_index);
-        let mut synthetic = IndexSet::new();
-        let dependencies = asset_dependencies(
-          asset_index,
-          asset,
-          bundle_graph,
-          Some(bundle),
-          &mut synthetic,
-          None,
-          &local_modules,
-          skips_interop,
-          &options.project_root,
-        )?;
-        let module = render_asset_module(
-          asset,
-          local_modules.id(bundle_graph, asset_index),
-          bundle,
-          bundle_graph.is_async_asset(asset_index),
-          dependencies,
-          skips_interop && !asset.symbols.exports_object_used,
-          source_root.as_ref(),
-          should_build_source_map,
-          should_optimize,
-        )?;
-        Ok((synthetic, module))
-      })
-      .collect::<Vec<Result<_, DiagnosticList>>>();
-    let mut modules = Vec::with_capacity(rendered.len());
+      .with_max_len(1)
+      .map(|&(position, asset_index)| (position, render(asset_index)))
+      .collect::<Vec<_>>();
+    rendered.sort_unstable_by_key(|&(position, _)| position);
+    let rendered = rendered.into_iter().map(|(_, result)| result);
+    let mut modules = Vec::with_capacity(order.len());
     for result in rendered {
       let (synthetic, module) = result?;
       synthetic_assets.extend(synthetic);

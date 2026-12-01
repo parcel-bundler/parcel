@@ -356,9 +356,12 @@ pub struct AssetSymbols {
   /// namespace object. Packagers keep the `__esModule` flag of an ES module whose exports object
   /// is used, and drop it otherwise, since nothing else reads it.
   pub exports_object_used: bool,
+  /// Sorted by `dep_index`.
   pub imports: Vec<ImportedSymbol>,
   pub exports: Vec<LocalSymbol>,
+  /// Sorted by `dep_index`.
   pub indirect: Vec<IndirectSymbol>,
+  /// Sorted by `dep_index`.
   pub star: Vec<StarSymbol>,
   /// Exports that use other exports of the same asset, e.g. a CommonJS function reading
   /// `exports.foo`, a CSS module class that composes another, or an SVG element that uses another.
