@@ -15,8 +15,8 @@ use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use crate::{
-  Asset, Bundle, BundleGraph, Config, ContentBuffer, Dependency, Diagnostic, Options, Plugin,
-  ReportEvent, api, ffi, panic_message,
+  Asset, Bundle, BundleGraph, Config, ContentBuffer, Dependency, Diagnostic, LinkDependency,
+  Linked, Options, Plugin, ReportEvent, api, ffi, panic_message,
 };
 
 /// Runs `call`, turning a panic into a diagnostic naming `scope`, and writes
@@ -281,4 +281,73 @@ pub unsafe fn report<T: Plugin>(
     }),
     ReportEvent::Log(event) => guard("log", diagnostic, || plugin.log(event, &options)),
   };
+}
+
+/// Writes the module a linker generated into the `LinkResult` Parcel passed.
+unsafe fn write_linked(result: *mut ffi::LinkResult, linked: Linked) {
+  if result.is_null() {
+    return;
+  }
+  let code = linked.code.into_encoded();
+  unsafe {
+    api::buffer_write(&mut (*result).code, code.as_ptr(), code.len());
+    if let Some(id) = linked.id {
+      api::buffer_write_utf8(&mut (*result).id, id.as_ptr(), id.len());
+    }
+    (*result).linked = true;
+  }
+}
+
+/// # Safety
+///
+/// Called only as `parcel_plugin_link`, with the arguments Parcel passed.
+pub unsafe fn link<T: Plugin>(
+  raw_bundle_graph: u64,
+  dependency: *const c_void,
+  raw_options: u64,
+  result: *mut c_void,
+  state: *mut c_void,
+  diagnostic: *mut c_void,
+) {
+  let diagnostic: *mut ffi::DiagnosticOptions = diagnostic.cast();
+  let min_size = std::mem::offset_of!(ffi::LinkDependency, bundle) + size_of::<usize>();
+  if dependency.is_null() {
+    return;
+  }
+  let Some(raw) =
+    (unsafe { crate::read_sized(dependency.cast::<ffi::LinkDependency>(), min_size) })
+  else {
+    return;
+  };
+  let dependency = LinkDependency::from_raw(&raw);
+  let bundle_graph = unsafe { BundleGraph::from_raw(raw_bundle_graph, raw_options) };
+  let options = unsafe { Options::from_raw(raw_options) };
+  let plugin = unsafe { &*(state as *const T) };
+  if let Some(Some(linked)) = guard("link", diagnostic, || {
+    plugin.link(&dependency, &bundle_graph, &options)
+  }) {
+    unsafe { write_linked(result.cast(), linked) };
+  }
+}
+
+/// # Safety
+///
+/// Called only as `parcel_plugin_link_entry`, with the arguments Parcel passed.
+pub unsafe fn link_entry<T: Plugin>(
+  raw_bundle_graph: u64,
+  bundle: usize,
+  raw_options: u64,
+  result: *mut c_void,
+  state: *mut c_void,
+  diagnostic: *mut c_void,
+) {
+  let diagnostic: *mut ffi::DiagnosticOptions = diagnostic.cast();
+  let bundle_graph = unsafe { BundleGraph::from_raw(raw_bundle_graph, raw_options) };
+  let options = unsafe { Options::from_raw(raw_options) };
+  let plugin = unsafe { &*(state as *const T) };
+  if let Some(Some(linked)) = guard("link_entry", diagnostic, || {
+    plugin.link_entry(bundle, &bundle_graph, &options)
+  }) {
+    unsafe { write_linked(result.cast(), linked) };
+  }
 }

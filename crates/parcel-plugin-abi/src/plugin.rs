@@ -19,9 +19,10 @@ use parcel_core::{
 use crate::{
   Asset, AssetIndex, Buffer, Bundle, BundleGraph, Dependency, DiagnosticOptions, DiagnosticsRef,
   InitArgs, OptionsContext, ParcelPluginDeinitFn, ParcelPluginInit2Fn, ParcelPluginInitFn,
-  ParcelPluginNameFn, ParcelPluginOptimizeFn, ParcelPluginReportFn, ParcelPluginResolveFn,
-  ParcelPluginTransformFn, diagnostics::DiagnosticsView, parcel_buffer_free, plugin_path,
-  read_cdiagnostic, trusted_str, trusted_utf8,
+  ParcelPluginLinkEntryFn, ParcelPluginLinkFn, ParcelPluginNameFn, ParcelPluginOptimizeFn,
+  ParcelPluginReportFn, ParcelPluginResolveFn, ParcelPluginTransformFn,
+  diagnostics::DiagnosticsView, parcel_buffer_free, plugin_path, read_cdiagnostic, trusted_str,
+  trusted_utf8,
 };
 
 /// Result of a plugin's `parcel_plugin_init2()` (or `parcel_plugin_init()`).
@@ -221,12 +222,14 @@ impl PluginKind {
 
 /// The entry points a library exports, looked up once when it is loaded.
 /// cbindgen:ignore
-struct EntryPoints {
+pub(crate) struct EntryPoints {
   transform: Option<ParcelPluginTransformFn>,
   resolve: Option<ParcelPluginResolveFn>,
   name: Option<ParcelPluginNameFn>,
   optimize: Option<ParcelPluginOptimizeFn>,
   report: Option<ParcelPluginReportFn>,
+  pub(crate) link: Option<ParcelPluginLinkFn>,
+  pub(crate) link_entry: Option<ParcelPluginLinkEntryFn>,
   deinit: Option<ParcelPluginDeinitFn>,
 }
 
@@ -243,6 +246,8 @@ impl EntryPoints {
       name: get(lib, "parcel_plugin_name"),
       optimize: get(lib, "parcel_plugin_optimize"),
       report: get(lib, "parcel_plugin_report"),
+      link: get(lib, "parcel_plugin_link"),
+      link_entry: get(lib, "parcel_plugin_link_entry"),
       deinit: get(lib, "parcel_plugin_deinit"),
     }
   }
@@ -254,18 +259,17 @@ impl EntryPoints {
       PluginKind::Namer => self.name.is_some(),
       PluginKind::Optimizer => self.optimize.is_some(),
       PluginKind::Reporter => self.report.is_some(),
-      // Native linkers aren't supported yet.
-      PluginKind::Linker => false,
+      PluginKind::Linker => self.link.is_some() || self.link_entry.is_some(),
     }
   }
 }
 
 pub struct CPlugin {
   /// Points into the library, which is never unloaded (see `new`).
-  entry_points: EntryPoints,
-  state: *mut c_void,
+  pub(crate) entry_points: EntryPoints,
+  pub(crate) state: *mut c_void,
   /// The plugin's name in .parcelrc, which its diagnostics are attributed to.
-  origin: String,
+  pub(crate) origin: String,
 }
 
 unsafe impl Send for CPlugin {}
@@ -346,7 +350,7 @@ impl CPlugin {
 
   /// Reads the diagnostics the plugin failed a call with, if any. Its own are
   /// attributed to it; those it passed on from Parcel keep their origin.
-  fn read_diagnostic(
+  pub(crate) fn read_diagnostic(
     &self,
     diagnostic: &mut DiagnosticOptions,
     context: &OptionsContext,

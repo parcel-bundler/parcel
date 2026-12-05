@@ -210,13 +210,8 @@ impl PluginFactory for DefaultPluginFactory {
     match name {
       "@parcel/linker-rsc" => Ok(Arc::new(RscLinker)),
       _ => match self.resolve_plugin(PluginKind::Linker, name, from, config)? {
+        ResolvedPlugin::Native(plugin) => Ok(plugin),
         ResolvedPlugin::Js(plugin) => Ok(plugin),
-        ResolvedPlugin::Native(_) => Err(
-          Diagnostic::from_message(format!(
-            "{name} is a native plugin, but native linkers aren't supported yet"
-          ))
-          .into(),
-        ),
       },
     }
   }

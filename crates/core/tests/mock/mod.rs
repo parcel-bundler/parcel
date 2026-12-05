@@ -647,6 +647,7 @@ pub const MOCK_CONFIG: &str = r#"{
   "transformers": { "*": ["@mock/transformer"] },
   "bundler": "@mock/bundler",
   "namers": ["@mock/namer"],
+  "linkers": ["@mock/linker"],
   "optimizers": {}
 }"#;
 
@@ -655,6 +656,7 @@ pub const MOCK_CONFIG_WITH_REPORTER: &str = r#"{
   "transformers": { "*": ["@mock/transformer"] },
   "bundler": "@mock/bundler",
   "namers": ["@mock/namer"],
+  "linkers": ["@mock/linker"],
   "optimizers": {},
   "reporters": ["@mock/reporter"]
 }"#;

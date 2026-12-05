@@ -164,10 +164,15 @@ fn entry_point_prototypes(header: &str) -> String {
     };
     let ret = &typedef[..open].trim();
     let args = &typedef[close + 1..];
-    prototypes.push_str(&format!(
-      "\n{ret} parcel_plugin_{}{args};\n",
-      kind.to_lowercase()
-    ));
+    // `LinkEntry` becomes `link_entry`, and `Init2` stays `init2`.
+    let mut name = String::new();
+    for (i, c) in kind.char_indices() {
+      if c.is_ascii_uppercase() && i > 0 {
+        name.push('_');
+      }
+      name.push(c.to_ascii_lowercase());
+    }
+    prototypes.push_str(&format!("\n{ret} parcel_plugin_{name}{args};\n"));
   }
   assert!(
     !prototypes.is_empty(),
