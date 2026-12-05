@@ -121,7 +121,7 @@ async function getDependencies(
 
   new ImportVisitor(ast, options).visit(ast);
 
-  // Recursively process depdendencies, and return a map with all resolved paths.
+  // Recursively process dependencies, and return a map with all resolved paths.
   let res = new Map<string, ResolvedPath>();
   await Promise.all(
     Array.from(deps.entries()).map(async ([importedPath, promise]) => {
