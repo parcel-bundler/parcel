@@ -81,6 +81,50 @@
  */
 #define PARCEL_ABI_VERSION 1
 
+/**
+ * A run of UTF-8 text: a `uint32_t` byte length, then the bytes.
+ */
+#define PARCEL_LINK_CODE_TEXT 0
+
+/**
+ * An expression for an asset's exports: a `uint32_t` asset index. Parcel makes sure the asset
+ * is loaded, and evaluated if it uses top-level await, before the module runs.
+ */
+#define PARCEL_LINK_CODE_REQUIRE 1
+
+/**
+ * A string literal of an asset's id, which it keeps in the output: a `uint32_t` asset index.
+ */
+#define PARCEL_LINK_CODE_ASSET_ID 2
+
+/**
+ * A string literal of a bundle's final name, relative to its target's dist directory: a
+ * `uint64_t` bundle index.
+ */
+#define PARCEL_LINK_CODE_BUNDLE_NAME 3
+
+/**
+ * A string literal of a bundle's final URL: a `uint64_t` bundle index.
+ */
+#define PARCEL_LINK_CODE_BUNDLE_URL 4
+
+/**
+ * An object literal mapping the stable keys of the bundles whose final names differ from them
+ * to their final names: a `uint32_t` count, then that many `uint64_t` bundle indices.
+ */
+#define PARCEL_LINK_CODE_IMPORT_MAP 5
+
+/**
+ * Starts a string literal of the parts up to the matching `PARCEL_LINK_CODE_QUOTE_END`, once the
+ * ids and names they refer to are filled in. Quotes may nest.
+ */
+#define PARCEL_LINK_CODE_QUOTE_START 6
+
+/**
+ * Ends the string literal the last unmatched `PARCEL_LINK_CODE_QUOTE_START` started.
+ */
+#define PARCEL_LINK_CODE_QUOTE_END 7
+
 enum BundleBehavior
 #if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
   : uint8_t
@@ -1169,6 +1213,10 @@ typedef struct ParcelApi {
                                                     BundleGraph bundle_graph,
                                                     AssetIndex asset,
                                                     uint64_t *cursor);
+  bool (*bundle_graph_get_next_used_export)(struct Buffer *buf,
+                                            BundleGraph bundle_graph,
+                                            AssetIndex asset,
+                                            uint64_t *cursor);
 } ParcelApi;
 
 /**
@@ -1388,6 +1436,88 @@ typedef void (*ParcelPluginReportFn)(const struct ReportEvent *event,
                                      Options options,
                                      void *state,
                                      struct DiagnosticOptions *diagnostic);
+
+/**
+ * The dependency `parcel_plugin_link()` links, and what it resolved to. Parcel allocates it and
+ * sets `size`. Check fields after the first layout with `PARCEL_HAS_FIELD()`.
+ */
+typedef struct LinkDependency {
+  /**
+   * `sizeof(LinkDependency)` as Parcel was built. Always the first member.
+   */
+  uintptr_t size;
+  /**
+   * The asset whose dependency it is.
+   */
+  AssetIndex importer;
+  /**
+   * The index of the dependency among the importer's.
+   */
+  uintptr_t dependency_index;
+  /**
+   * The asset the dependency resolved to.
+   */
+  AssetIndex target;
+  /**
+   * The bundle the dependency loads, when it resolved to an asset in another bundle, or
+   * `PARCEL_INVALID_BUNDLE_INDEX`.
+   */
+  BundleIndex bundle;
+} LinkDependency;
+
+/**
+ * The module a linker generated, filled in by `parcel_plugin_link()` or
+ * `parcel_plugin_link_entry()`. Parcel zero-initializes it, apart from `size`, so leaving it
+ * alone links nothing.
+ */
+typedef struct LinkResult {
+  /**
+   * `sizeof(LinkResult)` as Parcel was built. Always the first member.
+   */
+  uintptr_t size;
+  /**
+   * Whether the linker generated a module. When false, everything else is ignored, and the
+   * dependency is left to the next linker.
+   */
+  bool linked;
+  /**
+   * The module's code, in CommonJS form, as a sequence of parts written with
+   * `parcel_buffer_write()`. Each part is a `PARCEL_LINK_CODE_*` byte followed by its payload, with
+   * integers in little-endian byte order.
+   */
+  struct Buffer code;
+  /**
+   * The module's id in the output, which must be unique and stable between builds. Leave empty
+   * for one Parcel derives from the linker and what the module was generated for.
+   */
+  struct Buffer id;
+} LinkResult;
+
+/**
+ * `parcel_plugin_link()`: decides what the importer of `dependency` sees in place of the asset it
+ * resolved to, once the bundle graph is complete. Write a module into `*result`, whose `size`
+ * Parcel set, and set `linked`, or leave it alone to let the next linker try. Called for every
+ * dependency of every bundled asset that resolves to an asset, in parallel, so return quickly
+ * when the dependency isn't one the linker handles. Fill in `diagnostic` to fail.
+ */
+typedef void (*ParcelPluginLinkFn)(BundleGraph bundle_graph,
+                                   const struct LinkDependency *dependency,
+                                   Options options,
+                                   struct LinkResult *result,
+                                   void *state,
+                                   struct DiagnosticOptions *diagnostic);
+
+/**
+ * `parcel_plugin_link_entry()`: returns a module that runs when the bundle at `bundle` (an index
+ * into the bundle graph) starts, before its entries, by writing it into `*result` and setting
+ * `linked`. Called once for each bundle. Fill in `diagnostic` to fail.
+ */
+typedef void (*ParcelPluginLinkEntryFn)(BundleGraph bundle_graph,
+                                        BundleIndex bundle,
+                                        Options options,
+                                        struct LinkResult *result,
+                                        void *state,
+                                        struct DiagnosticOptions *diagnostic);
 
 /**
  * An asset index no asset has, returned by getters for a missing asset.
@@ -1879,6 +2009,20 @@ static inline bool parcel_bundle_graph_get_next_resolved_dependency(struct Resol
   return parcel_api->bundle_graph_get_next_resolved_dependency(dependency, bundle_graph, asset, cursor);
 }
 
+/** Appended after the first layout: check `parcel_api_has_bundle_graph_get_next_used_export()`. */
+static inline bool parcel_api_has_bundle_graph_get_next_used_export(void) {
+  return PARCEL_API_HAS(bundle_graph_get_next_used_export);
+}
+
+/** Does nothing and returns zero when Parcel is too old to provide it. */
+static inline bool parcel_bundle_graph_get_next_used_export(struct Buffer *buf, BundleGraph bundle_graph, AssetIndex asset, uint64_t *cursor) {
+  if (!PARCEL_API_HAS(bundle_graph_get_next_used_export)) {
+    bool zero = {0};
+    return zero;
+  }
+  return parcel_api->bundle_graph_get_next_used_export(buf, bundle_graph, asset, cursor);
+}
+
 /**
  * The entry points a plugin defines, matching the `ParcelPlugin*Fn` types Parcel loads
  * them as. Define those your plugin implements: `parcel_plugin_init2()` always, and the
@@ -1905,6 +2049,10 @@ void parcel_plugin_name(BundleGraph bundle_graph, Bundle bundle, Options options
 void parcel_plugin_optimize(BundleGraph bundle_graph, Bundle bundle, const uint8_t *contents, uintptr_t contents_len, const uint8_t *source_map, uintptr_t source_map_len, Options options, struct OptimizeResult *result, void *state, struct DiagnosticOptions *diagnostic);
 
 void parcel_plugin_report(const struct ReportEvent *event, Options options, void *state, struct DiagnosticOptions *diagnostic);
+
+void parcel_plugin_link(BundleGraph bundle_graph, const struct LinkDependency *dependency, Options options, struct LinkResult *result, void *state, struct DiagnosticOptions *diagnostic);
+
+void parcel_plugin_link_entry(BundleGraph bundle_graph, BundleIndex bundle, Options options, struct LinkResult *result, void *state, struct DiagnosticOptions *diagnostic);
 
 #endif
 

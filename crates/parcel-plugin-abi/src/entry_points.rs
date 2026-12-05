@@ -8,8 +8,8 @@
 use std::ffi::c_void;
 
 use crate::{
-  Asset, Bundle, BundleGraph, Dependency, DiagnosticOptions, OptimizeResult, Options, ParcelApi,
-  ReportEvent, ResolveResult,
+  Asset, Bundle, BundleGraph, BundleIndex, Dependency, DiagnosticOptions, LinkDependency,
+  LinkResult, OptimizeResult, Options, ParcelApi, ReportEvent, ResolveResult,
 };
 
 /// The raw byte `parcel_plugin_init()` returns, one of `PARCEL_INIT_*`. Parcel
@@ -156,6 +156,32 @@ pub type ParcelPluginOptimizeFn = extern "C" fn(
 pub type ParcelPluginReportFn = extern "C" fn(
   event: *const ReportEvent,
   options: Options,
+  state: *mut c_void,
+  diagnostic: *mut DiagnosticOptions,
+);
+
+/// `parcel_plugin_link()`: decides what the importer of `dependency` sees in place of the asset it
+/// resolved to, once the bundle graph is complete. Write a module into `*result`, whose `size`
+/// Parcel set, and set `linked`, or leave it alone to let the next linker try. Called for every
+/// dependency of every bundled asset that resolves to an asset, in parallel, so return quickly
+/// when the dependency isn't one the linker handles. Fill in `diagnostic` to fail.
+pub type ParcelPluginLinkFn = extern "C" fn(
+  bundle_graph: BundleGraph,
+  dependency: *const LinkDependency,
+  options: Options,
+  result: *mut LinkResult,
+  state: *mut c_void,
+  diagnostic: *mut DiagnosticOptions,
+);
+
+/// `parcel_plugin_link_entry()`: returns a module that runs when the bundle at `bundle` (an index
+/// into the bundle graph) starts, before its entries, by writing it into `*result` and setting
+/// `linked`. Called once for each bundle. Fill in `diagnostic` to fail.
+pub type ParcelPluginLinkEntryFn = extern "C" fn(
+  bundle_graph: BundleGraph,
+  bundle: BundleIndex,
+  options: Options,
+  result: *mut LinkResult,
   state: *mut c_void,
   diagnostic: *mut DiagnosticOptions,
 );

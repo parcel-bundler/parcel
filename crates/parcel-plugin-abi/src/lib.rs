@@ -16,6 +16,7 @@ mod diagnostics;
 mod entry_points;
 mod fs;
 mod handles;
+mod link;
 /// cbindgen:ignore
 pub mod manifest;
 mod options;
@@ -33,6 +34,7 @@ pub use diagnostics::*;
 pub use entry_points::*;
 pub use fs::*;
 pub use handles::*;
+pub use link::*;
 pub use options::*;
 pub use plugin::*;
 pub use target::*;

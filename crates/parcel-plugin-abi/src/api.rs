@@ -299,6 +299,12 @@ pub struct ParcelApi {
     asset: AssetIndex,
     cursor: *mut u64,
   ) -> bool,
+  pub bundle_graph_get_next_used_export: unsafe extern "C" fn(
+    buf: *mut Buffer,
+    bundle_graph: BundleGraph,
+    asset: AssetIndex,
+    cursor: *mut u64,
+  ) -> bool,
 }
 
 /// The instance passed to every plugin. Const-initialized, so it is in the
@@ -402,6 +408,7 @@ pub static PARCEL_API: ParcelApi = ParcelApi {
   diagnostics_add_code_highlight: parcel_diagnostics_add_code_highlight,
   diagnostics_add_hint: parcel_diagnostics_add_hint,
   bundle_graph_get_next_resolved_dependency: parcel_bundle_graph_get_next_resolved_dependency,
+  bundle_graph_get_next_used_export: parcel_bundle_graph_get_next_used_export,
 };
 
 #[cfg(test)]

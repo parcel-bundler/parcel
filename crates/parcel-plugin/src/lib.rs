@@ -1,6 +1,6 @@
-//! Rust SDK for building Parcel transformer, resolver, namer, optimizer, and
-//! reporter plugins, including transformers that keep their own data on an
-//! asset until it is packaged ([`AssetContent`]).
+//! Rust SDK for building Parcel transformer, resolver, namer, optimizer,
+//! reporter and linker plugins, including transformers that keep their own data
+//! on an asset until it is packaged ([`AssetContent`]).
 //!
 //! Plugins are compiled as `cdylib` crates.  Implement the [`Plugin`] trait on
 //! a struct that holds your parsed config, then call [`register_plugin!`] once
@@ -25,13 +25,14 @@
 //! register_plugin!(MyPlugin);
 //! ```
 //!
-//! The macro generates all seven ABI symbols: `parcel_plugin_init2` (calls
+//! The macro generates all nine ABI symbols: `parcel_plugin_init2` (calls
 //! `MyPlugin::new`), `parcel_plugin_deinit` (drops the boxed value),
 //! `parcel_plugin_transform`, `parcel_plugin_resolve`, `parcel_plugin_name`,
-//! `parcel_plugin_optimize`, and `parcel_plugin_report`. Override only the
-//! methods you need; the default implementations return an error so
-//! misconfiguration is visible immediately, except the reporter methods, which
-//! do nothing so a reporter only implements the events it handles.
+//! `parcel_plugin_optimize`, `parcel_plugin_report`, `parcel_plugin_link`, and
+//! `parcel_plugin_link_entry`. Override only the methods you need; the default
+//! implementations return an error so misconfiguration is visible immediately,
+//! except the reporter methods, which do nothing so a reporter only implements
+//! the events it handles, and the linker methods, which link nothing.
 //!
 //! Plugins need no linker configuration. Parcel passes a table of host functions
 //! to `parcel_plugin_init2`, which [`register_plugin!`] stores before calling your
@@ -52,6 +53,7 @@ use std::ptr;
 
 mod api;
 mod entry;
+mod link;
 // Generated from plugin.h, which declares more than the SDK uses. Variants of
 // the newtype enums keep the names they had as Rust enums.
 #[allow(non_upper_case_globals, dead_code)]
@@ -421,6 +423,8 @@ pub use ffi::AssetFlags;
 
 /// Bitfield describing bundle state.
 pub use ffi::BundleFlags;
+
+pub use link::{LinkDependency, Linked, LinkedCode};
 
 pub type AssetIndex = ffi::AssetIndex;
 pub type BundleIndex = ffi::BundleIndex;
@@ -1756,6 +1760,22 @@ impl<'a> BundleGraph<'a> {
     (0..self.bundle_count()).filter_map(|index| self.bundle(index))
   }
 
+  /// The names of `asset`'s exports that something in the graph uses, including those it
+  /// re-exports.
+  pub fn used_exports(&self, asset: AssetIndex) -> Vec<String> {
+    let mut exports = Vec::new();
+    let mut cursor = 0u64;
+    loop {
+      let mut buf = Buffer::default();
+      if !unsafe {
+        host!(bundle_graph_get_next_used_export)(&mut buf, self.raw, asset, &mut cursor)
+      } {
+        return exports;
+      }
+      exports.push(buf.to_string().unwrap_or_default());
+    }
+  }
+
   /// The resolution of one of `asset`'s dependencies. [`Invalid`] for an index
   /// out of range, and for a kind of resolution this SDK predates.
   ///
@@ -2499,14 +2519,38 @@ pub trait Plugin: Sized + Send + Sync {
   fn log(&self, _event: &Log, _options: &Options) -> Result<(), Diagnostic> {
     Ok(())
   }
+
+  /// Called once the bundle graph is complete, for every dependency of every bundled asset that
+  /// resolves to an asset, in parallel. Return the module the importer sees in place of the
+  /// asset, or `None` to leave the dependency to the next linker. Override when acting as a
+  /// linker, and return quickly for dependencies the linker doesn't handle.
+  fn link(
+    &self,
+    _dependency: &LinkDependency,
+    _bundle_graph: &BundleGraph,
+    _options: &Options,
+  ) -> Result<Option<Linked>, Diagnostic> {
+    Ok(None)
+  }
+
+  /// Called once for each bundle once the bundle graph is complete. Return a module that runs
+  /// when the bundle starts, before its entries, or `None`. Override when acting as a linker.
+  fn link_entry(
+    &self,
+    _bundle: BundleIndex,
+    _bundle_graph: &BundleGraph,
+    _options: &Options,
+  ) -> Result<Option<Linked>, Diagnostic> {
+    Ok(None)
+  }
 }
 
 // ── register_plugin! macro ────────────────────────────────────────────────
 
-/// Generates all seven ABI exports for a type that implements [`Plugin`]:
+/// Generates all nine ABI exports for a type that implements [`Plugin`]:
 /// `parcel_plugin_init2`, `parcel_plugin_deinit`, `parcel_plugin_transform`,
-/// `parcel_plugin_resolve`, `parcel_plugin_name`, `parcel_plugin_optimize`, and
-/// `parcel_plugin_report`.
+/// `parcel_plugin_resolve`, `parcel_plugin_name`, `parcel_plugin_optimize`,
+/// `parcel_plugin_report`, `parcel_plugin_link`, and `parcel_plugin_link_entry`.
 ///
 /// ```rust,ignore
 /// register_plugin!(MyPlugin);
@@ -2514,12 +2558,54 @@ pub trait Plugin: Sized + Send + Sync {
 ///
 /// `parcel_plugin_init2` calls [`Plugin::new`] and boxes the result as the
 /// per-entry state pointer, and `parcel_plugin_deinit` drops the box. The other
-/// five borrow it as `&MyPlugin` and call the corresponding trait method. Each
+/// seven borrow it as `&MyPlugin` and call the corresponding trait method. Each
 /// catches panics, reporting them as diagnostics rather than unwinding into
 /// Parcel.
 #[macro_export]
 macro_rules! register_plugin {
   ($type:ty) => {
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn parcel_plugin_link(
+      bundle_graph: u64,
+      dependency: *const ::core::ffi::c_void,
+      options: u64,
+      result: *mut ::core::ffi::c_void,
+      state: *mut ::core::ffi::c_void,
+      diagnostic: *mut ::core::ffi::c_void,
+    ) {
+      unsafe {
+        $crate::__private::link::<$type>(
+          bundle_graph,
+          dependency,
+          options,
+          result,
+          state,
+          diagnostic,
+        )
+      }
+    }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn parcel_plugin_link_entry(
+      bundle_graph: u64,
+      bundle: usize,
+      options: u64,
+      result: *mut ::core::ffi::c_void,
+      state: *mut ::core::ffi::c_void,
+      diagnostic: *mut ::core::ffi::c_void,
+    ) {
+      unsafe {
+        $crate::__private::link_entry::<$type>(
+          bundle_graph,
+          bundle,
+          options,
+          result,
+          state,
+          diagnostic,
+        )
+      }
+    }
+
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn parcel_plugin_init2(
       args: *const ::core::ffi::c_void,
