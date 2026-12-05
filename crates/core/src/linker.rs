@@ -22,6 +22,7 @@ use rayon::prelude::*;
 
 use crate::{
   Asset, AssetIndex, BundleGraph, BundleGraphDependencyResolution, Dependency, DiagnosticList,
+  ParcelOptions,
 };
 
 /// Decides what importers see for the dependencies it links, and what runs before bundles' entries.
@@ -35,6 +36,7 @@ pub trait Linker: Send + Sync {
     &self,
     dependency: &LinkDependency,
     bundle_graph: &BundleGraph,
+    options: &ParcelOptions,
   ) -> Result<Option<LinkedModule>, DiagnosticList>;
 
   /// A module that runs when the bundle starts, before its entries, e.g. to set up globals or
@@ -45,6 +47,7 @@ pub trait Linker: Send + Sync {
     &self,
     bundle_index: usize,
     bundle_graph: &BundleGraph,
+    options: &ParcelOptions,
   ) -> Result<Option<LinkedModule>, DiagnosticList> {
     Ok(None)
   }
@@ -156,11 +159,11 @@ pub enum LinkCode {
   /// A string literal of the bundle's final URL (see `Bundle::absolute_url`).
   BundleUrl(usize),
   /// An object literal mapping the stable keys of the bundles whose final names differ from them
-  /// (i.e. content hashed ones) to their final names, sorted by key. Nothing is written if there
-  /// are none, not even `prefix`, which is written before the object otherwise.
+  /// (i.e. content hashed ones) to their final names, sorted by key. With `omit_empty_after`,
+  /// nothing is written if there are none, and otherwise that text is written before the object.
   ImportMap {
-    prefix: String,
     bundles: Vec<usize>,
+    omit_empty_after: Option<String>,
   },
   /// An expression requiring the asset by id, evaluating to its exports. The asset must already be
   /// loaded when it runs, and entered if it's async (see `LinkedModule::async_link`).
@@ -337,6 +340,7 @@ impl LinkTable {
 pub(crate) fn link(
   bundle_graph: &BundleGraph,
   linkers: &[Arc<dyn Linker>],
+  options: &ParcelOptions,
 ) -> Result<LinkTable, DiagnosticList> {
   if linkers.is_empty() {
     return Ok(LinkTable::default());
@@ -375,7 +379,7 @@ pub(crate) fn link(
             bundle_index,
           };
           for linker in linkers {
-            if let Some(module) = linker.link(&dependency, bundle_graph)? {
+            if let Some(module) = linker.link(&dependency, bundle_graph, options)? {
               links.push((dependency_index as u32, Arc::new(module)));
               break;
             }
@@ -391,7 +395,7 @@ pub(crate) fn link(
     .map(|bundle_index| {
       let mut modules = Vec::new();
       for linker in linkers {
-        if let Some(module) = linker.link_entry(bundle_index, bundle_graph)? {
+        if let Some(module) = linker.link_entry(bundle_index, bundle_graph, options)? {
           modules.push(Arc::new(module));
         }
       }

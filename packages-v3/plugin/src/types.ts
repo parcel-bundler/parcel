@@ -683,6 +683,12 @@ export interface BundleGraph {
 
   /** Returns the bundle that the dependency references, if it resolved to another bundle. */
   getReferencedBundle(dependency: Dependency): Bundle | undefined;
+
+  /** Returns the names of the asset's exports, including those it re-exports. */
+  getExports(asset: Asset): Array<string>;
+
+  /** Returns the names of the asset's exports that something in the graph uses. */
+  getUsedExports(asset: Asset): Array<string>;
 }
 
 /**
@@ -831,6 +837,54 @@ export type Namer<ConfigType> = {
     config: ConfigType;
     options: PluginOptions;
   }): Async<FilePath | null | undefined>;
+};
+
+/**
+ * A module a linker generates.
+ * @section linker
+ */
+export type LinkResult = {
+  /** The module's code, created with the `code` tag. */
+  readonly code: import('./link').LinkedCode;
+  /**
+   * The module's id in the output. It must be unique and stable between builds. Defaults to one
+   * derived from the linker, and the dependency or bundle it was generated for.
+   */
+  readonly id?: string;
+};
+
+/**
+ * Linkers run once the bundle graph is complete, before packaging. They can replace what an
+ * importer sees for a dependency with a generated module, and run a generated module before a
+ * bundle's entries.
+ *
+ * `config` is the configuration given for the plugin in .parcelrc, if any.
+ * @section linker
+ */
+export type Linker<ConfigType> = {
+  /**
+   * Returns the module `importer` sees for `dependency` instead of `target`, or nullish to leave
+   * the dependency to the next linker. Called for every dependency of every bundled asset that
+   * resolves to an asset, so it should return quickly when it doesn't apply.
+   */
+  link?(args: {
+    dependency: Dependency;
+    importer: Asset;
+    target: Asset;
+    /** The bundle the dependency loads, if it resolves to another bundle. */
+    bundle: Bundle | null;
+    bundleGraph: BundleGraph;
+    config: ConfigType;
+    options: PluginOptions;
+  }): LinkResult | null | undefined;
+
+  /** Returns a module that runs when `bundle` starts, before its entries, or nullish. */
+  linkEntry?(args: {
+    bundle: Bundle;
+    bundleGraph: BundleGraph;
+    config: ConfigType;
+    options: PluginOptions;
+  }): LinkResult | null | undefined;
 };
 
 /**

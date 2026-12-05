@@ -350,6 +350,7 @@ impl Linker for RscLinker {
     &self,
     dependency: &LinkDependency,
     bundle_graph: &BundleGraph,
+    _options: &ParcelOptions,
   ) -> Result<Option<LinkedModule>, DiagnosticList> {
     let LinkDependency {
       importer,
@@ -399,6 +400,7 @@ impl Linker for RscLinker {
     &self,
     bundle_index: usize,
     bundle_graph: &BundleGraph,
+    _options: &ParcelOptions,
   ) -> Result<Option<LinkedModule>, DiagnosticList> {
     let bundle = &bundle_graph.bundles[bundle_index];
     if bundle.flags.contains(BundleFlags::ENTRY)
@@ -493,8 +495,8 @@ fn link_client_reference(
   import_map.sort_unstable();
   import_map.dedup();
   bundles_arg.push(LinkCode::ImportMap {
-    prefix: ",".into(),
     bundles: import_map,
+    omit_empty_after: Some(",".into()),
   });
 
   let mut code = LinkedCode::default();

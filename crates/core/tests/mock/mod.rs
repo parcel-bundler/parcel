@@ -245,6 +245,7 @@ impl Linker for MockLinker {
     &self,
     dependency: &LinkDependency,
     bundle_graph: &BundleGraph,
+    _options: &ParcelOptions,
   ) -> Result<Option<LinkedModule>, DiagnosticList> {
     let code = String::from_utf8(dependency.target.content.read()?).map_err(Diagnostic::from)?;
     let Some(exported) = code.lines().find_map(|line| line.strip_prefix("@export ")) else {
@@ -706,10 +707,6 @@ impl Reporter for MockReporter {
 }
 
 impl PluginFactory for MockPluginFactory {
-  fn linkers(&self) -> Vec<Arc<dyn Linker>> {
-    vec![Arc::new(MockLinker)]
-  }
-
   fn config(&self, _specifier: &str, from: PathId) -> Result<ParcelConfig, DiagnosticList> {
     let config = match self.reporter {
       Some(_) => MOCK_CONFIG_WITH_REPORTER,
@@ -764,6 +761,15 @@ impl PluginFactory for MockPluginFactory {
     _from: PathId,
   ) -> Result<Arc<dyn Namer>, DiagnosticList> {
     Ok(Arc::new(MockNamer))
+  }
+
+  fn linker(
+    &self,
+    _name: &str,
+    _config: Option<serde_json::Value>,
+    _from: PathId,
+  ) -> Result<Arc<dyn Linker>, DiagnosticList> {
+    Ok(Arc::new(MockLinker))
   }
 
   fn optimizer(

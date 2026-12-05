@@ -201,8 +201,24 @@ impl PluginFactory for DefaultPluginFactory {
     )
   }
 
-  fn linkers(&self) -> Vec<Arc<dyn Linker>> {
-    vec![Arc::new(RscLinker)]
+  fn linker(
+    &self,
+    name: &str,
+    config: Option<serde_json::Value>,
+    from: PathId,
+  ) -> Result<Arc<dyn Linker>, DiagnosticList> {
+    match name {
+      "@parcel/linker-rsc" => Ok(Arc::new(RscLinker)),
+      _ => match self.resolve_plugin(PluginKind::Linker, name, from, config)? {
+        ResolvedPlugin::Js(plugin) => Ok(plugin),
+        ResolvedPlugin::Native(_) => Err(
+          Diagnostic::from_message(format!(
+            "{name} is a native plugin, but native linkers aren't supported yet"
+          ))
+          .into(),
+        ),
+      },
+    }
   }
 
   fn config(&self, specifier: &str, from: PathId) -> Result<ParcelConfig, DiagnosticList> {

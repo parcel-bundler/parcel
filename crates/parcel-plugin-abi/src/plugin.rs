@@ -191,6 +191,7 @@ pub enum PluginKind {
   Namer,
   Optimizer,
   Reporter,
+  Linker,
 }
 
 impl PluginKind {
@@ -202,6 +203,7 @@ impl PluginKind {
       PluginKind::Namer => "namer",
       PluginKind::Optimizer => "optimizer",
       PluginKind::Reporter => "reporter",
+      PluginKind::Linker => "linker",
     }
   }
 
@@ -212,6 +214,7 @@ impl PluginKind {
       PluginKind::Namer => "parcel_plugin_name",
       PluginKind::Optimizer => "parcel_plugin_optimize",
       PluginKind::Reporter => "parcel_plugin_report",
+      PluginKind::Linker => "parcel_plugin_link",
     }
   }
 }
@@ -251,6 +254,8 @@ impl EntryPoints {
       PluginKind::Namer => self.name.is_some(),
       PluginKind::Optimizer => self.optimize.is_some(),
       PluginKind::Reporter => self.report.is_some(),
+      // Native linkers aren't supported yet.
+      PluginKind::Linker => false,
     }
   }
 }
