@@ -1,0 +1,11 @@
+{
+  "description": "linked code parts can't be converted to strings, so a linker can't embed a name that isn't known yet",
+  "options": {"config": ".parcelrc"},
+  "input": "index.js",
+  "diagnostics": [
+    {
+      "message": "Linked code cannot be converted to a string",
+      "origin": "./linker.mjs"
+    }
+  ]
+}

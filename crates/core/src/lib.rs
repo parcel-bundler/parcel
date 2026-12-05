@@ -466,7 +466,7 @@ fn bundle_and_package<'a>(
   // Group assets into bundles.
   let mut bundle_graph = bundle(asset_graph, config, options)?;
   // Decide what importers see for dependencies that need generated modules.
-  let links = linker::link(&bundle_graph, &config.linkers)?;
+  let links = linker::link(&bundle_graph, &config.linkers, options)?;
   bundle_graph.set_links(links);
   let bundles = &bundle_graph.bundles;
 

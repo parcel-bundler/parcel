@@ -1,0 +1,6 @@
+{
+  "description": "a JS linker's generated modules get asset ids, bundle URLs and quoted code filled in",
+  "options": {"config": ".parcelrc"},
+  "input": "index.js",
+  "output": {"sum": 5, "name": "add", "hasId": true, "url": true, "preload": true}
+}

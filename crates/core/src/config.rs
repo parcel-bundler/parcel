@@ -15,7 +15,6 @@ pub struct ParcelConfig {
   pub transformers: PipelineMap<dyn Transformer>,
   pub bundler: Arc<dyn Bundler>,
   pub namers: Vec<Arc<dyn Namer>>,
-  /// Built in, not configurable yet (see `PluginFactory::linkers`).
   pub linkers: Vec<Arc<dyn Linker>>,
   pub optimizers: PipelineMap<dyn Optimizer>,
   pub compressors: PipelineMap<()>,
@@ -347,6 +346,7 @@ struct RawParcelConfig {
   transformers: Option<RawPipelineMap>,
   bundler: Option<PluginWithConfig>,
   namers: Option<RawPipeline>,
+  linkers: Option<RawPipeline>,
   optimizers: Option<RawPipelineMap>,
   reporters: Option<RawPipeline>,
 }
@@ -392,6 +392,14 @@ pub trait PluginFactory {
     config: Option<serde_json::Value>,
     from: PathId,
   ) -> Result<Arc<dyn Namer>, DiagnosticList>;
+  fn linker(
+    &self,
+    name: &str,
+    _config: Option<serde_json::Value>,
+    _from: PathId,
+  ) -> Result<Arc<dyn Linker>, DiagnosticList> {
+    Err(Diagnostic::from_message(format!("Could not find linker {}", name)).into())
+  }
   fn optimizer(
     &self,
     name: &str,
@@ -404,10 +412,6 @@ pub trait PluginFactory {
     config: Option<serde_json::Value>,
     from: PathId,
   ) -> Result<Arc<dyn Reporter>, DiagnosticList>;
-  /// The linkers every build uses, in order (see `linker`). They aren't configurable yet.
-  fn linkers(&self) -> Vec<Arc<dyn Linker>> {
-    Vec::new()
-  }
   /// Warnings found while loading plugins, e.g. a plugin with no `engines.parcel`
   /// range. They are logged once the reporters are ready.
   fn take_warnings(&self) -> Vec<Diagnostic> {
@@ -450,9 +454,11 @@ impl RawParcelConfig {
     let mut extended_resolvers = Vec::new();
     let mut extended_namers = Vec::new();
     let mut extended_reporters = Vec::new();
+    let mut extended_linkers = Vec::new();
     for config in extends {
       extended_resolvers.extend(config.resolvers);
       extended_namers.extend(config.namers);
+      extended_linkers.extend(config.linkers);
       extended_reporters.extend(config.reporters);
       transformers.0.extend(config.transformers.0);
       optimizers.0.extend(config.optimizers.0);
@@ -469,7 +475,10 @@ impl RawParcelConfig {
         &|name, config| factory.namer(name, config, from),
         extended_namers.into_iter(),
       )?,
-      linkers: factory.linkers(),
+      linkers: self.linkers.unwrap_or_default().resolve_extended(
+        &|name, config| factory.linker(name, config, from),
+        extended_linkers.into_iter(),
+      )?,
       optimizers,
       compressors: Default::default(),
       reporters: self.reporters.unwrap_or_default().resolve_extended(

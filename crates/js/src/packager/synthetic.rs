@@ -200,7 +200,7 @@ impl SyntheticAsset {
     dest: &mut W,
     should_optimize: bool,
     bundle_graph: &BundleGraph,
-    bundle: &Bundle,
+    _bundle: &Bundle,
     get_inline_bundle_content: &dyn Fn(usize) -> Result<Arc<dyn Content>, DiagnosticList>,
     project_root: &PathId,
   ) -> Result<(), DiagnosticList> {
@@ -478,7 +478,10 @@ fn write_linked_code<W: std::fmt::Write>(
       LinkCode::BundleUrl(bundle) => dest.write_str(&serde_json::to_string(
         &bundle_graph.bundles[*bundle].absolute_url(),
       )?)?,
-      LinkCode::ImportMap { prefix, bundles } => {
+      LinkCode::ImportMap {
+        bundles,
+        omit_empty_after,
+      } => {
         let mut entries: Vec<(String, String)> = bundles
           .iter()
           .map(|&index| &bundle_graph.bundles[index])
@@ -486,8 +489,11 @@ fn write_linked_code<W: std::fmt::Write>(
           .map(|bundle| (bundle.stable_key(), bundle.name()))
           .filter(|(stable_key, name)| stable_key != name)
           .collect();
-        if entries.is_empty() {
-          continue;
+        if let Some(prefix) = omit_empty_after {
+          if entries.is_empty() {
+            continue;
+          }
+          dest.write_str(prefix)?;
         }
         entries.sort_unstable();
         entries.dedup();
@@ -495,7 +501,6 @@ fn write_linked_code<W: std::fmt::Write>(
           .into_iter()
           .map(|(stable_key, name)| (stable_key, name.into()))
           .collect();
-        dest.write_str(prefix)?;
         dest.write_str(&serde_json::to_string(&map)?)?;
       }
     }
