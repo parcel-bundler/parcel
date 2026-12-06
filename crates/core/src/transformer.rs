@@ -97,6 +97,7 @@ impl TransformRequest {
       unique_key: req.unique_key.clone(),
       dependencies: Vec::new(),
       symbols: AssetSymbols::default(),
+      tags: req.tags.clone(),
     };
 
     // Per-request tracker: files read by transformer plugins *and resolvers* through `fs` become

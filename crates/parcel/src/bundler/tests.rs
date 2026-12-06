@@ -579,6 +579,7 @@ fn asset_graph(
       bundle_behavior: BundleBehavior::None,
       flags: AssetFlags::SIDE_EFFECTS,
       unique_key: None,
+      tags: Default::default(),
       dependencies: Vec::new(),
       symbols: AssetSymbols::default(),
     })

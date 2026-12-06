@@ -1,0 +1,14 @@
+{
+  "description": "a dependency resolved as linked that no linker generates is an error, pointing at the import",
+  "options": {"config": ".parcelrc"},
+  "input": "index.js",
+  "diagnostics": [
+    {
+      "message": "No linker generated 'virtual:pages', imported from ",
+      "codeFrames": [
+        {"codeHighlights": [{"start": {"line": 1, "column": 21}}]}
+      ],
+      "hints": ["A resolver resolved it as linked, for a linker to generate. Add that linker to .parcelrc, or check that it handles this dependency."]
+    }
+  ]
+}

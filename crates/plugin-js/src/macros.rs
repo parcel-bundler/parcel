@@ -109,6 +109,7 @@ impl MacroContext {
         content: Arc::new(BufferContent::new_string(content)),
         side_effects: true,
         unique_key: Some(ordinal.to_string().into()),
+        tags: Default::default(),
       })),
       concurrent_group: 0,
       custom_conditions: Default::default(),

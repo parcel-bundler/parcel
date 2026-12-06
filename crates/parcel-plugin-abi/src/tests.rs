@@ -82,6 +82,7 @@ fn asset_fixture(target: Arc<CoreTarget>) -> CoreAsset {
     bundle_behavior: CoreBundleBehavior::Isolated,
     flags: CoreAssetFlags::IS_SOURCE | CoreAssetFlags::SIDE_EFFECTS,
     unique_key: Some("asset-key".into()),
+    tags: Default::default(),
     dependencies: Vec::new(),
     symbols: Default::default(),
   }
@@ -579,6 +580,7 @@ fn dependency_accessors_return_values_and_map_every_enum_variant() {
       ImportType::Bytes,
       crate::ImportType::PARCEL_IMPORT_TYPE_BYTES,
     ),
+    (ImportType::None, crate::ImportType::PARCEL_IMPORT_TYPE_NONE),
   ] {
     let dependency = CoreDependency {
       import_type: core,
@@ -921,6 +923,7 @@ fn bundle_graph_accessors_cover_every_dependency_resolution() {
     content: Arc::new(BufferContent::new(Vec::new())),
     side_effects: true,
     unique_key: None,
+    tags: Default::default(),
   });
 
   for resolution in [
@@ -1596,6 +1599,7 @@ impl Resolver for RecordingResolver {
           content: Arc::new(BufferContent::new_string(String::new())),
           side_effects: false,
           unique_key: None,
+          tags: Default::default(),
         })))
       }
       "excluded" => Ok(DependencyResolution::Excluded),
@@ -1862,6 +1866,32 @@ fn add_dependency_reads_what_the_plugin_passed() {
 }
 
 #[test]
+fn add_dependency_switches_environment_only_when_asked() {
+  let mut asset = asset_fixture(target_fixture());
+  let handle = asset_mut_handle(&mut asset);
+
+  let dep = DependencyOptions {
+    import_type: crate::ImportType::PARCEL_IMPORT_TYPE_NONE as u8,
+    has_environment: true,
+    environment: crate::Environment::PARCEL_ENV_BROWSER as u8,
+    ..dependency_options("./client.js")
+  };
+  assert!(parcel_asset_add_dependency(handle, &dep));
+  // Zero is the browser, so an environment that isn't set must not switch to it.
+  assert!(parcel_asset_add_dependency(
+    handle,
+    &dependency_options("./same.js")
+  ));
+
+  let [.., switched, same] = &asset.dependencies[..] else {
+    unreachable!()
+  };
+  assert_eq!(switched.import_type, ImportType::None);
+  assert_eq!(switched.target.environment, CoreEnvironment::Browser);
+  assert_eq!(same.target.environment, CoreEnvironment::Node);
+}
+
+#[test]
 fn add_dependency_rejects_what_it_cannot_honor() {
   let mut asset = asset_fixture(target_fixture());
   let before = asset.dependencies.len();
@@ -1897,6 +1927,11 @@ fn add_dependency_rejects_what_it_cannot_honor() {
     },
     DependencyOptions {
       import_type: 200,
+      ..dependency_options("./a.js")
+    },
+    DependencyOptions {
+      has_environment: true,
+      environment: 200,
       ..dependency_options("./a.js")
     },
   ];
@@ -2028,6 +2063,8 @@ fn struct_layouts_only_grow() {
   assert_eq!(offset_of!(ResolveResult, file_path), 16);
   assert_eq!(offset_of!(ResolveResult, pipeline), 48);
   assert_eq!(ResolveResult::MIN_SIZE, 80);
+  assert_eq!(offset_of!(ResolveResult, code), 80);
+  assert_eq!(offset_of!(ResolveResult, tags), 112);
 
   assert_eq!(offset_of!(OptimizeResult, size), 0);
   assert_eq!(offset_of!(OptimizeResult, contents), 8);
@@ -2079,7 +2116,7 @@ fn raw_enum_conversion_accepts_exactly_the_declared_variants() {
     );
     assert_eq!(
       ResolutionType::try_from(value).map(|v| v as u8),
-      if value <= 3 { Ok(value) } else { Err(value) }
+      if value <= 4 { Ok(value) } else { Err(value) }
     );
     assert_eq!(
       LogLevel::try_from(value).map(|v| v as u8),
@@ -2188,6 +2225,35 @@ fn invalid_utf8_string_arguments_change_nothing() {
   assert_eq!(asset.unique_key.as_deref(), Some("key"));
   assert_eq!(asset.symbols.exports.len(), exports);
   assert_eq!(asset.dependencies.len(), dependencies);
+}
+
+/// Tags are ids, so plugins' tags of the same name are distinct, and adding one twice keeps one.
+#[test]
+fn tags_mark_assets() {
+  let mut asset = asset_fixture(target_fixture());
+  let handle = asset_mut_handle(&mut asset);
+  let (mine, theirs) = (
+    parcel_core::AssetTag::new("a", "kind").0,
+    parcel_core::AssetTag::new("b", "kind").0,
+  );
+
+  assert!(!parcel_asset_has_tag(handle, &mine));
+  parcel_asset_add_tag(handle, &mine);
+  parcel_asset_add_tag(handle, &mine);
+  assert!(parcel_asset_has_tag(handle, &mine));
+  assert!(!parcel_asset_has_tag(handle, &theirs));
+
+  parcel_asset_add_tag(handle, &theirs);
+  parcel_asset_remove_tag(handle, &mine);
+  assert!(!parcel_asset_has_tag(handle, &mine));
+  assert!(parcel_asset_has_tag(handle, &theirs));
+  assert_eq!(asset.tags.iter().count(), 1);
+
+  // Null handles and ids do nothing.
+  parcel_asset_add_tag(0, &mine);
+  parcel_asset_add_tag(handle, ptr::null());
+  assert!(!parcel_asset_has_tag(0, &theirs));
+  assert!(!parcel_asset_has_tag(handle, ptr::null()));
 }
 
 static FREED_CONTENT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);

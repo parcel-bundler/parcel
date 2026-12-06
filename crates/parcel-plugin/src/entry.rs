@@ -15,8 +15,8 @@ use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use crate::{
-  Asset, Bundle, BundleGraph, Config, ContentBuffer, Dependency, Diagnostic, LinkDependency,
-  Linked, Options, Plugin, ReportEvent, api, ffi, panic_message,
+  Asset, Bundle, BundleGraph, Config, ContentBuffer, Dependency, Diagnostic, GenerateDependency,
+  LinkDependency, Linked, Options, Plugin, ReportEvent, api, ffi, panic_message,
 };
 
 /// Runs `call`, turning a panic into a diagnostic naming `scope`, and writes
@@ -325,6 +325,39 @@ pub unsafe fn link<T: Plugin>(
   let plugin = unsafe { &*(state as *const T) };
   if let Some(Some(linked)) = guard("link", diagnostic, || {
     plugin.link(&dependency, &bundle_graph, &options)
+  }) {
+    unsafe { write_linked(result.cast(), linked) };
+  }
+}
+
+/// # Safety
+///
+/// Called only as `parcel_plugin_generate`, with the arguments Parcel passed.
+pub unsafe fn generate<T: Plugin>(
+  raw_bundle_graph: u64,
+  dependency: *const c_void,
+  raw_options: u64,
+  result: *mut c_void,
+  state: *mut c_void,
+  diagnostic: *mut c_void,
+) {
+  let diagnostic: *mut ffi::DiagnosticOptions = diagnostic.cast();
+  let min_size =
+    std::mem::offset_of!(ffi::GenerateDependency, dependency_index) + size_of::<usize>();
+  if dependency.is_null() {
+    return;
+  }
+  let Some(raw) =
+    (unsafe { crate::read_sized(dependency.cast::<ffi::GenerateDependency>(), min_size) })
+  else {
+    return;
+  };
+  let dependency = GenerateDependency::from_raw(&raw);
+  let bundle_graph = unsafe { BundleGraph::from_raw(raw_bundle_graph, raw_options) };
+  let options = unsafe { Options::from_raw(raw_options) };
+  let plugin = unsafe { &*(state as *const T) };
+  if let Some(Some(linked)) = guard("generate", diagnostic, || {
+    plugin.generate(&dependency, &bundle_graph, &options)
   }) {
     unsafe { write_linked(result.cast(), linked) };
   }

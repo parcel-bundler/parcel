@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 
-use parcel_core::{Asset, AssetGraph, AssetIndex, BundleBehavior, Dependency, Priority};
+use parcel_core::{
+  Asset, AssetGraph, AssetIndex, BundleBehavior, Dependency, ImportType, Priority,
+};
 
 use super::bit_matrix::{BitMatrix, BitRow};
 use super::bundle_roots::BundleRoots;
@@ -243,6 +245,7 @@ pub(super) fn is_sync_dep(
   target: AssetIndex,
 ) -> bool {
   dep.priority == Priority::Sync
+    && dep.import_type != ImportType::None
     && dep.bundle_behavior == BundleBehavior::None
     && roots.bundle_behavior(target) == BundleBehavior::None
     && (!roots.is_original_root(target)

@@ -9,8 +9,8 @@ use std::hash::{Hash, Hasher};
 
 use parcel_core::{
   AssetIndex as CoreAssetIndex, BundleGraph as CoreBundleGraph, Diagnostic as CoreDiagnostic,
-  DiagnosticList, LinkCode, LinkDependency as CoreLinkDependency, LinkedCode, LinkedModule,
-  ParcelOptions,
+  DiagnosticList, GenerateDependency as CoreGenerateDependency, LinkCode,
+  LinkDependency as CoreLinkDependency, LinkedCode, LinkedModule, ParcelOptions,
 };
 
 use crate::{
@@ -60,6 +60,25 @@ pub struct LinkDependency {
 impl_extensible!(
   LinkDependency,
   min_size = std::mem::offset_of!(LinkDependency, bundle) + size_of::<BundleIndex>()
+);
+
+/// The dependency `parcel_plugin_generate()` generates a module for: one a resolver resolved as
+/// linked (`PARCEL_RESOLUTION_LINKED`), which has no target. Parcel allocates it and sets `size`.
+/// Check fields after the first layout with `PARCEL_HAS_FIELD()`.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct GenerateDependency {
+  /// `sizeof(GenerateDependency)` as Parcel was built. Always the first member.
+  pub size: usize,
+  /// The asset whose dependency it is.
+  pub importer: AssetIndex,
+  /// The index of the dependency among the importer's.
+  pub dependency_index: usize,
+}
+
+impl_extensible!(
+  GenerateDependency,
+  min_size = std::mem::offset_of!(GenerateDependency, dependency_index) + size_of::<usize>()
 );
 
 /// The module a linker generated, filled in by `parcel_plugin_link()` or
@@ -278,6 +297,44 @@ impl parcel_core::Linker for CPlugin {
     let mut result = LinkResult::default();
     let mut diagnostic = context.out_param();
     link(
+      bundle_graph as *const CoreBundleGraph as BundleGraph,
+      &raw,
+      context.handle(),
+      &mut result,
+      self.state,
+      &mut diagnostic,
+    );
+    if let Some(diagnostics) = self.read_diagnostic(&mut diagnostic, &context) {
+      return Err(diagnostics);
+    }
+    self.linked_module(&result, bundle_graph, || {
+      format!(
+        "{}_{}_{}",
+        self.link_id_prefix(),
+        bundle_graph.asset_id(dependency.importer_index),
+        dependency.dependency_index
+      )
+    })
+  }
+
+  fn generate(
+    &self,
+    dependency: &CoreGenerateDependency,
+    bundle_graph: &CoreBundleGraph,
+    options: &ParcelOptions,
+  ) -> Result<Option<LinkedModule>, DiagnosticList> {
+    let Some(generate) = self.entry_points.generate else {
+      return Ok(None);
+    };
+    let context = OptionsContext::new(options);
+    let raw = GenerateDependency {
+      size: size_of::<GenerateDependency>(),
+      importer: dependency.importer_index.0,
+      dependency_index: dependency.dependency_index,
+    };
+    let mut result = LinkResult::default();
+    let mut diagnostic = context.out_param();
+    generate(
       bundle_graph as *const CoreBundleGraph as BundleGraph,
       &raw,
       context.handle(),

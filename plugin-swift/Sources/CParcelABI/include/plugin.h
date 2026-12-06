@@ -155,6 +155,10 @@ enum BundleGraphResolutionType
   PARCEL_BUNDLE_GRAPH_RESOLUTION_ASSET = 5,
   PARCEL_BUNDLE_GRAPH_RESOLUTION_BUNDLE = 6,
   PARCEL_BUNDLE_GRAPH_RESOLUTION_INTERNALIZED = 7,
+  /**
+   * A module a linker generates (`parcel_plugin_generate()`). There's no asset.
+   */
+  PARCEL_BUNDLE_GRAPH_RESOLUTION_LINKED = 8,
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L
@@ -225,6 +229,12 @@ enum ImportType
    * The bundle's contents as bytes.
    */
   PARCEL_IMPORT_TYPE_BYTES = 4,
+  /**
+   * Nothing: the file is built, as a bundle of its own in its environment, but the importer
+   * never loads it, and no linker is asked about it. E.g. to include a browser module's server
+   * functions in the server's build.
+   */
+  PARCEL_IMPORT_TYPE_NONE = 5,
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L
@@ -403,6 +413,11 @@ enum ResolutionType
   PARCEL_RESOLUTION_FILE_PATH = 1,
   PARCEL_RESOLUTION_EXTERNAL = 2,
   PARCEL_RESOLUTION_EXCLUDED = 3,
+  /**
+   * A module a linker generates once the bundle graph is complete (`parcel_plugin_generate()`),
+   * e.g. one listing assets a framework found in it. There's no file.
+   */
+  PARCEL_RESOLUTION_LINKED = 4,
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L
@@ -775,6 +790,8 @@ typedef struct BundleGraphDependencyResolution {
  */
 typedef uint64_t Dependency;
 
+typedef uint8_t EnvironmentFFI;
+
 /**
  * Dependency descriptor passed to `parcel_asset_add_dependency()` and `parcel_asset_resolve()`.
  *
@@ -822,6 +839,15 @@ typedef struct DependencyOptions {
    * `PARCEL_IMPORT_TYPE_*`
    */
   ImportType import_type;
+  /**
+   * Whether `environment` is set. Otherwise the dependency is in the asset's environment.
+   */
+  bool has_environment;
+  /**
+   * `PARCEL_ENV_*`: the environment the dependency is resolved and built in, as with the
+   * `with {env: '...'}` import attribute, e.g. to include server code from a browser module.
+   */
+  EnvironmentFFI environment;
 } DependencyOptions;
 
 /**
@@ -890,6 +916,12 @@ typedef struct ResolveResult {
    * it.
    */
   struct Buffer code;
+  /**
+   * Tags for the asset the file path names (see `parcel_asset_has_tag()`): their 16-byte ids,
+   * one after another. Left unset (NULL) for none. Parcel never sets it in
+   * `parcel_asset_resolve()`. Check `PARCEL_HAS_FIELD(result, tags)` before writing it.
+   */
+  struct Buffer tags;
 } ResolveResult;
 
 /**
@@ -1234,6 +1266,9 @@ typedef struct ParcelApi {
                       Options options,
                       const uint8_t *pattern,
                       uintptr_t pattern_len);
+  bool (*asset_has_tag)(AssetRef asset, const uint8_t (*tag)[16]);
+  void (*asset_add_tag)(Asset asset, const uint8_t (*tag)[16]);
+  void (*asset_remove_tag)(Asset asset, const uint8_t (*tag)[16]);
 } ParcelApi;
 
 /**
@@ -1483,6 +1518,26 @@ typedef struct LinkDependency {
 } LinkDependency;
 
 /**
+ * The dependency `parcel_plugin_generate()` generates a module for: one a resolver resolved as
+ * linked (`PARCEL_RESOLUTION_LINKED`), which has no target. Parcel allocates it and sets `size`.
+ * Check fields after the first layout with `PARCEL_HAS_FIELD()`.
+ */
+typedef struct GenerateDependency {
+  /**
+   * `sizeof(GenerateDependency)` as Parcel was built. Always the first member.
+   */
+  uintptr_t size;
+  /**
+   * The asset whose dependency it is.
+   */
+  AssetIndex importer;
+  /**
+   * The index of the dependency among the importer's.
+   */
+  uintptr_t dependency_index;
+} GenerateDependency;
+
+/**
  * The module a linker generated, filled in by `parcel_plugin_link()` or
  * `parcel_plugin_link_entry()`. Parcel zero-initializes it, apart from `size`, so leaving it
  * alone links nothing.
@@ -1523,6 +1578,20 @@ typedef void (*ParcelPluginLinkFn)(BundleGraph bundle_graph,
                                    struct LinkResult *result,
                                    void *state,
                                    struct DiagnosticOptions *diagnostic);
+
+/**
+ * `parcel_plugin_generate()`: generates the module for a dependency a resolver resolved as linked
+ * (`PARCEL_RESOLUTION_LINKED`), once the bundle graph is complete, e.g. one listing assets a
+ * framework found in it. Write it into `*result`, whose `size` Parcel set, and set `linked`, or
+ * leave it alone to let the next linker try; it's an error if none does. Called in parallel. Fill
+ * in `diagnostic` to fail.
+ */
+typedef void (*ParcelPluginGenerateFn)(BundleGraph bundle_graph,
+                                       const struct GenerateDependency *dependency,
+                                       Options options,
+                                       struct LinkResult *result,
+                                       void *state,
+                                       struct DiagnosticOptions *diagnostic);
 
 /**
  * `parcel_plugin_link_entry()`: returns a module that runs when the bundle at `bundle` (an index
@@ -2068,6 +2137,46 @@ static inline IoStatus parcel_fs_glob(struct Buffer *buf, Options options, const
   return parcel_api->fs_glob(buf, options, pattern, pattern_len);
 }
 
+/** Appended after the first layout: check `parcel_api_has_asset_has_tag()`. */
+static inline bool parcel_api_has_asset_has_tag(void) {
+  return PARCEL_API_HAS(asset_has_tag);
+}
+
+/** Does nothing and returns zero when Parcel is too old to provide it. */
+static inline bool parcel_asset_has_tag(AssetRef asset, const uint8_t (*tag)[16]) {
+  if (!PARCEL_API_HAS(asset_has_tag)) {
+    bool zero = {0};
+    return zero;
+  }
+  return parcel_api->asset_has_tag(asset, tag);
+}
+
+/** Appended after the first layout: check `parcel_api_has_asset_add_tag()`. */
+static inline bool parcel_api_has_asset_add_tag(void) {
+  return PARCEL_API_HAS(asset_add_tag);
+}
+
+/** Does nothing when Parcel is too old to provide it. */
+static inline void parcel_asset_add_tag(Asset asset, const uint8_t (*tag)[16]) {
+  if (!PARCEL_API_HAS(asset_add_tag)) {
+    return;
+  }
+  parcel_api->asset_add_tag(asset, tag);
+}
+
+/** Appended after the first layout: check `parcel_api_has_asset_remove_tag()`. */
+static inline bool parcel_api_has_asset_remove_tag(void) {
+  return PARCEL_API_HAS(asset_remove_tag);
+}
+
+/** Does nothing when Parcel is too old to provide it. */
+static inline void parcel_asset_remove_tag(Asset asset, const uint8_t (*tag)[16]) {
+  if (!PARCEL_API_HAS(asset_remove_tag)) {
+    return;
+  }
+  parcel_api->asset_remove_tag(asset, tag);
+}
+
 /**
  * The entry points a plugin defines, matching the `ParcelPlugin*Fn` types Parcel loads
  * them as. Define those your plugin implements: `parcel_plugin_init2()` always, and the
@@ -2096,6 +2205,8 @@ void parcel_plugin_optimize(BundleGraph bundle_graph, Bundle bundle, const uint8
 void parcel_plugin_report(const struct ReportEvent *event, Options options, void *state, struct DiagnosticOptions *diagnostic);
 
 void parcel_plugin_link(BundleGraph bundle_graph, const struct LinkDependency *dependency, Options options, struct LinkResult *result, void *state, struct DiagnosticOptions *diagnostic);
+
+void parcel_plugin_generate(BundleGraph bundle_graph, const struct GenerateDependency *dependency, Options options, struct LinkResult *result, void *state, struct DiagnosticOptions *diagnostic);
 
 void parcel_plugin_link_entry(BundleGraph bundle_graph, BundleIndex bundle, Options options, struct LinkResult *result, void *state, struct DiagnosticOptions *diagnostic);
 

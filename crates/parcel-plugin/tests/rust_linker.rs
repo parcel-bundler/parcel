@@ -55,7 +55,7 @@ fn test_rust_linker_plugin() {
   let tmp = std::env::temp_dir().join("parcel-rust-linker-test");
   let parcelrc_path = tmp.join("rust-linker.parcelrc");
   let parcelrc = format!(
-    r#"{{"extends":"@parcel/config-default","linkers":["./target/debug/{LIB_PREFIX}server_function_linker_rs.{LIB_EXT}", "..."]}}"#
+    r#"{{"extends":"@parcel/config-default","resolvers":["./target/debug/{LIB_PREFIX}server_function_linker_rs.{LIB_EXT}", "..."],"transformers":{{"*.server.js":["./target/debug/{LIB_PREFIX}server_function_linker_rs.{LIB_EXT}", "..."]}},"linkers":["./target/debug/{LIB_PREFIX}server_function_linker_rs.{LIB_EXT}", "..."]}}"#
   );
   std::fs::write(&parcelrc_path, parcelrc).expect("write parcelrc");
 
@@ -133,5 +133,15 @@ fn test_rust_linker_plugin() {
       r#"preload: "<link rel=\"modulepreload\" href=\"{url}\">","#
     )),
     "quoted preload tag missing from:\n{code}"
+  );
+  // A dependency the plugin resolved as linked gets the module it generated.
+  assert!(
+    code.contains(&format!(r#"exports.pages = ["{url}"];"#)),
+    "generated pages module missing from:\n{code}"
+  );
+  // The transformer's tag reaches the linker: the server module is found by it.
+  assert!(
+    code.contains(r#"exports.serverModules = ["math"];"#),
+    "tagged server modules missing from:\n{code}"
   );
 }

@@ -140,6 +140,7 @@ impl AssetNode {
         content: asset.content.clone(),
         side_effects: asset.flags.contains(AssetFlags::SIDE_EFFECTS),
         unique_key: asset.unique_key.clone(),
+        tags: asset.tags.clone(),
       }),
       pending_symbols: Vec::new(),
       requested: true,
@@ -275,6 +276,7 @@ impl AssetGraphBuilder {
           // their requests carry the file's real side effects, which replace this one.
           side_effects: true,
           unique_key: None,
+          tags: Default::default(),
         });
 
         let node_index = AssetNodeIndex::from_index(self.asset_nodes.len());
@@ -827,12 +829,12 @@ fn finalize_import(
   let name = symbol.symbol.clone();
   let environment = asset.target.environment;
   let priority = dep.priority;
-  // Code in an environment that can't run in the importer's (e.g. browser code imported from a
-  // server with `with {env: 'browser'}`) is never imported there. What the importer gets is up to a
-  // linker, so its names aren't resolved against the target's exports: the whole target is
-  // requested, so that it's built, and the importer reads names from what the dependency
-  // resolves to at runtime.
-  let crosses_runtime = !dep.target.environment.runs_in(environment);
+  // Code the importer doesn't load (e.g. browser code imported from a server with
+  // `with {env: 'browser'}`, see `Dependency::is_loaded_by`) is never imported there. What the
+  // importer gets is up to a linker, so its names aren't resolved against the target's exports:
+  // the whole target is requested, so that it's built, and the importer reads names from what the
+  // dependency resolves to at runtime.
+  let crosses_runtime = !dep.is_loaded_by(environment);
   let requested = resolve_symbol(
     &mut RequestSymbols {
       asset_nodes,
@@ -921,10 +923,9 @@ fn finalize_unneeded_import(
   let symbol = &asset.symbols.imports[import_index];
   let dep_index = symbol.dep_index;
   let dep = &asset.dependencies[dep_index as usize];
-  // Names imported from code that can't run in the importer's environment aren't checked (see
-  // `finalize_import`).
+  // Names imported from code the importer doesn't load aren't checked (see `finalize_import`).
   if let DependencyResolution::Asset(resolved_node_index) = dep.resolution
-    && dep.target.environment.runs_in(asset.target.environment)
+    && dep.is_loaded_by(asset.target.environment)
   {
     let name = symbol.symbol.clone();
     let environment = asset.target.environment;
@@ -1914,6 +1915,7 @@ mod tests {
       bundle_behavior: BundleBehavior::None,
       flags: AssetFlags::empty(),
       unique_key: None,
+      tags: Default::default(),
       dependencies,
       symbols: AssetSymbols {
         imports,

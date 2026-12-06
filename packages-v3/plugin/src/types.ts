@@ -238,8 +238,11 @@ export type BundleBehavior = 'inline' | 'isolated';
  *   - url: Referenced by URL.
  *   - text: Imported as a string.
  *   - bytes: Imported as binary data.
+ *   - none: Not imported: the file is built, as a bundle of its own in its environment, but the
+ *       importer never loads it, and no linker is asked about it. E.g. to include a browser
+ *       module's server functions in the server's build, with `env`.
  */
-export type ImportType = 'javascript' | 'stylesheet' | 'url' | 'text' | 'bytes';
+export type ImportType = 'javascript' | 'stylesheet' | 'url' | 'text' | 'bytes' | 'none';
 
 /** The package.json "exports" and "imports" conditions supported by Parcel. */
 export type PackageCondition =
@@ -346,6 +349,12 @@ export type DependencyOptions = {
    * e.g. from an asset or dependency. Defaults to the asset's target.
    */
   readonly target?: Target | null;
+
+  /**
+   * The environment to resolve and build the dependency in, rather than the target's, as with the
+   * `with {env: '...'}` import attribute.
+   */
+  readonly env?: EnvironmentContext | null;
 
   /** A list of package.json "exports" and "imports" conditions to use when resolving the dependency. */
   readonly packageConditions?: Array<PackageConditionName> | null;
@@ -511,6 +520,17 @@ export interface Asset {
 
   /** Returns a snapshot of the asset's dependencies. */
   getDependencies(): Array<Dependency>;
+
+  /**
+   * Whether the asset has the tag `name`. Tags are markers plugins put on assets for plugins to
+   * find them by later, e.g. a transformer marking a module for a linker to find (see
+   * `BundleGraph.getAssetsWithTag`).
+   *
+   * Tags are namespaced by the package of the plugin that adds them, so plugins' tags never
+   * collide. `owner` defaults to this plugin's own package: the `name` in the nearest
+   * package.json. Pass another package's name to check for its tags.
+   */
+  hasTag(name: string, owner?: string): boolean;
 }
 
 /**
@@ -549,6 +569,12 @@ export interface MutableAsset extends Asset {
   /** The pipeline defined in .parcelrc that the asset should be processed with. */
   get pipeline(): string | undefined;
   set pipeline(value: string | null | undefined);
+
+  /** Tags the asset with `name`, in this plugin's package's namespace. See `hasTag`. */
+  addTag(name: string): void;
+
+  /** Removes this plugin's tag `name` from the asset. */
+  removeTag(name: string): void;
 
   /**
    * Adds a dependency to the asset. Returns the dependency's placeholder, which can be
@@ -654,6 +680,12 @@ export interface BundleGraph {
   /** Returns a list of bundles in the bundle graph. */
   getBundles(): Array<Bundle>;
 
+  /**
+   * Returns the assets with the tag `name`, e.g. those a transformer marked for a linker. `owner`
+   * defaults to this plugin's own package. See `Asset.hasTag`.
+   */
+  getAssetsWithTag(name: string, owner?: string): Array<Asset>;
+
   /** Returns a list of entry bundles. */
   getEntryBundles(): Array<Bundle>;
 
@@ -733,16 +765,25 @@ export type ResolvedFile =
       readonly sideEffects: boolean;
       readonly isExternal?: undefined;
       readonly isExcluded?: undefined;
+      readonly isLinked?: undefined;
     }
   | {
       readonly isExternal: true;
       readonly filePath?: undefined;
       readonly isExcluded?: undefined;
+      readonly isLinked?: undefined;
     }
   | {
       readonly isExcluded: true;
       readonly filePath?: undefined;
       readonly isExternal?: undefined;
+      readonly isLinked?: undefined;
+    }
+  | {
+      readonly isLinked: true;
+      readonly filePath?: undefined;
+      readonly isExternal?: undefined;
+      readonly isExcluded?: undefined;
     };
 
 /**
@@ -796,11 +837,23 @@ export type ResolveResult = {
   /** Whether the dependency should be left out of the bundle, to be loaded at runtime. */
   readonly isExternal?: boolean | null;
 
+  /**
+   * Whether a linker generates the module once the bundle graph is complete (see
+   * `Linker.generate`), e.g. one listing assets a framework found in it. There's no file.
+   */
+  readonly isLinked?: boolean | null;
+
   /** Corresponds to Asset's <code>sideEffects</code>. */
   readonly sideEffects?: boolean | null;
 
   /** The code of the resolved asset. If provided, this is used rather than reading the file from disk. */
   readonly code?: string | null;
+
+  /**
+   * Tags for the resolved asset, in this plugin's package's namespace, e.g. to mark a module the
+   * resolver generates for a linker to find. See `Asset.hasTag`.
+   */
+  readonly tags?: ReadonlyArray<string> | null;
 };
 
 /**
@@ -873,6 +926,19 @@ export type Linker<ConfigType> = {
     target: Asset;
     /** The bundle the dependency loads, if it resolves to another bundle. */
     bundle: Bundle | null;
+    bundleGraph: BundleGraph;
+    config: ConfigType;
+    options: PluginOptions;
+  }): LinkResult | null | undefined;
+
+  /**
+   * Returns the module `importer` sees for `dependency`, which a resolver resolved as linked
+   * (`isLinked`), generated from the bundle graph, or nullish to leave it to the next linker. It's
+   * an error if no linker generates it.
+   */
+  generate?(args: {
+    dependency: Dependency;
+    importer: Asset;
     bundleGraph: BundleGraph;
     config: ConfigType;
     options: PluginOptions;

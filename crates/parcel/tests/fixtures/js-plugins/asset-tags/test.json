@@ -1,0 +1,33 @@
+{
+  "description": "plugins tag assets in their package's namespace, and a linker finds them by tag in the bundle graph",
+  "options": {
+    "config": ".parcelrc"
+  },
+  "input": "index.js",
+  "bundles": [
+    {
+      "assets": [
+        "index.js",
+        "a.route.js",
+        "b.route.js",
+        "config.js"
+      ]
+    }
+  ],
+  "output": {
+    "a": "a",
+    "b": "b",
+    "config": "config",
+    "routes": [
+      "a.route.js",
+      "b.route.js"
+    ],
+    "others": [
+      "a.route.js"
+    ],
+    "generated": [
+      "config.js"
+    ],
+    "unknown": 0
+  }
+}

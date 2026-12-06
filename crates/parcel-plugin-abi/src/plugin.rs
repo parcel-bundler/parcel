@@ -10,17 +10,18 @@ use std::{
 
 use libloading::{Library, Symbol};
 use parcel_core::{
-  Asset as CoreAsset, AssetRequest, AssetType, BufferContent, Content, ContentWithSourceMap,
-  Dependency as CoreDependency, DependencyResolution, Diagnostic as CoreDiagnostic, DiagnosticList,
-  FileContent, LogLevel as CoreLogLevel, LogMessage, Optimizer, ParcelOptions, PathId,
-  PluginContext, Reporter, ReporterEvent, Resolver, SourceLocation, SourceUrl, Transformer,
+  Asset as CoreAsset, AssetRequest, AssetTag, AssetTags, AssetType, BufferContent, Content,
+  ContentWithSourceMap, Dependency as CoreDependency, DependencyResolution,
+  Diagnostic as CoreDiagnostic, DiagnosticList, FileContent, LogLevel as CoreLogLevel, LogMessage,
+  Optimizer, ParcelOptions, PathId, PluginContext, Reporter, ReporterEvent, Resolver,
+  SourceLocation, SourceUrl, Transformer,
 };
 
 use crate::{
   Asset, AssetIndex, Buffer, Bundle, BundleGraph, Dependency, DiagnosticOptions, DiagnosticsRef,
-  InitArgs, OptionsContext, ParcelPluginDeinitFn, ParcelPluginInit2Fn, ParcelPluginInitFn,
-  ParcelPluginLinkEntryFn, ParcelPluginLinkFn, ParcelPluginNameFn, ParcelPluginOptimizeFn,
-  ParcelPluginReportFn, ParcelPluginResolveFn, ParcelPluginTransformFn,
+  InitArgs, OptionsContext, ParcelPluginDeinitFn, ParcelPluginGenerateFn, ParcelPluginInit2Fn,
+  ParcelPluginInitFn, ParcelPluginLinkEntryFn, ParcelPluginLinkFn, ParcelPluginNameFn,
+  ParcelPluginOptimizeFn, ParcelPluginReportFn, ParcelPluginResolveFn, ParcelPluginTransformFn,
   diagnostics::DiagnosticsView, parcel_buffer_free, plugin_path, read_cdiagnostic, trusted_str,
   trusted_utf8,
 };
@@ -57,6 +58,9 @@ pub enum ResolutionType {
   PARCEL_RESOLUTION_FILE_PATH = 1,
   PARCEL_RESOLUTION_EXTERNAL = 2,
   PARCEL_RESOLUTION_EXCLUDED = 3,
+  /// A module a linker generates once the bundle graph is complete (`parcel_plugin_generate()`),
+  /// e.g. one listing assets a framework found in it. There's no file.
+  PARCEL_RESOLUTION_LINKED = 4,
 }
 
 pub type ResolutionTypeFFI = u8;
@@ -66,6 +70,7 @@ impl_raw_enum!(ResolutionType {
   PARCEL_RESOLUTION_FILE_PATH,
   PARCEL_RESOLUTION_EXTERNAL,
   PARCEL_RESOLUTION_EXCLUDED,
+  PARCEL_RESOLUTION_LINKED,
 });
 
 /// Result filled by a resolver plugin's `parcel_plugin_resolve()`, or by Parcel in
@@ -92,6 +97,10 @@ pub struct ResolveResult {
   /// sets it in `parcel_asset_resolve()`. Check `PARCEL_HAS_FIELD(result, code)` before writing
   /// it.
   pub code: Buffer,
+  /// Tags for the asset the file path names (see `parcel_asset_has_tag()`): their 16-byte ids,
+  /// one after another. Left unset (NULL) for none. Parcel never sets it in
+  /// `parcel_asset_resolve()`. Check `PARCEL_HAS_FIELD(result, tags)` before writing it.
+  pub tags: Buffer,
 }
 
 impl_extensible!(
@@ -237,6 +246,7 @@ pub(crate) struct EntryPoints {
   report: Option<ParcelPluginReportFn>,
   pub(crate) link: Option<ParcelPluginLinkFn>,
   pub(crate) link_entry: Option<ParcelPluginLinkEntryFn>,
+  pub(crate) generate: Option<ParcelPluginGenerateFn>,
   deinit: Option<ParcelPluginDeinitFn>,
 }
 
@@ -255,6 +265,7 @@ impl EntryPoints {
       report: get(lib, "parcel_plugin_report"),
       link: get(lib, "parcel_plugin_link"),
       link_entry: get(lib, "parcel_plugin_link_entry"),
+      generate: get(lib, "parcel_plugin_generate"),
       deinit: get(lib, "parcel_plugin_deinit"),
     }
   }
@@ -266,7 +277,9 @@ impl EntryPoints {
       PluginKind::Namer => self.name.is_some(),
       PluginKind::Optimizer => self.optimize.is_some(),
       PluginKind::Reporter => self.report.is_some(),
-      PluginKind::Linker => self.link.is_some() || self.link_entry.is_some(),
+      PluginKind::Linker => {
+        self.link.is_some() || self.link_entry.is_some() || self.generate.is_some()
+      }
     }
   }
 }
@@ -565,6 +578,13 @@ impl Resolver for CPlugin {
       parcel_buffer_free(&mut result.code);
       Some(code)
     };
+    let tags = if result.tags.data.is_null() {
+      None
+    } else {
+      let tags = unsafe { std::slice::from_raw_parts(result.tags.data, result.tags.len) }.to_vec();
+      parcel_buffer_free(&mut result.tags);
+      Some(tags)
+    };
     if resolution_type != Ok(ResolutionType::PARCEL_RESOLUTION_FILE_PATH) {
       // A resolver may have filled these in regardless.
       parcel_buffer_free(&mut result.file_path);
@@ -602,6 +622,25 @@ impl Resolver for CPlugin {
           Some(atom?)
         };
 
+        let tags = match tags {
+          Some(tags) => match read_resolved_tags(&tags) {
+            Ok(tags) => tags,
+            Err(message) => {
+              parcel_buffer_free(&mut result.pipeline);
+              return Err(
+                CoreDiagnostic {
+                  origin: Some(self.origin.clone()),
+                  ..CoreDiagnostic::from_message(format!(
+                    "Resolved {specifier:?} with invalid tags: {message}"
+                  ))
+                }
+                .into(),
+              );
+            }
+          },
+          None => AssetTags::default(),
+        };
+
         let url = SourceUrl::from_path(&PathId::new(&file_path));
         let ty =
           AssetType::from_extension(file_path.extension().and_then(|e| e.to_str()).unwrap_or(""));
@@ -623,10 +662,12 @@ impl Resolver for CPlugin {
           },
           side_effects: true,
           unique_key: None,
+          tags,
         })))
       }
       Ok(ResolutionType::PARCEL_RESOLUTION_EXTERNAL) => Ok(DependencyResolution::External),
       Ok(ResolutionType::PARCEL_RESOLUTION_EXCLUDED) => Ok(DependencyResolution::Excluded),
+      Ok(ResolutionType::PARCEL_RESOLUTION_LINKED) => Ok(DependencyResolution::Linked),
       Ok(ResolutionType::PARCEL_RESOLUTION_NONE) => Ok(DependencyResolution::None),
       // Guessing what a resolution this build has never heard of meant would
       // build the wrong thing.
@@ -641,6 +682,21 @@ impl Resolver for CPlugin {
       ),
     }
   }
+}
+
+/// Reads the tags a resolver returned: 16-byte ids, one after another.
+fn read_resolved_tags(ids: &[u8]) -> Result<AssetTags, String> {
+  if ids.len() % 16 != 0 {
+    return Err(format!(
+      "{} bytes is not a whole number of 16-byte tag ids",
+      ids.len()
+    ));
+  }
+  let mut tags = AssetTags::default();
+  for id in ids.chunks_exact(16) {
+    tags.insert(AssetTag(id.try_into().unwrap()));
+  }
+  Ok(tags)
 }
 
 /// Takes the path a resolver returned in `buffer`, freeing it. Resolvers must
@@ -884,5 +940,20 @@ impl Optimizer for CPlugin {
         }
       }
     }
+  }
+}
+
+#[cfg(test)]
+mod resolved_tag_tests {
+  use parcel_core::AssetTag;
+
+  use super::read_resolved_tags;
+
+  #[test]
+  fn reads_whole_ids_only() {
+    let (a, b) = (AssetTag::new("pkg", "a"), AssetTag::new("pkg", "b"));
+    let tags = read_resolved_tags(&[a.0, b.0, a.0].concat()).unwrap();
+    assert_eq!(tags.iter().copied().collect::<Vec<_>>(), [a, b]);
+    assert!(read_resolved_tags(&[0; 17]).is_err());
   }
 }

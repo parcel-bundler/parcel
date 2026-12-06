@@ -55,6 +55,7 @@ fn asset() -> Asset {
     bundle_behavior: BundleBehavior::None,
     flags: AssetFlags::empty(),
     unique_key: None,
+    tags: Default::default(),
     dependencies: vec![],
     symbols: Default::default(),
   }
@@ -80,7 +81,12 @@ fn setup(
   if let Some(source) = js_reporter {
     let path = root.child(&format!("{name}-reporter.cjs"));
     fs.write(path, test_utils::js(source).as_bytes()).unwrap();
-    plugins.push(Arc::new(JsPlugin::new(path, "test-plugin", None)));
+    plugins.push(Arc::new(JsPlugin::new(
+      path,
+      "test-plugin",
+      "test-plugin",
+      None,
+    )));
   }
   let reporters = Reporters::new(plugins, level);
   let options = Arc::new(ParcelOptions {
@@ -90,7 +96,11 @@ fn setup(
     ..Default::default()
   });
   reporters.attach(Arc::downgrade(&options));
-  (JsPlugin::new(path, "test-plugin", None), options, events)
+  (
+    JsPlugin::new(path, "test-plugin", "test-plugin", None),
+    options,
+    events,
+  )
 }
 
 #[test]
@@ -320,6 +330,7 @@ fn console_logs_from_javascript_called_back_by_a_plugin_are_delivered_in_order()
     .unwrap();
   let resolvers: Vec<Arc<dyn parcel_core::Resolver>> = vec![Arc::new(JsPlugin::new(
     resolver_path,
+    "test-resolver",
     "test-resolver",
     None,
   ))];

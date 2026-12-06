@@ -22,6 +22,8 @@ pub enum BundleGraphDependencyResolution {
   Deferred,
   External,
   Excluded,
+  /// A module a linker generates (see `Linker::generate`).
+  Linked,
   Asset(AssetIndex),
   Internalized(AssetIndex),
   Bundle {
@@ -299,6 +301,7 @@ impl<'a> BundleGraph<'a> {
       DependencyResolution::Deferred(_) => BundleGraphDependencyResolution::Deferred,
       DependencyResolution::External => BundleGraphDependencyResolution::External,
       DependencyResolution::Excluded => BundleGraphDependencyResolution::Excluded,
+      DependencyResolution::Linked => BundleGraphDependencyResolution::Linked,
       DependencyResolution::Asset(asset_node_index) => {
         match self.asset_graph.asset_nodes[asset_node_index.index()].asset {
           Some(asset_index) => BundleGraphDependencyResolution::Asset(asset_index),

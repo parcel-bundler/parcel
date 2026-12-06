@@ -1,0 +1,8 @@
+{
+  "extends": "@parcel/config-default",
+  "resolvers": ["./resolver.mjs", "..."],
+  "transformers": {
+    "*.route.js": ["./transformer.mjs", "./other/transformer.mjs", "..."]
+  },
+  "linkers": ["./linker.mjs", "..."]
+}

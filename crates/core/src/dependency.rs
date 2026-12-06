@@ -4,7 +4,10 @@ use std::{
   sync::Arc,
 };
 
-use crate::{AssetNodeIndex, AssetType, BundleBehavior, Content, SourceUrl, SymbolName, Target};
+use crate::{
+  AssetNodeIndex, AssetTags, AssetType, BundleBehavior, Content, Environment, SourceUrl,
+  SymbolName, Target,
+};
 use crate::{SourceLocation, impl_bitflags_serde};
 use bitflags::bitflags;
 use serde::{Deserialize, Serialize};
@@ -43,6 +46,14 @@ pub struct Dependency {
 }
 
 impl Dependency {
+  /// Whether the importer can load what the dependency resolves to: code that evaluates to
+  /// something ([`ImportType::None`] doesn't), in an environment that runs in the importer's
+  /// (see `Environment::runs_in`). Otherwise the target is built as a root of its own that
+  /// something else starts, e.g. browser code a server renders a script tag for.
+  pub fn is_loaded_by(&self, importer_environment: Environment) -> bool {
+    self.import_type != ImportType::None && self.target.environment.runs_in(importer_environment)
+  }
+
   /// Whether this is a static `import`/`export ... from` of a JS module, which the importer
   /// evaluates before its own body runs.
   pub fn is_static_import(&self) -> bool {
@@ -206,6 +217,11 @@ pub enum ImportType {
   /// Resolve to a Uint8Array of a bundle's content.
   /// https://github.com/tc39/proposal-import-bytes
   Bytes,
+  /// Evaluate to nothing: the imported module is built, as a bundle of its own in its
+  /// environment, but the importer never loads it, and no linker is asked about it. For
+  /// dependencies a plugin adds to include code in the build that something else loads, e.g. a
+  /// browser module's server functions, which only the server calls.
+  None,
 }
 
 bitflags::bitflags! {
@@ -294,6 +310,9 @@ pub enum DependencyResolution {
   External,
   Excluded,
   Asset(AssetNodeIndex),
+  /// A module a linker generates once the bundle graph is complete (see `Linker::generate`), e.g.
+  /// one listing the assets a framework found in it. There is no asset until then.
+  Linked,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -311,6 +330,10 @@ pub struct AssetRequest {
   /// (e.g. inline scripts/styles on one HTML line, or multiple `addAsset` calls from
   /// one macro invocation). Part of the request's stable identity.
   pub unique_key: Option<Arc<str>>,
+  /// Tags for the asset, set by the resolver that generated it. Like `side_effects`, carried to
+  /// the asset rather than part of the request's identity.
+  #[serde(skip_serializing_if = "AssetTags::is_empty")]
+  pub tags: AssetTags,
 }
 
 impl PartialEq for AssetRequest {
@@ -322,6 +345,7 @@ impl PartialEq for AssetRequest {
       && self.content.eq(&*other.content)
       && self.side_effects == other.side_effects
       && self.unique_key == other.unique_key
+      && self.tags == other.tags
   }
 }
 

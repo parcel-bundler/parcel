@@ -26,6 +26,79 @@ pub struct Asset {
   pub unique_key: Option<Arc<str>>,
   pub dependencies: Vec<Dependency>,
   pub symbols: AssetSymbols,
+  /// Markers plugins put on the asset, e.g. that a module registers server functions, for a
+  /// linker to find in the bundle graph.
+  #[serde(skip_serializing_if = "AssetTags::is_empty")]
+  pub tags: AssetTags,
+}
+
+/// A marker a plugin put on an asset, for plugins to find it by later, e.g. a linker looking for
+/// the modules a transformer marked. An id hashed from the name of the package of the plugin that
+/// set it and the tag's name (see [`AssetTag::new`]), so plugins never collide by accident.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct AssetTag(pub [u8; 16]);
+
+impl AssetTag {
+  /// The tag `name` of the package `owner`. Plugin SDKs derive the same id.
+  pub const fn new(owner: &str, name: &str) -> AssetTag {
+    let digest = sha2_const_stable::Sha256::new()
+      .update(b"parcel.tag.v1\0")
+      .update(owner.as_bytes())
+      .update(b"\0")
+      .update(name.as_bytes())
+      .finalize();
+    let mut id = [0u8; 16];
+    let mut i = 0;
+    while i < 16 {
+      id[i] = digest[i];
+      i += 1;
+    }
+    AssetTag(id)
+  }
+}
+
+impl std::fmt::Debug for AssetTag {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    for byte in self.0 {
+      write!(f, "{byte:02x}")?;
+    }
+    Ok(())
+  }
+}
+
+impl Serialize for AssetTag {
+  fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.collect_str(&format_args!("{self:?}"))
+  }
+}
+
+/// An asset's tags. Few assets have any, and those have few, so it is a list.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct AssetTags(Vec<AssetTag>);
+
+impl AssetTags {
+  pub fn is_empty(&self) -> bool {
+    self.0.is_empty()
+  }
+
+  pub fn iter(&self) -> impl Iterator<Item = &AssetTag> {
+    self.0.iter()
+  }
+
+  pub fn contains(&self, tag: &AssetTag) -> bool {
+    self.0.contains(tag)
+  }
+
+  pub fn insert(&mut self, tag: AssetTag) {
+    if !self.contains(&tag) {
+      self.0.push(tag);
+    }
+  }
+
+  pub fn remove(&mut self, tag: &AssetTag) {
+    self.0.retain(|existing| existing != tag);
+  }
 }
 
 #[derive(PartialEq, Eq, Clone, Debug)]

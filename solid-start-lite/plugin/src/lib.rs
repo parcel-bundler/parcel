@@ -10,18 +10,22 @@
 //! what the server needs to load that code in a page: the URLs of its scripts and stylesheets.
 //!
 //! As a resolver, it resolves `framework:routes` to a module it generates from the files in the
-//! `routes` directory next to the importer (see [`routes_module`]).
+//! `routes` directory next to the importer (see [`routes_module`]), tagged [`ROUTES`].
+//! `framework:server-functions` and `framework:client-manifest` resolve as linked: modules only
+//! the complete bundle graph can say what's in, which the linker generates.
 //!
 //! Server functions (`"use server"`) go through Solid's directives pass first: on the server it
 //! registers each function by id, and in browsers it replaces each with a proxy that calls the
-//! server. The server registers them all by importing `framework:server-functions`, which the
-//! linker turns into a module requiring every module with server functions.
+//! server. The transformer tags each such module [`SERVER_FUNCTIONS`]. The server registers them
+//! all by importing `framework:server-functions`, which the linker generates as a module
+//! requiring every tagged module.
 
 use std::path::{Component, Path};
 
 use parcel_plugin::{
-  Asset, AssetRef, BuildMode, BundleGraph, BundleGraphDependencyResolution, Config, Dependency, Diagnostic, Environment,
-  LinkDependency, Linked, LinkedCode, Options, Plugin, ResolveResult, register_plugin,
+  Asset, AssetRef, BuildMode, BundleGraph, BundleGraphDependencyResolution, Config, Dependency,
+  DependencyOptions, Diagnostic, Environment, GenerateDependency, ImportType, LinkDependency,
+  Linked, LinkedCode, Options, Plugin, ResolveResult, Tag, register_plugin, tag,
 };
 use solidjs_compiler::{
   CompileOptions, Generate, TransformDirectivesOptions, compile, transform_directives,
@@ -41,9 +45,11 @@ const CLIENT_SPECIFIER: &str = "framework:client";
 const ROUTES_MODULE_NAME: &str = "framework-routes.js";
 /// The specifier the server imports to register every server function.
 const SERVER_FUNCTIONS_SPECIFIER: &str = "framework:server-functions";
-/// The runtime the directives pass imports `registerServerReference` and `createServerReference`
-/// from, which marks the modules it transformed.
-const SERVER_FUNCTIONS_RUNTIME: &str = "@solidjs/web/server-functions";
+
+/// Modules the directives pass registered server functions in.
+static SERVER_FUNCTIONS: Tag = tag!("server-functions");
+/// The modules the resolver generates for `framework:routes`.
+static ROUTES: Tag = tag!("routes");
 
 struct SolidTransformer;
 
@@ -84,18 +90,20 @@ impl Plugin for SolidTransformer {
       if result.valid {
         source = result.code;
         has_server_functions = true;
+        asset.add_tag(SERVER_FUNCTIONS);
         if !server {
           // The server needs the functions browsers call, even when its own code doesn't import
-          // them, so the browser build imports the server's copy too. The linker registers it on
-          // the server (see `server_functions_module`), and links this import to nothing.
+          // them, so the browser build adds the server's copy to the graph, without loading it.
+          // The linker registers it on the server (see `server_functions_module`).
           let name = file_path
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
-          source.push_str(&format!(
-            "\nimport {} with {{env: \"node\"}};\n",
-            js_string(&format!("./{name}"))
-          ));
+          asset.add_dependency(
+            DependencyOptions::new(format!("./{name}"))
+              .environment(Environment::Node)
+              .import_type(ImportType::None),
+          )?;
         }
       }
     }
@@ -141,7 +149,8 @@ impl Plugin for SolidTransformer {
 
   /// Resolves `framework:routes` to the routes in the importer's `routes` directory. Parcel
   /// tracks the glob, so adding or removing a route file resolves it again. `framework:client` is
-  /// the framework's browser runtime, `runtime/client.js`.
+  /// the framework's browser runtime, `runtime/client.js`. `framework:server-functions` and
+  /// `framework:client-manifest` are linked (see `generate`).
   fn resolve(
     &self,
     dep: &Dependency,
@@ -156,11 +165,10 @@ impl Plugin for SolidTransformer {
           .with_code("export const serverRoutes = false;\n"),
       );
     }
-    if specifier != ROUTES_SPECIFIER
-      && specifier != SERVER_FUNCTIONS_SPECIFIER
-      && specifier != CLIENT_MANIFEST_SPECIFIER
-      && specifier != CLIENT_SPECIFIER
-    {
+    if specifier == SERVER_FUNCTIONS_SPECIFIER || specifier == CLIENT_MANIFEST_SPECIFIER {
+      return Ok(ResolveResult::Linked);
+    }
+    if specifier != ROUTES_SPECIFIER && specifier != CLIENT_SPECIFIER {
       return Ok(ResolveResult::None);
     }
     let Some(dir) = dep
@@ -178,11 +186,6 @@ impl Plugin for SolidTransformer {
           .with_code(include_str!("../runtime/client.js")),
       );
     }
-    if specifier == SERVER_FUNCTIONS_SPECIFIER || specifier == CLIENT_MANIFEST_SPECIFIER {
-      // Placeholders: the linker replaces them once the bundle graph is complete.
-      let name = specifier.replace(':', "-");
-      return Ok(ResolveResult::file(dir.join(format!("{name}.js"))).with_code("export {};\n"));
-    }
     let routes_dir = dir.join("routes");
     let files = options
       .glob(routes_dir.join("**/*.{js,jsx,ts,tsx}"))
@@ -190,7 +193,34 @@ impl Plugin for SolidTransformer {
     let code = routes_module(&routes_dir, &files);
     // Named after the importer's directory, where its imports resolve from. Parcel never reads
     // the file, so it need not exist.
-    Ok(ResolveResult::file(dir.join(ROUTES_MODULE_NAME)).with_code(code))
+    Ok(
+      ResolveResult::file(dir.join(ROUTES_MODULE_NAME))
+        .with_code(code)
+        .with_tag(ROUTES),
+    )
+  }
+
+  /// Generates `framework:server-functions` and `framework:client-manifest`.
+  fn generate(
+    &self,
+    dependency: &GenerateDependency,
+    bundle_graph: &BundleGraph,
+    _options: &Options,
+  ) -> Result<Option<Linked>, Diagnostic> {
+    let Some(importer) = bundle_graph.asset(dependency.importer) else {
+      return Ok(None);
+    };
+    let Some(specifier) = importer
+      .dependency(dependency.dependency_index)
+      .map(|dep| dep.specifier())
+    else {
+      return Ok(None);
+    };
+    Ok(match specifier.as_str() {
+      SERVER_FUNCTIONS_SPECIFIER => Some(server_functions_module(&importer, bundle_graph)),
+      CLIENT_MANIFEST_SPECIFIER => Some(client_manifest_module(bundle_graph)?),
+      _ => None,
+    })
   }
 
   /// Links a server's import of browser code to a module exporting the URLs that load it in a
@@ -202,32 +232,6 @@ impl Plugin for SolidTransformer {
     bundle_graph: &BundleGraph,
     _options: &Options,
   ) -> Result<Option<Linked>, Diagnostic> {
-    if let Some(importer) = bundle_graph.asset(dependency.importer)
-      && importer
-        .dependency(dependency.dependency_index)
-        .is_some_and(|dep| dep.specifier() == SERVER_FUNCTIONS_SPECIFIER)
-    {
-      return Ok(Some(server_functions_module(&importer, bundle_graph)));
-    }
-    if let Some(importer) = bundle_graph.asset(dependency.importer)
-      && importer
-        .dependency(dependency.dependency_index)
-        .is_some_and(|dep| dep.specifier() == CLIENT_MANIFEST_SPECIFIER)
-    {
-      return Ok(Some(client_manifest_module(bundle_graph)));
-    }
-
-    // A browser module's import of its own server functions (see `transform`).
-    if let (Some(importer), Some(target)) = (
-      bundle_graph.asset(dependency.importer),
-      bundle_graph.asset(dependency.target),
-    ) && !is_server(importer.target().environment())
-      && is_server(target.target().environment())
-      && importer.file_path() == target.file_path()
-    {
-      return Ok(Some(LinkedCode::new().into()));
-    }
-
     let (Some(importer), Some(target), Some(entry)) = (
       bundle_graph.asset(dependency.importer),
       bundle_graph.asset(dependency.target),
@@ -269,40 +273,31 @@ impl Plugin for SolidTransformer {
   }
 }
 
-/// The module `framework:server-functions` links to for `importer`: it requires every module in
-/// the importer's environment that the directives pass registered server functions in, so they're
-/// registered when the server starts, before any request calls them.
+/// The module generated for `importer`'s `framework:server-functions`: it requires every module
+/// in the importer's environment tagged [`SERVER_FUNCTIONS`], so they're registered when the
+/// server starts, before any request calls them.
 fn server_functions_module(importer: &AssetRef, bundle_graph: &BundleGraph) -> Linked {
   let environment = importer.target().environment();
   let mut code = LinkedCode::new();
-  for asset in bundle_graph.assets() {
-    if asset.target().environment() == environment
-      && !asset
-        .file_path()
-        .components()
-        .any(|component| component.as_os_str() == "node_modules")
-      && asset
-        .dependencies()
-        .any(|dep| dep.specifier() == SERVER_FUNCTIONS_RUNTIME)
-    {
+  for asset in bundle_graph.assets_tagged(SERVER_FUNCTIONS) {
+    if asset.target().environment() == environment {
       code.require(asset.index()).push_str(";\n");
     }
   }
   code.into()
 }
 
-/// The module `framework:client-manifest` links to: `exports.assets`, mapping each route's `src` in
-/// the browser's `framework:routes` to the URLs of the scripts and stylesheets that load it there.
+/// The module generated for `framework:client-manifest`: `exports.assets`, mapping each route's
+/// `src` in the browser's `framework:routes` ([`ROUTES`]) to the URLs of the scripts and
+/// stylesheets that load it there.
 /// The server hands it to Solid as the SSR asset manifest, which lazy components need to render
 /// and hydrate (Solid preloads them for the browser, and hydration claims them).
-fn client_manifest_module(bundle_graph: &BundleGraph) -> Linked {
+fn client_manifest_module(bundle_graph: &BundleGraph) -> Result<Linked, Diagnostic> {
   let mut code = LinkedCode::new();
   code.push_str("exports.assets = {\n");
-  for routes in bundle_graph.assets() {
+  for routes in bundle_graph.assets_tagged(ROUTES) {
     let environment = routes.target().environment();
-    if is_server(environment)
-      || routes.file_path().file_name().and_then(|name| name.to_str()) != Some(ROUTES_MODULE_NAME)
-    {
+    if is_server(environment) {
       continue;
     }
     for (index, dependency) in routes.dependencies().enumerate() {
@@ -337,7 +332,7 @@ fn client_manifest_module(bundle_graph: &BundleGraph) -> Linked {
     }
   }
   code.push_str("};\n");
-  code.into()
+  Ok(code.into())
 }
 
 /// Appends the URLs of `bundles`, separated by commas.
