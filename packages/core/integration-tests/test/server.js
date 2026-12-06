@@ -59,6 +59,32 @@ describe('server', function () {
     assert.equal(data, distFile);
   });
 
+  it('should reject a leading parent directory traversal', async function () {
+    let port = await getPort();
+    let b = bundler(path.join(__dirname, '/integration/commonjs/index.js'), {
+      defaultTargetOptions: {
+        distDir,
+      },
+      config,
+      serveOptions: {
+        https: false,
+        port: port,
+        host: 'localhost',
+      },
+    });
+
+    subscription = await b.watch();
+    await getNextBuild(b);
+
+    let error = await getRaw('/../parcel-traversal-does-not-exist', port).then(
+      () => null,
+      err => err,
+    );
+
+    assert.ok(error);
+    assert.equal(error.res.statusCode, 403);
+  });
+
   it('should include content length for HEAD requests', async function () {
     let port = await getPort();
     let b = bundler(path.join(__dirname, '/integration/commonjs/index.js'), {

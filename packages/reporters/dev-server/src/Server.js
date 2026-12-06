@@ -321,7 +321,11 @@ export default class Server {
     filePath = path.normalize('.' + path.sep + filePath);
 
     // malicious path
-    if (filePath.includes(path.sep + '..' + path.sep)) {
+    if (
+      filePath === '..' ||
+      filePath.startsWith(`..${path.sep}`) ||
+      filePath.includes(path.sep + '..' + path.sep)
+    ) {
       return this.sendError(res, 403);
     }
 
