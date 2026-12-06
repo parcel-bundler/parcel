@@ -1,0 +1,10 @@
+{
+  "description": "code imported into another environment it can't run in is built for that environment, started on its own, and linked",
+  "options": {"config": ".parcelrc"},
+  "input": "index.js",
+  "bundles": [
+    {"assets": ["index.js"], "context": "node", "contains": ["exports.scripts = [\"/{{bundleName:client.js}}\"]"]},
+    {"assets": ["client.js"], "context": "browser", "outputFormat": "esmodule", "contains": ["'hydrated'"]}
+  ],
+  "output": true
+}

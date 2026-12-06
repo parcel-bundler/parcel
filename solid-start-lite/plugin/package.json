@@ -1,0 +1,19 @@
+{
+  "name": "solid-start-lite-plugin",
+  "version": "0.1.0",
+  "private": true,
+  "description": "solid-start-lite's native Parcel plugin: a Solid transformer (with Solid 2's Oxc compiler) and a linker.",
+  "engines": {
+    "parcel": "^3.0.0-0"
+  },
+  "parcel": {
+    "abi": 1,
+    "artifacts": {
+      "aarch64-apple-darwin": "./target/debug/libparcel_transformer_solid.dylib",
+      "x86_64-apple-darwin": "./target/debug/libparcel_transformer_solid.dylib",
+      "x86_64-unknown-linux-gnu": "./target/debug/libparcel_transformer_solid.so",
+      "aarch64-unknown-linux-gnu": "./target/debug/libparcel_transformer_solid.so",
+      "x86_64-pc-windows-msvc": "./target/debug/parcel_transformer_solid.dll"
+    }
+  }
+}

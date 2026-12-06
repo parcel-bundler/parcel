@@ -827,6 +827,12 @@ fn finalize_import(
   let name = symbol.symbol.clone();
   let environment = asset.target.environment;
   let priority = dep.priority;
+  // Code in an environment that can't run in the importer's (e.g. browser code imported from a
+  // server with `with {env: 'browser'}`) is never imported there. What the importer gets is up to a
+  // linker, so its names aren't resolved against the target's exports: the whole target is
+  // requested, so that it's built, and the importer reads names from what the dependency
+  // resolves to at runtime.
+  let crosses_runtime = !dep.target.environment.runs_in(environment);
   let requested = resolve_symbol(
     &mut RequestSymbols {
       asset_nodes,
@@ -835,7 +841,11 @@ fn finalize_import(
       missing: Some(missing_symbols),
     },
     resolved_node_index,
-    name.clone(),
+    if crosses_runtime {
+      SymbolName::Namespace
+    } else {
+      name.clone()
+    },
     Some(environment),
     Some((asset_index, dep_index)),
     // Only synchronous imports read symbols from where they resolve; other imports read them from
@@ -845,7 +855,15 @@ fn finalize_import(
   );
   // Lazy imports resolve at runtime, but the request above still marks the
   // target's symbols as used so its dependencies are packaged.
-  let resolution = if priority == Priority::Lazy
+  let resolution = if crosses_runtime {
+    match asset_nodes[resolved_node_index.index()].asset {
+      Some(target_index) => SymbolResolution::Runtime {
+        asset_index: target_index,
+        name,
+      },
+      None => requested,
+    }
+  } else if priority == Priority::Lazy
     && let Some(target_index) = asset_nodes[resolved_node_index.index()].asset
   {
     // The target's exports object must provide the name, including through
@@ -902,8 +920,11 @@ fn finalize_unneeded_import(
   let asset = &assets[asset_index.index()];
   let symbol = &asset.symbols.imports[import_index];
   let dep_index = symbol.dep_index;
-  if let DependencyResolution::Asset(resolved_node_index) =
-    asset.dependencies[dep_index as usize].resolution
+  let dep = &asset.dependencies[dep_index as usize];
+  // Names imported from code that can't run in the importer's environment aren't checked (see
+  // `finalize_import`).
+  if let DependencyResolution::Asset(resolved_node_index) = dep.resolution
+    && dep.target.environment.runs_in(asset.target.environment)
   {
     let name = symbol.symbol.clone();
     let environment = asset.target.environment;

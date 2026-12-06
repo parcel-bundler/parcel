@@ -9,8 +9,10 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "camelCase")]
 pub struct Target {
   pub environment: Environment,
-  /// The server target that originated this React client environment. This allows modules with a
-  /// "use server" directive to restore the exact server target rather than reconstructing one.
+  /// The server target that originated this client environment: a React client one, or one
+  /// switched to from server code (see [`Target::with_environment`]). This allows modules with a
+  /// "use server" directive, or imported back into the server's environment, to restore the exact
+  /// server target rather than reconstructing one.
   pub rsc_server_target: Option<Arc<Target>>,
   pub output_format: OutputFormat,
   pub source_type: SourceType,
@@ -122,6 +124,44 @@ impl Target {
       normalized.style_condition = None;
     }
     Arc::new(normalized)
+  }
+
+  /// The target of code in `environment`, imported from code with this target, e.g. with
+  /// `import x from './x' with {env: 'browser'}`. Everything but the environment is inherited,
+  /// except what code in the new environment can't use: browsers load ES modules and can't
+  /// resolve bare specifiers, so browser code is ESM with its node_modules bundled, and server
+  /// code is never a classic script.
+  ///
+  /// Client code remembers the server target it came from, and switching back to its environment
+  /// restores it, so e.g. server functions imported back from browser code get the server's own
+  /// target.
+  ///
+  /// React environments and workers have targets of their own (see the JS transformer), which
+  /// this doesn't derive.
+  pub fn with_environment(self: &Arc<Self>, environment: Environment) -> Arc<Target> {
+    if self.environment == environment {
+      return self.clone();
+    }
+    if let Some(server) = &self.rsc_server_target
+      && server.environment == environment
+    {
+      return server.clone();
+    }
+    let mut target = (**self).clone();
+    target.environment = environment;
+    target.rsc_server_target = if self.environment.is_server() && environment.is_browser() {
+      Some(self.clone())
+    } else {
+      None
+    };
+    target.source_type = SourceType::Module;
+    if environment.is_browser() {
+      target.output_format = OutputFormat::Esmodule;
+      target.include_node_modules = self.client_include_node_modules();
+    } else if target.output_format == OutputFormat::Global {
+      target.output_format = OutputFormat::Esmodule;
+    }
+    Arc::new(target)
   }
 
   /// Which node_modules to bundle for client code loaded from code with this target. Browsers
@@ -662,6 +702,21 @@ impl Environment {
 
   pub fn is_worklet(&self) -> bool {
     matches!(self, Environment::Worklet)
+  }
+
+  /// Whether code built for this environment can run in `host`'s runtime, so that code in `host`
+  /// can load and run it directly: server environments run in each other's (they're all Node),
+  /// as do environments for browser windows, and React client components also render on servers.
+  /// Code in other environments runs elsewhere, e.g. browser code imported from a server with
+  /// `with {env: 'browser'}`, or workers, and is only referred to.
+  pub fn runs_in(self, host: Environment) -> bool {
+    use Environment::*;
+    let server = |environment| matches!(environment, Node | ReactServer | ElectronMain);
+    let window = |environment| matches!(environment, Browser | ReactClient | ElectronRenderer);
+    self == host
+      || (server(self) && server(host))
+      || (window(self) && window(host))
+      || (self == ReactClient && server(host))
   }
 
   /// The environment that a document (e.g. an HTML page) and the scripts it loads run in when

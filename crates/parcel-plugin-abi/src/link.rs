@@ -251,11 +251,7 @@ impl CPlugin {
           .to_owned()
       }
     };
-    Ok(Some(LinkedModule {
-      id,
-      code,
-      ..Default::default()
-    }))
+    Ok(Some(LinkedModule::from_code(id, code, graph)))
   }
 }
 

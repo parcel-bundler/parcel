@@ -666,7 +666,12 @@ impl VisitMut for Esm2Cjs {
           *node = Expr::Ident(get_undefined_ident(self.unresolved_mark));
         }
       }
-      Expr::Call(call) if call.callee.is_import() => {
+      // A specifier that isn't a string literal can't be resolved at build time, so it stays a
+      // native import() of a runtime URL.
+      Expr::Call(call)
+        if call.callee.is_import()
+          && matches!(call.args.first().map(|arg| &*arg.expr), Some(Expr::Lit(Lit::Str(_)))) =>
+      {
         *node = quote!(
           "Promise.resolve($require($specifier))" as Expr,
           require: Ident = Ident::new("require".into(), DUMMY_SP, SyntaxContext::empty().apply_mark(self.unresolved_mark)),
@@ -746,5 +751,16 @@ mod tests {
     ));
     assert!(output.contains(r#"$parcel$export(exports, "__proto__", ()=>b)"#));
     assert_eq!(prologue_len, 3);
+  }
+
+  #[test]
+  fn keeps_runtime_dynamic_imports_native() {
+    let (output, _) = run_with_transformation(
+      "export const a = import('./a'); export const b = import(url);",
+      |context, module| esm2cjs(module, context.unresolved_mark, None),
+    );
+
+    assert!(output.contains("Promise.resolve(require('./a'))"));
+    assert!(output.contains("import(url)"));
   }
 }

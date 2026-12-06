@@ -59,7 +59,7 @@ mod link;
 #[allow(non_upper_case_globals, dead_code)]
 mod ffi;
 
-use api::host;
+use api::{host, host_opt};
 
 // ── Buffer ─────────────────────────────────────────────────────────────────
 
@@ -315,6 +315,34 @@ impl<'a> Options<'a> {
       return FileKind::empty();
     };
     unsafe { host!(fs_get_kind)(self.raw, path.as_ptr(), path.len()) }
+  }
+
+  /// Returns the paths matching the absolute glob `pattern`, such as
+  /// `/app/routes/**/*.{js,jsx}`, sorted within each directory.
+  ///
+  /// Tracked for the pattern rather than each path: a new file matching it
+  /// re-runs the transform or resolution that globbed, as does deleting a
+  /// match. Only available while initializing, transforming or resolving.
+  pub fn glob(&self, pattern: impl AsRef<Path>) -> std::io::Result<Vec<PathBuf>> {
+    let pattern = path_arg(pattern.as_ref())?;
+    let Some(glob) = host_opt!(fs_glob) else {
+      return Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "This version of Parcel does not support globbing",
+      ));
+    };
+    let mut buf = Buffer::default();
+    match unsafe { glob(&mut buf, self.raw, pattern.as_ptr(), pattern.len()) } {
+      IoStatus::Ok => Ok(
+        buf
+          .to_string()
+          .unwrap_or_default()
+          .split_terminator('\0')
+          .map(PathBuf::from)
+          .collect(),
+      ),
+      status => Err(io_error(status, buf)),
+    }
   }
 
   /// Returns the absolute `path` with every symlink resolved.
@@ -1536,6 +1564,7 @@ impl<'a> Asset<'a> {
         ffi::ResolutionType::FilePath => ResolveResult::Resolved {
           file_path: PathBuf::from(file_path.to_string().ok_or_else(failed)?),
           pipeline: pipeline.to_string(),
+          code: None,
         },
         ffi::ResolutionType::External => ResolveResult::External,
         ffi::ResolutionType::Excluded => ResolveResult::Excluded,
@@ -1758,6 +1787,21 @@ impl<'a> BundleGraph<'a> {
 
   pub fn bundles(&'a self) -> impl Iterator<Item = Bundle<'a>> + 'a {
     (0..self.bundle_count()).filter_map(|index| self.bundle(index))
+  }
+
+  /// The bundles that loading the bundle at index `bundle` loads: `bundle` itself first, then the
+  /// bundles it references, transitively, in pre-order. Siblings keep their reference order,
+  /// which is cascade order for CSS.
+  pub fn referenced_bundles(&self, bundle: BundleIndex) -> Vec<BundleIndex> {
+    let mut bundles = Vec::new();
+    let mut cursor = 0u64;
+    let mut referenced: BundleIndex = 0;
+    while unsafe {
+      host!(bundle_graph_get_next_referenced_bundle)(&mut referenced, self.raw, bundle, &mut cursor)
+    } {
+      bundles.push(referenced);
+    }
+    bundles
   }
 
   /// The names of `asset`'s exports that something in the graph uses, including those it
@@ -2329,6 +2373,8 @@ pub enum ResolveResult {
   Resolved {
     file_path: PathBuf,
     pipeline: Option<String>,
+    /// The asset's contents, for a module the resolver generates. `None` reads `file_path`.
+    code: Option<Vec<u8>>,
   },
   /// Treat the dependency as external (not bundled).
   External,
@@ -2342,7 +2388,19 @@ impl ResolveResult {
     ResolveResult::Resolved {
       file_path: path.into(),
       pipeline: None,
+      code: None,
     }
+  }
+
+  /// Makes the resolved asset a module the resolver generates, whose contents are `code`. Its
+  /// path then only names it: Parcel takes its type from the extension and resolves relative
+  /// imports in it from its directory, but never reads it, so the file need not exist. Only
+  /// meaningful for a file; any other result is returned unchanged.
+  pub fn with_code(mut self, contents: impl Into<Vec<u8>>) -> Self {
+    if let ResolveResult::Resolved { code, .. } = &mut self {
+      *code = Some(contents.into());
+    }
+    self
   }
 
   /// Transforms the resolved file with the named `pipeline`. Only meaningful for
@@ -2370,7 +2428,16 @@ impl ResolveResult {
         ResolveResult::Resolved {
           file_path,
           pipeline,
+          code,
         } => {
+          // Checked first, so an error leaves nothing written for Parcel to free.
+          let has_code = (*raw).size
+            >= std::mem::offset_of!(ffi::ResolveResult, code) + size_of::<ffi::Buffer>();
+          if code.is_some() && !has_code {
+            return Err(Diagnostic::new(
+              "This version of Parcel does not support resolvers that generate code",
+            ));
+          }
           let Some((bytes, is_utf8)) = resolved_path_bytes(&file_path) else {
             return Err(Diagnostic::new(format!(
               "Resolved to {}, which is not valid UTF-8",
@@ -2386,6 +2453,9 @@ impl ResolveResult {
           write(&mut (*raw).file_path, bytes.as_ptr(), bytes.len());
           if let Some(pipeline) = pipeline {
             host!(buffer_write_utf8)(&mut (*raw).pipeline, pipeline.as_ptr(), pipeline.len());
+          }
+          if let Some(code) = code {
+            host!(buffer_write)(&mut (*raw).code, code.as_ptr(), code.len());
           }
         }
         ResolveResult::External => (*raw).resolution_type = ffi::ResolutionType::External,
@@ -2851,6 +2921,7 @@ mod tests {
       ResolveResult::Resolved {
         file_path: "/a.js".into(),
         pipeline: Some("url".into()),
+        code: None,
       }
     );
     // Only a file has a pipeline.

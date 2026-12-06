@@ -1,0 +1,28 @@
+{
+  "name": "solid-start-lite-app",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "build:plugin": "cargo build --manifest-path ../plugin/Cargo.toml",
+    "build": "npm run build:plugin && ../../target/debug/parcel build server.tsx",
+    "build:dev": "npm run build:plugin && ../../target/debug/parcel build server.tsx --no-optimize",
+    "start": "node dist/server/server.js"
+  },
+  "targets": {
+    "server": {
+      "context": "node",
+      "outputFormat": "esmodule",
+      "includeNodeModules": true,
+      "distDir": "dist/server"
+    }
+  },
+  "dependencies": {
+    "@solidjs/router": "^2.0.1",
+    "@solidjs/web": "2.0.4",
+    "solid-js": "2.0.4"
+  },
+  "devDependencies": {
+    "solid-start-lite-plugin": "file:../plugin"
+  }
+}

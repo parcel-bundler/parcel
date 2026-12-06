@@ -868,7 +868,8 @@ typedef uint64_t DiagnosticsRef;
  * `size` (`PARCEL_HAS_FIELD()` checks), and the plugin before calling
  * `parcel_asset_resolve()`, as `ResolveResult result = {.size = sizeof(ResolveResult)};`.
  *
- * When type == PARCEL_RESOLUTION_FILE_PATH, fill `file_path` (and optionally `pipeline`) via `parcel_buffer_alloc()`.
+ * When type == PARCEL_RESOLUTION_FILE_PATH, fill `file_path` (and optionally `pipeline` and
+ * `code`) via `parcel_buffer_alloc()`.
  */
 typedef struct ResolveResult {
   /**
@@ -881,6 +882,14 @@ typedef struct ResolveResult {
   ResolutionType resolution_type;
   struct Buffer file_path;
   struct Buffer pipeline;
+  /**
+   * The asset's contents, for a module the resolver generates rather than one read from
+   * `file_path`, which then only names it: its type comes from the extension, and relative
+   * imports in it resolve from its directory. Left unset (NULL) to read the file. Parcel never
+   * sets it in `parcel_asset_resolve()`. Check `PARCEL_HAS_FIELD(result, code)` before writing
+   * it.
+   */
+  struct Buffer code;
 } ResolveResult;
 
 /**
@@ -1217,6 +1226,14 @@ typedef struct ParcelApi {
                                             BundleGraph bundle_graph,
                                             AssetIndex asset,
                                             uint64_t *cursor);
+  bool (*bundle_graph_get_next_referenced_bundle)(BundleIndex *referenced,
+                                                  BundleGraph bundle_graph,
+                                                  BundleIndex bundle,
+                                                  uint64_t *cursor);
+  IoStatus (*fs_glob)(struct Buffer *buf,
+                      Options options,
+                      const uint8_t *pattern,
+                      uintptr_t pattern_len);
 } ParcelApi;
 
 /**
@@ -2021,6 +2038,34 @@ static inline bool parcel_bundle_graph_get_next_used_export(struct Buffer *buf, 
     return zero;
   }
   return parcel_api->bundle_graph_get_next_used_export(buf, bundle_graph, asset, cursor);
+}
+
+/** Appended after the first layout: check `parcel_api_has_bundle_graph_get_next_referenced_bundle()`. */
+static inline bool parcel_api_has_bundle_graph_get_next_referenced_bundle(void) {
+  return PARCEL_API_HAS(bundle_graph_get_next_referenced_bundle);
+}
+
+/** Does nothing and returns zero when Parcel is too old to provide it. */
+static inline bool parcel_bundle_graph_get_next_referenced_bundle(BundleIndex *referenced, BundleGraph bundle_graph, BundleIndex bundle, uint64_t *cursor) {
+  if (!PARCEL_API_HAS(bundle_graph_get_next_referenced_bundle)) {
+    bool zero = {0};
+    return zero;
+  }
+  return parcel_api->bundle_graph_get_next_referenced_bundle(referenced, bundle_graph, bundle, cursor);
+}
+
+/** Appended after the first layout: check `parcel_api_has_fs_glob()`. */
+static inline bool parcel_api_has_fs_glob(void) {
+  return PARCEL_API_HAS(fs_glob);
+}
+
+/** Does nothing and returns zero when Parcel is too old to provide it. */
+static inline IoStatus parcel_fs_glob(struct Buffer *buf, Options options, const uint8_t *pattern, uintptr_t pattern_len) {
+  if (!PARCEL_API_HAS(fs_glob)) {
+    IoStatus zero = {0};
+    return zero;
+  }
+  return parcel_api->fs_glob(buf, options, pattern, pattern_len);
 }
 
 /**

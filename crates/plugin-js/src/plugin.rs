@@ -2162,11 +2162,7 @@ impl JsPlugin {
       Some(id) => id,
       None => default_id()?,
     };
-    Ok(Some(LinkedModule {
-      id,
-      code,
-      ..Default::default()
-    }))
+    graph.with(|graph| Some(LinkedModule::from_code(id, code, graph)))
   }
 }
 

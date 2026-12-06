@@ -616,7 +616,7 @@ const _: () = {
 };
 #[doc = " Opaque, read-only handle to a list of diagnostics: those a reporter event\n carries, or a `Diagnostics` list. Pass to the `parcel_diagnostics_*` and\n `parcel_diagnostic_*` getters. Valid until the call that received it returns."]
 pub type DiagnosticsRef = u64;
-#[doc = " Result filled by a resolver plugin's `parcel_plugin_resolve()`, or by Parcel in\n `parcel_asset_resolve()`.\n\n Whoever allocates it zero-initializes it and sets `size`: Parcel before calling\n `parcel_plugin_resolve()`, so a resolver only writes fields that fit within\n `size` (`PARCEL_HAS_FIELD()` checks), and the plugin before calling\n `parcel_asset_resolve()`, as `ResolveResult result = {.size = sizeof(ResolveResult)};`.\n\n When type == PARCEL_RESOLUTION_FILE_PATH, fill `file_path` (and optionally `pipeline`) via `parcel_buffer_alloc()`."]
+#[doc = " Result filled by a resolver plugin's `parcel_plugin_resolve()`, or by Parcel in\n `parcel_asset_resolve()`.\n\n Whoever allocates it zero-initializes it and sets `size`: Parcel before calling\n `parcel_plugin_resolve()`, so a resolver only writes fields that fit within\n `size` (`PARCEL_HAS_FIELD()` checks), and the plugin before calling\n `parcel_asset_resolve()`, as `ResolveResult result = {.size = sizeof(ResolveResult)};`.\n\n When type == PARCEL_RESOLUTION_FILE_PATH, fill `file_path` (and optionally `pipeline` and\n `code`) via `parcel_buffer_alloc()`."]
 #[repr(C)]
 #[derive(Debug)]
 pub struct ResolveResult {
@@ -626,10 +626,12 @@ pub struct ResolveResult {
   pub resolution_type: ResolutionType,
   pub file_path: Buffer,
   pub pipeline: Buffer,
+  #[doc = " The asset's contents, for a module the resolver generates rather than one read from\n `file_path`, which then only names it: its type comes from the extension, and relative\n imports in it resolve from its directory. Left unset (NULL) to read the file. Parcel never\n sets it in `parcel_asset_resolve()`. Check `PARCEL_HAS_FIELD(result, code)` before writing\n it."]
+  pub code: Buffer,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-  ["Size of ResolveResult"][::std::mem::size_of::<ResolveResult>() - 80usize];
+  ["Size of ResolveResult"][::std::mem::size_of::<ResolveResult>() - 112usize];
   ["Alignment of ResolveResult"][::std::mem::align_of::<ResolveResult>() - 8usize];
   ["Offset of field: ResolveResult::size"][::std::mem::offset_of!(ResolveResult, size) - 0usize];
   ["Offset of field: ResolveResult::resolution_type"]
@@ -638,6 +640,7 @@ const _: () = {
     [::std::mem::offset_of!(ResolveResult, file_path) - 16usize];
   ["Offset of field: ResolveResult::pipeline"]
     [::std::mem::offset_of!(ResolveResult, pipeline) - 48usize];
+  ["Offset of field: ResolveResult::code"][::std::mem::offset_of!(ResolveResult, code) - 80usize];
 };
 #[doc = " One of a diagnostic's code frames, filled in by\n `parcel_diagnostic_get_code_frame()`.\n\n Set `size` before the call, as `CodeFrameInfo info = {.size = sizeof(CodeFrameInfo)};`;\n Parcel writes only the fields that fit. Free each buffer after."]
 #[repr(C)]
@@ -1131,10 +1134,26 @@ pub struct ParcelApi {
       cursor: *mut u64,
     ) -> bool,
   >,
+  pub bundle_graph_get_next_referenced_bundle: ::std::option::Option<
+    unsafe extern "C" fn(
+      referenced: *mut BundleIndex,
+      bundle_graph: BundleGraph,
+      bundle: BundleIndex,
+      cursor: *mut u64,
+    ) -> bool,
+  >,
+  pub fs_glob: ::std::option::Option<
+    unsafe extern "C" fn(
+      buf: *mut Buffer,
+      options: Options,
+      pattern: *const u8,
+      pattern_len: usize,
+    ) -> IoStatus,
+  >,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-  ["Size of ParcelApi"][::std::mem::size_of::<ParcelApi>() - 768usize];
+  ["Size of ParcelApi"][::std::mem::size_of::<ParcelApi>() - 784usize];
   ["Alignment of ParcelApi"][::std::mem::align_of::<ParcelApi>() - 8usize];
   ["Offset of field: ParcelApi::header"][::std::mem::offset_of!(ParcelApi, header) - 0usize];
   ["Offset of field: ParcelApi::asset_get_content"]
@@ -1325,6 +1344,9 @@ const _: () = {
     [::std::mem::offset_of!(ParcelApi, bundle_graph_get_next_resolved_dependency) - 752usize];
   ["Offset of field: ParcelApi::bundle_graph_get_next_used_export"]
     [::std::mem::offset_of!(ParcelApi, bundle_graph_get_next_used_export) - 760usize];
+  ["Offset of field: ParcelApi::bundle_graph_get_next_referenced_bundle"]
+    [::std::mem::offset_of!(ParcelApi, bundle_graph_get_next_referenced_bundle) - 768usize];
+  ["Offset of field: ParcelApi::fs_glob"][::std::mem::offset_of!(ParcelApi, fs_glob) - 776usize];
 };
 #[doc = " Result filled by an optimizer plugin's `parcel_plugin_optimize()`.\n The struct is zero-initialised by the host before the call, apart from `size`.\n Fill `contents` and optionally `source_map` using `parcel_buffer_write()` or\n `parcel_buffer_write_utf8()`, and only write fields that fit within `size`\n (`PARCEL_HAS_FIELD()` checks)."]
 #[repr(C)]

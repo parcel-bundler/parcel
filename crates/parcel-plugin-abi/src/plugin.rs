@@ -76,7 +76,8 @@ impl_raw_enum!(ResolutionType {
 /// `size` (`PARCEL_HAS_FIELD()` checks), and the plugin before calling
 /// `parcel_asset_resolve()`, as `ResolveResult result = {.size = sizeof(ResolveResult)};`.
 ///
-/// When type == PARCEL_RESOLUTION_FILE_PATH, fill `file_path` (and optionally `pipeline`) via `parcel_buffer_alloc()`.
+/// When type == PARCEL_RESOLUTION_FILE_PATH, fill `file_path` (and optionally `pipeline` and
+/// `code`) via `parcel_buffer_alloc()`.
 #[repr(C)]
 pub struct ResolveResult {
   /// `sizeof(ResolveResult)` as whoever allocated it was built. Always the first member.
@@ -85,6 +86,12 @@ pub struct ResolveResult {
   pub resolution_type: ResolutionTypeFFI,
   pub file_path: Buffer,
   pub pipeline: Buffer,
+  /// The asset's contents, for a module the resolver generates rather than one read from
+  /// `file_path`, which then only names it: its type comes from the extension, and relative
+  /// imports in it resolve from its directory. Left unset (NULL) to read the file. Parcel never
+  /// sets it in `parcel_asset_resolve()`. Check `PARCEL_HAS_FIELD(result, code)` before writing
+  /// it.
+  pub code: Buffer,
 }
 
 impl_extensible!(
@@ -549,6 +556,15 @@ impl Resolver for CPlugin {
     }
 
     let resolution_type = ResolutionType::try_from(result.resolution_type);
+    // Taken up front, so no early return leaks it. Only a file path has contents, but a resolver
+    // may have filled it in regardless.
+    let code = if result.code.data.is_null() {
+      None
+    } else {
+      let code = unsafe { std::slice::from_raw_parts(result.code.data, result.code.len) }.to_vec();
+      parcel_buffer_free(&mut result.code);
+      Some(code)
+    };
     if resolution_type != Ok(ResolutionType::PARCEL_RESOLUTION_FILE_PATH) {
       // A resolver may have filled these in regardless.
       parcel_buffer_free(&mut result.file_path);
@@ -598,10 +614,13 @@ impl Resolver for CPlugin {
           ty,
           pipeline: result_pipeline,
           target: dep.target.clone(),
-          content: Arc::new(FileContent::new(
-            PathId::new(&file_path),
-            options.input_fs.clone(),
-          )),
+          content: match code {
+            Some(code) => Arc::new(BufferContent::new(code)),
+            None => Arc::new(FileContent::new(
+              PathId::new(&file_path),
+              options.input_fs.clone(),
+            )),
+          },
           side_effects: true,
           unique_key: None,
         })))
