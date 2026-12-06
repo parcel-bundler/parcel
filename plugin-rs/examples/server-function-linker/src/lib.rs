@@ -1,14 +1,27 @@
 use std::fmt::Write;
 
 use parcel_plugin::{
-  BundleGraph, Diagnostic, LinkDependency, Linked, LinkedCode, Options, Plugin, register_plugin,
+  Asset, BundleGraph, Dependency, Diagnostic, GenerateDependency, LinkDependency, Linked,
+  LinkedCode, Options, Plugin, ResolveResult, Tag, register_plugin, tag,
 };
 
-/// Links two kinds of dependency:
+/// The module listing every page's URL and every server module, which only the complete bundle
+/// graph knows.
+const PAGES_SPECIFIER: &str = "virtual:pages";
+
+/// Marks a module whose exports are server functions.
+static SERVER_MODULE: Tag = tag!("server-module");
+
+/// As a transformer (configured for `*.server.js`), tags each module as a server module.
 ///
-/// - Each export of a `*.server.js` module that the importer uses becomes a reference that knows
-///   the module's id, and calls the original.
+/// As a linker, links two kinds of dependency:
+///
+/// - Each export of a server module that the importer uses becomes a reference that knows the
+///   module's id, and calls the original.
 /// - A lazy import of a page resolves to its bundle's URL, and a tag that preloads it.
+///
+/// As a resolver, it resolves `virtual:pages` as linked, and generates it as a linker: the URLs
+/// of the bundles of every page, and the names of the server modules.
 struct ServerFunctionLinker;
 
 fn link_error(error: std::fmt::Error) -> Diagnostic {
@@ -18,6 +31,77 @@ fn link_error(error: std::fmt::Error) -> Diagnostic {
 impl Plugin for ServerFunctionLinker {
   fn new(_config: &parcel_plugin::Config, _options: &Options) -> Result<Self, Diagnostic> {
     Ok(ServerFunctionLinker)
+  }
+
+  fn transform(&self, asset: &mut Asset, _options: &Options) -> Result<(), Diagnostic> {
+    if asset.file_path().to_string_lossy().ends_with(".server.js") {
+      asset.add_tag(SERVER_MODULE);
+    }
+    Ok(())
+  }
+
+  fn resolve(
+    &self,
+    _dep: &Dependency,
+    specifier: &str,
+    _pipeline: Option<&str>,
+    _options: &Options,
+  ) -> Result<ResolveResult, Diagnostic> {
+    Ok(if specifier == PAGES_SPECIFIER {
+      ResolveResult::Linked
+    } else {
+      ResolveResult::None
+    })
+  }
+
+  fn generate(
+    &self,
+    dependency: &GenerateDependency,
+    bundle_graph: &BundleGraph,
+    _options: &Options,
+  ) -> Result<Option<Linked>, Diagnostic> {
+    let is_pages = bundle_graph
+      .asset(dependency.importer)
+      .is_some_and(|importer| {
+        importer
+          .dependency(dependency.dependency_index)
+          .is_some_and(|dep| dep.specifier() == PAGES_SPECIFIER)
+      });
+    if !is_pages {
+      return Ok(None);
+    }
+    let mut pages: Vec<_> = (0..bundle_graph.bundle_count())
+      .filter_map(|index| {
+        let entry = bundle_graph.bundle(index)?.main_entry_asset()?;
+        let path = bundle_graph.asset(entry)?.file_path();
+        path
+          .to_string_lossy()
+          .contains("/pages/")
+          .then_some((path, index))
+      })
+      .collect();
+    pages.sort();
+    let mut code = LinkedCode::new();
+    code.push_str("exports.pages = [");
+    for (i, (_, bundle)) in pages.into_iter().enumerate() {
+      if i > 0 {
+        code.push_str(", ");
+      }
+      code.bundle_url(bundle);
+    }
+    code.push_str("];\n");
+
+    let mut server_modules: Vec<_> = bundle_graph
+      .assets_tagged(SERVER_MODULE)
+      .map(|asset| {
+        let path = asset.file_path();
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        name.trim_end_matches(".server.js").to_owned()
+      })
+      .collect();
+    server_modules.sort();
+    writeln!(code, "exports.serverModules = {server_modules:?};").map_err(link_error)?;
+    Ok(Some(code.into()))
   }
 
   fn link(
@@ -32,7 +116,7 @@ impl Plugin for ServerFunctionLinker {
     let path = target.file_path();
     let path = path.to_string_lossy();
 
-    if path.ends_with(".server.js") {
+    if target.has_tag(SERVER_MODULE) {
       let mut code = LinkedCode::new();
       for name in bundle_graph.used_exports(dependency.target) {
         let key = format!("{name:?}");

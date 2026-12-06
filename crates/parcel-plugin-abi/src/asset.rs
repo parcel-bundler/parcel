@@ -3,9 +3,9 @@
 use std::{borrow::Cow, ffi::c_void, sync::Arc};
 
 use parcel_core::{
-  Asset as CoreAsset, AssetFlags as CoreAssetFlags, AssetType, BufferContent, Content, ContentType,
-  ContentWithSourceMap, Diagnostic as CoreDiagnostic, DiagnosticList, LocalSymbol, ParcelOptions,
-  SymbolName,
+  Asset as CoreAsset, AssetFlags as CoreAssetFlags, AssetTag, AssetType, BufferContent, Content,
+  ContentType, ContentWithSourceMap, Diagnostic as CoreDiagnostic, DiagnosticList, LocalSymbol,
+  ParcelOptions, SymbolName,
 };
 
 use crate::{
@@ -631,4 +631,37 @@ pub extern "C" fn parcel_asset_add_export_symbol(asset: Asset, name: *const u8, 
     requested: false,
     self_referenced: false,
   });
+}
+
+// ── Tags ──────────────────────────────────────────────────────────────────────
+
+/// Whether the asset has the tag `*tag`: a marker a plugin put on it for plugins to find it by
+/// later. A tag's id is the first 16 bytes of the SHA-256 of `"parcel.tag.v1\0"`, the name of the
+/// package of the plugin that sets it, `"\0"`, and the tag's name, so plugins never collide by
+/// accident.
+pub extern "C" fn parcel_asset_has_tag(asset: AssetRef, tag: *const [u8; 16]) -> bool {
+  if asset == 0 || tag.is_null() {
+    return false;
+  }
+  let asset: &CoreAsset = unsafe { &*(asset as *const CoreAsset) };
+  asset.tags.contains(&AssetTag(unsafe { *tag }))
+}
+
+/// Tags the asset with `*tag` (see `parcel_asset_has_tag()`), e.g. for a linker to find it in the
+/// bundle graph. Does nothing if it already has it.
+pub extern "C" fn parcel_asset_add_tag(asset: Asset, tag: *const [u8; 16]) {
+  if asset == 0 || tag.is_null() {
+    return;
+  }
+  let asset = unsafe { &mut *(asset as *mut CoreAsset) };
+  asset.tags.insert(AssetTag(unsafe { *tag }));
+}
+
+/// Removes the tag `*tag` from the asset, if it has it.
+pub extern "C" fn parcel_asset_remove_tag(asset: Asset, tag: *const [u8; 16]) {
+  if asset == 0 || tag.is_null() {
+    return;
+  }
+  let asset = unsafe { &mut *(asset as *mut CoreAsset) };
+  asset.tags.remove(&AssetTag(unsafe { *tag }));
 }

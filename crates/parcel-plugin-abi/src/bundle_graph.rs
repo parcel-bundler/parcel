@@ -24,6 +24,8 @@ pub enum BundleGraphResolutionType {
   PARCEL_BUNDLE_GRAPH_RESOLUTION_ASSET = 5,
   PARCEL_BUNDLE_GRAPH_RESOLUTION_BUNDLE = 6,
   PARCEL_BUNDLE_GRAPH_RESOLUTION_INTERNALIZED = 7,
+  /// A module a linker generates (`parcel_plugin_generate()`). There's no asset.
+  PARCEL_BUNDLE_GRAPH_RESOLUTION_LINKED = 8,
 }
 
 /// The resolution of a dependency in the bundle graph, written by
@@ -192,6 +194,9 @@ fn dependency_resolution(
     }
     CoreBundleGraphDependencyResolution::Excluded => {
       result.resolution_type = BundleGraphResolutionType::PARCEL_BUNDLE_GRAPH_RESOLUTION_EXCLUDED;
+    }
+    CoreBundleGraphDependencyResolution::Linked => {
+      result.resolution_type = BundleGraphResolutionType::PARCEL_BUNDLE_GRAPH_RESOLUTION_LINKED;
     }
     CoreBundleGraphDependencyResolution::Asset(asset) => {
       result.resolution_type = BundleGraphResolutionType::PARCEL_BUNDLE_GRAPH_RESOLUTION_ASSET;

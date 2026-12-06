@@ -1,0 +1,11 @@
+{
+  "description": "importType none builds the target as a bundle of its own in its environment, which the importer never loads, without a linker",
+  "options": {"config": ".parcelrc"},
+  "input": "index.js",
+  "bundles": [
+    {"assets": ["index.js"], "context": "browser", "references": [], "notContains": ["precache", "process.version"]},
+    {"assets": ["server.js"], "context": "node"},
+    {"assets": ["precache.js"], "context": "browser"}
+  ],
+  "output": "only the page"
+}

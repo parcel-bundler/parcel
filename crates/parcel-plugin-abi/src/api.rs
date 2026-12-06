@@ -317,6 +317,9 @@ pub struct ParcelApi {
     pattern: *const u8,
     pattern_len: usize,
   ) -> IoStatus,
+  pub asset_has_tag: unsafe extern "C" fn(asset: AssetRef, tag: *const [u8; 16]) -> bool,
+  pub asset_add_tag: unsafe extern "C" fn(asset: Asset, tag: *const [u8; 16]),
+  pub asset_remove_tag: unsafe extern "C" fn(asset: Asset, tag: *const [u8; 16]),
 }
 
 /// The instance passed to every plugin. Const-initialized, so it is in the
@@ -423,6 +426,9 @@ pub static PARCEL_API: ParcelApi = ParcelApi {
   bundle_graph_get_next_used_export: parcel_bundle_graph_get_next_used_export,
   bundle_graph_get_next_referenced_bundle: parcel_bundle_graph_get_next_referenced_bundle,
   fs_glob: parcel_fs_glob,
+  asset_has_tag: parcel_asset_has_tag,
+  asset_add_tag: parcel_asset_add_tag,
+  asset_remove_tag: parcel_asset_remove_tag,
 };
 
 #[cfg(test)]

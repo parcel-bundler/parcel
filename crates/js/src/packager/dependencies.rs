@@ -280,6 +280,11 @@ pub fn asset_dependencies<'a>(
 
   for (dep_index, dep) in asset.dependencies.iter().enumerate() {
     let placeholder = dep.placeholder.as_ref().unwrap_or(&dep.specifier);
+    // The importer doesn't load it, so it evaluates to nothing.
+    if dep.import_type == ImportType::None {
+      dependencies.insert((&**placeholder).into(), Resolution::Excluded);
+      continue;
+    }
     let graph_resolution = bundle_graph.dependency_resolution(asset_index, dep_index);
     let resolved = match graph_resolution {
       BundleGraphDependencyResolution::Asset(asset_index) => Some((asset_index, None)),
@@ -298,7 +303,8 @@ pub fn asset_dependencies<'a>(
       return Err(require_async_module_diagnostic(asset, dep));
     }
 
-    if resolved.is_some()
+    // A linked dependency has no target, only the module a linker generated for it.
+    if (resolved.is_some() || graph_resolution == BundleGraphDependencyResolution::Linked)
       && let Some(module) = bundle_graph.links().get(asset_index, dep_index)
     {
       dependencies.insert(
@@ -416,7 +422,8 @@ pub fn asset_dependencies<'a>(
           dependencies.insert((&**placeholder).into(), res);
         }
       }
-      BundleGraphDependencyResolution::None => {}
+      // The link phase fails the build when no linker generates it.
+      BundleGraphDependencyResolution::None | BundleGraphDependencyResolution::Linked => {}
       BundleGraphDependencyResolution::Deferred => {
         dependencies.insert((&**placeholder).into(), Resolution::Excluded);
       }

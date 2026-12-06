@@ -111,7 +111,7 @@ fn run_times(
     HashMap::new(),
     PathId::new(test_utils::path("/").as_path()),
   );
-  let plugin = JsPlugin::new(plugin_path, "test-plugin", config);
+  let plugin = JsPlugin::new(plugin_path, "test-plugin", "test-plugin", config);
   let options = ParcelOptions {
     input_fs: fs,
     ..Default::default()
@@ -164,6 +164,7 @@ fn test_asset(url: &str, ty: AssetType, target: Arc<Target>) -> Asset {
     bundle_behavior: BundleBehavior::None,
     flags: AssetFlags::empty(),
     unique_key: None,
+    tags: Default::default(),
     dependencies: vec![],
     symbols: Default::default(),
   }

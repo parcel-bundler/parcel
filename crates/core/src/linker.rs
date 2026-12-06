@@ -21,8 +21,8 @@ use std::{
 use rayon::prelude::*;
 
 use crate::{
-  Asset, AssetIndex, BundleGraph, BundleGraphDependencyResolution, Dependency, DiagnosticList,
-  ParcelOptions,
+  Asset, AssetIndex, BundleGraph, BundleGraphDependencyResolution, CodeFrame, Dependency,
+  Diagnostic, DiagnosticList, ImportType, ParcelOptions,
 };
 
 /// Decides what importers see for the dependencies it links, and what runs before bundles' entries.
@@ -38,6 +38,21 @@ pub trait Linker: Send + Sync {
     bundle_graph: &BundleGraph,
     options: &ParcelOptions,
   ) -> Result<Option<LinkedModule>, DiagnosticList>;
+
+  /// The module for a dependency a resolver resolved as linked (`DependencyResolution::Linked`),
+  /// which has no target: the linker generates it from the bundle graph, e.g. a list of the
+  /// assets a framework found in it. Called once for each such dependency of each bundled asset.
+  /// Linkers are tried in order, and the first to return a module generates it. It's an error if
+  /// none does.
+  #[allow(unused_variables)]
+  fn generate(
+    &self,
+    dependency: &GenerateDependency,
+    bundle_graph: &BundleGraph,
+    options: &ParcelOptions,
+  ) -> Result<Option<LinkedModule>, DiagnosticList> {
+    Ok(None)
+  }
 
   /// A module that runs when the bundle starts, before its entries, e.g. to set up globals or
   /// register modules others load by id. Called once for each bundle. Every linker's module runs,
@@ -76,6 +91,14 @@ pub struct LinkDependency<'a> {
   /// The bundle the dependency loads, if it resolved to one rather than to an asset in the
   /// importer's bundle.
   pub bundle_index: Option<u32>,
+}
+
+/// A dependency resolved as linked, for a linker to generate (see `Linker::generate`).
+pub struct GenerateDependency<'a> {
+  pub importer_index: AssetIndex,
+  pub importer: &'a Asset,
+  pub dependency_index: usize,
+  pub dependency: &'a Dependency,
 }
 
 /// A generated module that importers see in place of a dependency's resolution.
@@ -377,10 +400,6 @@ pub(crate) fn link(
   linkers: &[Arc<dyn Linker>],
   options: &ParcelOptions,
 ) -> Result<LinkTable, DiagnosticList> {
-  if linkers.is_empty() {
-    return Ok(LinkTable::default());
-  }
-
   let results: Vec<Result<Option<(AssetIndex, Box<[(u32, Arc<LinkedModule>)]>)>, DiagnosticList>> =
     (0..bundle_graph.asset_graph.assets.len())
       .into_par_iter()
@@ -395,30 +414,54 @@ pub(crate) fn link(
         let importer = bundle_graph.asset_graph.asset(importer_index);
         let mut links = Vec::new();
         for (dependency_index, dependency) in importer.dependencies.iter().enumerate() {
-          let (target_index, bundle_index) =
-            match bundle_graph.dependency_resolution(importer_index, dependency_index) {
-              // Code that can't run in the importer's environment is in bundles of its own
-              // environment, even when imported synchronously.
-              BundleGraphDependencyResolution::Asset(target)
-                if !dependency
-                  .target
-                  .environment
-                  .runs_in(importer.target.environment) =>
-              {
-                (
-                  target,
-                  bundle_graph
-                    .first_bundle_containing(target)
-                    .map(|index| index as u32),
-                )
-              }
-              BundleGraphDependencyResolution::Asset(target) => (target, None),
-              BundleGraphDependencyResolution::Bundle {
-                bundle_index,
-                asset_index,
-              } => (asset_index, Some(bundle_index)),
-              _ => continue,
+          // It evaluates to nothing, so there's nothing to link.
+          if dependency.import_type == ImportType::None {
+            continue;
+          }
+          let resolution = bundle_graph.dependency_resolution(importer_index, dependency_index);
+          if resolution == BundleGraphDependencyResolution::Linked {
+            let dependency = GenerateDependency {
+              importer_index,
+              importer,
+              dependency_index,
+              dependency,
             };
+            let mut generated = None;
+            for linker in linkers {
+              generated = linker.generate(&dependency, bundle_graph, options)?;
+              if generated.is_some() {
+                break;
+              }
+            }
+            let Some(module) = generated else {
+              return Err(not_generated(&dependency).into());
+            };
+            links.push((dependency_index as u32, Arc::new(module)));
+            continue;
+          }
+          let (target_index, bundle_index) = match resolution {
+            // Code that can't run in the importer's environment is in bundles of its own
+            // environment, even when imported synchronously.
+            BundleGraphDependencyResolution::Asset(target)
+              if !dependency
+                .target
+                .environment
+                .runs_in(importer.target.environment) =>
+            {
+              (
+                target,
+                bundle_graph
+                  .first_bundle_containing(target)
+                  .map(|index| index as u32),
+              )
+            }
+            BundleGraphDependencyResolution::Asset(target) => (target, None),
+            BundleGraphDependencyResolution::Bundle {
+              bundle_index,
+              asset_index,
+            } => (asset_index, Some(bundle_index)),
+            _ => continue,
+          };
           let dependency = LinkDependency {
             importer_index,
             importer,
@@ -482,4 +525,23 @@ pub(crate) fn link(
     return Err(DiagnosticList(errors));
   }
   Ok(table)
+}
+
+/// The error for a dependency resolved as linked that no linker generated.
+fn not_generated(dependency: &GenerateDependency) -> Diagnostic {
+  Diagnostic {
+    code_frames: dependency
+      .dependency
+      .loc
+      .iter()
+      .map(|loc| CodeFrame::from_loc(loc, None))
+      .collect(),
+    hints: vec![
+      "A resolver resolved it as linked, for a linker to generate. Add that linker to .parcelrc, or check that it handles this dependency.".into(),
+    ],
+    ..Diagnostic::from_message(format!(
+      "No linker generated '{}', imported from {}",
+      dependency.dependency.specifier, dependency.importer.loc.url
+    ))
+  }
 }

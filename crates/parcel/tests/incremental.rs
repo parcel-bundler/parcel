@@ -2807,7 +2807,10 @@ fn private_module_becomes_referenced_by_another_bundle() {
       "/project/index.js",
       "import {helper} from './helper.js';\noutput(helper());\nimport('./lazy.js').then(l => output(l.value));",
     ),
-    ("/project/helper.js", "export function helper() { return 'helper'; }"),
+    (
+      "/project/helper.js",
+      "export function helper() { return 'helper'; }",
+    ),
     ("/project/lazy.js", "export const value = 'lazy';"),
   ]);
 

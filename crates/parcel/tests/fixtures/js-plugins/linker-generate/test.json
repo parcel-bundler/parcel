@@ -1,0 +1,11 @@
+{
+  "description": "a dependency a resolver resolves as linked gets the module a linker generates from the complete bundle graph",
+  "options": {"config": ".parcelrc"},
+  "input": "index.js",
+  "bundles": [
+    {"assets": ["index.js"], "contains": ["exports.pages = [\"/{{bundleName:a.js}}\", \"/{{bundleName:b.js}}\"]"]},
+    {"assets": ["a.js"]},
+    {"assets": ["b.js"]}
+  ],
+  "output": 2
+}

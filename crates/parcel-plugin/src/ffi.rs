@@ -27,6 +27,8 @@ impl BundleGraphResolutionType {
   pub const Asset: BundleGraphResolutionType = BundleGraphResolutionType(5);
   pub const Bundle: BundleGraphResolutionType = BundleGraphResolutionType(6);
   pub const Internalized: BundleGraphResolutionType = BundleGraphResolutionType(7);
+  #[doc = " A module a linker generates (`parcel_plugin_generate()`). There's no asset."]
+  pub const Linked: BundleGraphResolutionType = BundleGraphResolutionType(8);
 }
 #[repr(transparent)]
 #[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]
@@ -59,6 +61,8 @@ impl ImportType {
   pub const Text: ImportType = ImportType(3);
   #[doc = " The bundle's contents as bytes."]
   pub const Bytes: ImportType = ImportType(4);
+  #[doc = " Nothing: the file is built, as a bundle of its own in its environment, but the importer\n never loads it, and no linker is asked about it. E.g. to include a browser module's server\n functions in the server's build."]
+  pub const None: ImportType = ImportType(5);
 }
 #[repr(transparent)]
 #[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]
@@ -141,6 +145,8 @@ impl ResolutionType {
   pub const FilePath: ResolutionType = ResolutionType(1);
   pub const External: ResolutionType = ResolutionType(2);
   pub const Excluded: ResolutionType = ResolutionType(3);
+  #[doc = " A module a linker generates once the bundle graph is complete (`parcel_plugin_generate()`),\n e.g. one listing assets a framework found in it. There's no file."]
+  pub const Linked: ResolutionType = ResolutionType(4);
 }
 #[repr(transparent)]
 #[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]
@@ -531,6 +537,7 @@ const _: () = {
 };
 #[doc = " Opaque, read-only handle to a Parcel dependency. Passed to\n `parcel_plugin_resolve()`, and returned by `parcel_asset_get_dependency()`,\n in which case it is valid until the next `parcel_asset_add_dependency()` on\n the same asset, or until the call that obtained it returns."]
 pub type Dependency = u64;
+pub type EnvironmentFFI = u8;
 #[doc = " Dependency descriptor passed to `parcel_asset_add_dependency()` and `parcel_asset_resolve()`.\n\n Initialize it as `DependencyOptions dep = {.size = sizeof(DependencyOptions)};`, which zeroes the rest:\n `PARCEL_SPECIFIER_ESM` / `PARCEL_PRIORITY_SYNC` / `PARCEL_BUNDLE_BEHAVIOR_NONE` /\n `PARCEL_IMPORT_TYPE_JAVASCRIPT` and no flags are the defaults. Zero any padding too, e.g. with\n `memset`, if you fill it in some other way: a field a newer header adds lands where an older\n Parcel sees only bytes it expects to be zero, and it rejects a dependency that sets anything it\n does not understand rather than silently ignoring it."]
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -553,6 +560,10 @@ pub struct DependencyOptions {
   pub conditions: ExportsConditions,
   #[doc = " `PARCEL_IMPORT_TYPE_*`"]
   pub import_type: ImportType,
+  #[doc = " Whether `environment` is set. Otherwise the dependency is in the asset's environment."]
+  pub has_environment: bool,
+  #[doc = " `PARCEL_ENV_*`: the environment the dependency is resolved and built in, as with the\n `with {env: '...'}` import attribute, e.g. to include server code from a browser module."]
+  pub environment: EnvironmentFFI,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
@@ -576,6 +587,10 @@ const _: () = {
     [::std::mem::offset_of!(DependencyOptions, conditions) - 32usize];
   ["Offset of field: DependencyOptions::import_type"]
     [::std::mem::offset_of!(DependencyOptions, import_type) - 36usize];
+  ["Offset of field: DependencyOptions::has_environment"]
+    [::std::mem::offset_of!(DependencyOptions, has_environment) - 37usize];
+  ["Offset of field: DependencyOptions::environment"]
+    [::std::mem::offset_of!(DependencyOptions, environment) - 38usize];
 };
 #[doc = " The minimum engine versions a target supports, written by\n `parcel_target_get_engines()`.\n\n Each version is `major << 8 | minor`, so versions compare as integers, and\n zero means the target does not specify that engine.\n\n Initialize it as `Engines engines = {.size = sizeof(engines)};`."]
 #[repr(C)]
@@ -628,10 +643,12 @@ pub struct ResolveResult {
   pub pipeline: Buffer,
   #[doc = " The asset's contents, for a module the resolver generates rather than one read from\n `file_path`, which then only names it: its type comes from the extension, and relative\n imports in it resolve from its directory. Left unset (NULL) to read the file. Parcel never\n sets it in `parcel_asset_resolve()`. Check `PARCEL_HAS_FIELD(result, code)` before writing\n it."]
   pub code: Buffer,
+  #[doc = " Tags for the asset the file path names (see `parcel_asset_has_tag()`): their 16-byte ids,\n one after another. Left unset (NULL) for none. Parcel never sets it in\n `parcel_asset_resolve()`. Check `PARCEL_HAS_FIELD(result, tags)` before writing it."]
+  pub tags: Buffer,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-  ["Size of ResolveResult"][::std::mem::size_of::<ResolveResult>() - 112usize];
+  ["Size of ResolveResult"][::std::mem::size_of::<ResolveResult>() - 144usize];
   ["Alignment of ResolveResult"][::std::mem::align_of::<ResolveResult>() - 8usize];
   ["Offset of field: ResolveResult::size"][::std::mem::offset_of!(ResolveResult, size) - 0usize];
   ["Offset of field: ResolveResult::resolution_type"]
@@ -641,6 +658,7 @@ const _: () = {
   ["Offset of field: ResolveResult::pipeline"]
     [::std::mem::offset_of!(ResolveResult, pipeline) - 48usize];
   ["Offset of field: ResolveResult::code"][::std::mem::offset_of!(ResolveResult, code) - 80usize];
+  ["Offset of field: ResolveResult::tags"][::std::mem::offset_of!(ResolveResult, tags) - 112usize];
 };
 #[doc = " One of a diagnostic's code frames, filled in by\n `parcel_diagnostic_get_code_frame()`.\n\n Set `size` before the call, as `CodeFrameInfo info = {.size = sizeof(CodeFrameInfo)};`;\n Parcel writes only the fields that fit. Free each buffer after."]
 #[repr(C)]
@@ -1150,10 +1168,19 @@ pub struct ParcelApi {
       pattern_len: usize,
     ) -> IoStatus,
   >,
+  pub asset_has_tag: ::std::option::Option<
+    unsafe extern "C" fn(asset: AssetRef, tag: *const [::std::os::raw::c_uchar; 16usize]) -> bool,
+  >,
+  pub asset_add_tag: ::std::option::Option<
+    unsafe extern "C" fn(asset: Asset, tag: *const [::std::os::raw::c_uchar; 16usize]),
+  >,
+  pub asset_remove_tag: ::std::option::Option<
+    unsafe extern "C" fn(asset: Asset, tag: *const [::std::os::raw::c_uchar; 16usize]),
+  >,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-  ["Size of ParcelApi"][::std::mem::size_of::<ParcelApi>() - 784usize];
+  ["Size of ParcelApi"][::std::mem::size_of::<ParcelApi>() - 808usize];
   ["Alignment of ParcelApi"][::std::mem::align_of::<ParcelApi>() - 8usize];
   ["Offset of field: ParcelApi::header"][::std::mem::offset_of!(ParcelApi, header) - 0usize];
   ["Offset of field: ParcelApi::asset_get_content"]
@@ -1347,6 +1374,12 @@ const _: () = {
   ["Offset of field: ParcelApi::bundle_graph_get_next_referenced_bundle"]
     [::std::mem::offset_of!(ParcelApi, bundle_graph_get_next_referenced_bundle) - 768usize];
   ["Offset of field: ParcelApi::fs_glob"][::std::mem::offset_of!(ParcelApi, fs_glob) - 776usize];
+  ["Offset of field: ParcelApi::asset_has_tag"]
+    [::std::mem::offset_of!(ParcelApi, asset_has_tag) - 784usize];
+  ["Offset of field: ParcelApi::asset_add_tag"]
+    [::std::mem::offset_of!(ParcelApi, asset_add_tag) - 792usize];
+  ["Offset of field: ParcelApi::asset_remove_tag"]
+    [::std::mem::offset_of!(ParcelApi, asset_remove_tag) - 800usize];
 };
 #[doc = " Result filled by an optimizer plugin's `parcel_plugin_optimize()`.\n The struct is zero-initialised by the host before the call, apart from `size`.\n Fill `contents` and optionally `source_map` using `parcel_buffer_write()` or\n `parcel_buffer_write_utf8()`, and only write fields that fit within `size`\n (`PARCEL_HAS_FIELD()` checks)."]
 #[repr(C)]
@@ -1471,6 +1504,28 @@ const _: () = {
     [::std::mem::offset_of!(LinkDependency, target) - 24usize];
   ["Offset of field: LinkDependency::bundle"]
     [::std::mem::offset_of!(LinkDependency, bundle) - 32usize];
+};
+#[doc = " The dependency `parcel_plugin_generate()` generates a module for: one a resolver resolved as\n linked (`PARCEL_RESOLUTION_LINKED`), which has no target. Parcel allocates it and sets `size`.\n Check fields after the first layout with `PARCEL_HAS_FIELD()`."]
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct GenerateDependency {
+  #[doc = " `sizeof(GenerateDependency)` as Parcel was built. Always the first member."]
+  pub size: usize,
+  #[doc = " The asset whose dependency it is."]
+  pub importer: AssetIndex,
+  #[doc = " The index of the dependency among the importer's."]
+  pub dependency_index: usize,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+  ["Size of GenerateDependency"][::std::mem::size_of::<GenerateDependency>() - 24usize];
+  ["Alignment of GenerateDependency"][::std::mem::align_of::<GenerateDependency>() - 8usize];
+  ["Offset of field: GenerateDependency::size"]
+    [::std::mem::offset_of!(GenerateDependency, size) - 0usize];
+  ["Offset of field: GenerateDependency::importer"]
+    [::std::mem::offset_of!(GenerateDependency, importer) - 8usize];
+  ["Offset of field: GenerateDependency::dependency_index"]
+    [::std::mem::offset_of!(GenerateDependency, dependency_index) - 16usize];
 };
 #[doc = " The module a linker generated, filled in by `parcel_plugin_link()` or\n `parcel_plugin_link_entry()`. Parcel zero-initializes it, apart from `size`, so leaving it\n alone links nothing."]
 #[repr(C)]

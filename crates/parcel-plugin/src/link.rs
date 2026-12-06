@@ -41,6 +41,26 @@ impl LinkDependency {
   }
 }
 
+/// A dependency a resolver resolved as linked, for [`Plugin::generate`](crate::Plugin::generate)
+/// to generate a module for. It has no target.
+#[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
+pub struct GenerateDependency {
+  /// The asset whose dependency it is.
+  pub importer: AssetIndex,
+  /// The index of the dependency among the importer's.
+  pub dependency_index: usize,
+}
+
+impl GenerateDependency {
+  pub(crate) fn from_raw(raw: &ffi::GenerateDependency) -> Self {
+    GenerateDependency {
+      importer: raw.importer,
+      dependency_index: raw.dependency_index,
+    }
+  }
+}
+
 /// A module a linker generated.
 #[derive(Debug, Clone)]
 pub struct Linked {

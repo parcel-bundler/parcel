@@ -89,14 +89,11 @@ impl BundleRoots {
 
       for dep_index in 0..asset.dependencies.len() {
         let dep = &asset_graph.asset(asset_index).dependencies[dep_index];
-        // Code that can't run in the importer's environment (e.g. browser code imported from a
-        // server with `with {env: 'browser'}`) is never loaded by the importer's runtime, but
-        // started by something else, e.g. a script tag in a page the server renders. So it's a
-        // root that executes on load, like an entry.
-        let crosses_runtime = !dep
-          .target
-          .environment
-          .runs_in(asset_graph.asset(asset_index).target.environment);
+        // Code the importer doesn't load (e.g. browser code imported from a server with
+        // `with {env: 'browser'}`, or an `ImportType::None` dependency) is started by something
+        // else, e.g. a script tag in a page the server renders. So it's a root that executes on
+        // load, like an entry.
+        let crosses_runtime = !dep.is_loaded_by(asset_graph.asset(asset_index).target.environment);
         if dep.bundle_behavior != BundleBehavior::None
           || dep.priority != Priority::Sync
           || crosses_runtime

@@ -441,6 +441,7 @@ impl Resolver for MockResolver {
       content,
       side_effects: true,
       unique_key: None,
+      tags: Default::default(),
     })))
   }
 }

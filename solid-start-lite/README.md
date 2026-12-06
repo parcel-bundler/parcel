@@ -41,7 +41,9 @@ responds 404 to paths no route matches. `framework.d.ts` declares the generated 
 
 Solid needs an asset manifest to render lazy components on the server, mapping each route's `src` to
 the browser's scripts and stylesheets for it. `server.tsx` imports it from
-`framework:client-manifest`, which the plugin's linker generates from the browser's route bundles.
+`framework:client-manifest`, which the plugin resolves as *linked*: there's no file, and once the
+bundle graph is complete the plugin's linker generates it from the browser's route bundles. It
+finds the browser's routes module by the `routes` tag the resolver gave it.
 
 Solid's hydration loads the lazy routes on the page with a native `import()` of the scripts the
 manifest gives, expecting their exports, but Parcel's bundles don't export their modules. So the
@@ -52,14 +54,16 @@ the routes' own `import()` first, and Solid uses those. Code splitting the route
 ## Server functions
 
 The plugin runs Solid's `"use server"` pass before compiling JSX. On the server it registers each
-function by id, and in browsers it replaces each with a proxy that calls the server. The browser copy
-of such a module also imports its server copy (`with {env: 'node'}`), so the server has every
-function browsers call, even ones its own code never imports.
+function by id, and in browsers it replaces each with a proxy that calls the server. Either way it
+tags the module `server-functions`. The browser copy of such a module also depends on its server
+copy, in the `node` environment, with import type `none`: the server copy is built, but the browser
+never loads it. So the server has every function browsers call, even ones its own code never
+imports.
 
-`server.tsx` imports `framework:server-functions`, which the plugin's linker turns into a module
-requiring every module with server functions, so they're registered before any request calls them,
-and serves `/_server` with `handleServerFunctionRequest`. See `server/counter.ts` and
-`routes/server-functions.tsx`.
+`server.tsx` imports `framework:server-functions`, which the plugin resolves as linked, and its
+linker generates as a module requiring every server module tagged `server-functions`, so they're
+registered before any request calls them. It serves `/_server` with `handleServerFunctionRequest`.
+See `server/counter.ts` and `routes/server-functions.tsx`.
 
 The pass is gated behind the compiler's Node feature upstream, so the plugin builds against a fork
 with it exposed: the `parcel-directives` branch of `devongovett/solid` (see `plugin/Cargo.toml`).
@@ -91,7 +95,8 @@ Found along the way and left for later.
   their own, such as an edge runtime or React Server Components.
 - **The JS transformer running twice.** Naming Parcel's JS transformer explicitly in a pipeline runs
   it twice. The app's `.parcelrc` avoids it with `"..."`.
-- **Native plugins in Go and Swift** have no linker wrappers yet; Rust and JS do.
+- **Native plugins in Go and Swift** have no wrappers for linkers, `generate` or asset tags yet;
+  Rust and JS do, and C can call the functions in `plugin.h`.
 
 ### Framework
 

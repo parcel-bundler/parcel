@@ -1,0 +1,5 @@
+{
+  "targets": {
+    "default": {"context": "browser"}
+  }
+}

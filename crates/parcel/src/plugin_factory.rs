@@ -322,6 +322,16 @@ impl DefaultPluginFactory {
       return Err(not_found());
     };
 
+    let pkg = self.resolver.find_package(path, &*self.fs);
+    let package_name = pkg
+      .as_ref()
+      .and_then(|pkg| match &**pkg {
+        Ok(pkg) => Some(pkg),
+        Err(_) => None,
+      })
+      .map(|pkg| pkg.name.as_str())
+      .unwrap_or_else(|| name);
+
     match path.extension().map(|s| s.as_bytes()) {
       // A path to a shared library, e.g. one a plugin author built locally.
       Some(b"so" | b"dylib" | b"dll") => Ok(ResolvedPlugin::Native(Arc::new(CPlugin::new(
@@ -333,7 +343,10 @@ impl DefaultPluginFactory {
         &self.options,
       )?))),
       _ => Ok(ResolvedPlugin::Js(Arc::new(JsPlugin::new(
-        path, name, config,
+        path,
+        name,
+        package_name,
+        config,
       )))),
     }
   }
