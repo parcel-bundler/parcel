@@ -268,12 +268,11 @@ impl Config {
 }
 
 /// The environment the `env` import attribute places the imported module in, e.g.
-/// `import x from './x' with {env: 'react-client'}`.
+/// `import x from './x' with {env: 'browser'}`. Any environment's name is accepted (see
+/// `Environment`'s `TryFrom<&str>`).
 fn dependency_environment(attributes: Option<&JsValue>) -> Option<Environment> {
   match import_attribute(attributes?, "env")? {
-    JsValue::String(value) if value == "react-server" => Some(Environment::ReactServer),
-    JsValue::String(value) if value == "react-client" => Some(Environment::ReactClient),
-    JsValue::String(value) if value == "worklet" => Some(Environment::Worklet),
+    JsValue::String(value) => Environment::try_from(value.as_str()).ok(),
     _ => None,
   }
 }
@@ -445,7 +444,20 @@ impl<'a> DependencyCollector<'a> {
           .config
           .dependency_target(&DependencyKind::Worklet, SourceType::Module);
       }
-      Some(environment) => dependency.target = react_target(&self.config.target, environment),
+      Some(environment @ (Environment::ReactServer | Environment::ReactClient)) => {
+        dependency.target = react_target(&self.config.target, environment)
+      }
+      Some(Environment::WebWorker) => {
+        dependency.target = self
+          .config
+          .dependency_target(&DependencyKind::WebWorker, SourceType::Module);
+      }
+      Some(Environment::ServiceWorker) => {
+        dependency.target = self
+          .config
+          .dependency_target(&DependencyKind::ServiceWorker, SourceType::Module);
+      }
+      Some(environment) => dependency.target = self.config.target.with_environment(environment),
       None => {}
     }
     if let Some(import_type) = dependency_import_type(attributes.as_ref()) {

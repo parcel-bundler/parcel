@@ -100,6 +100,41 @@ pub struct LinkedModule {
 }
 
 impl LinkedModule {
+  /// A module whose code is `code`, which loads what it requires (see [`Self::load_required`]).
+  /// For linkers that only produce code, such as plugins.
+  pub fn from_code(id: String, code: LinkedCode, bundle_graph: &BundleGraph) -> Self {
+    let mut module = LinkedModule {
+      id,
+      code,
+      ..Default::default()
+    };
+    module.load_required(bundle_graph);
+    module
+  }
+
+  /// Adds the bundles holding the assets the code requires to [`Self::requires_bundles`], so
+  /// importers load them before the module runs, wherever they are in the graph. Bundles in
+  /// CommonJS output can't be imported this way, and async assets must be entered by the module
+  /// itself (see [`Self::async_link`]), so neither is loaded.
+  pub fn load_required(&mut self, bundle_graph: &BundleGraph) {
+    for part in self.code.parts_deep() {
+      let LinkCode::Require(asset) = part else {
+        continue;
+      };
+      if bundle_graph.is_async_asset(*asset) {
+        continue;
+      }
+      let Some(bundle) = bundle_graph.first_bundle_containing(*asset) else {
+        continue;
+      };
+      if bundle_graph.bundles[bundle].target.output_format != crate::OutputFormat::Commonjs
+        && !self.requires_bundles.contains(&bundle)
+      {
+        self.requires_bundles.push(bundle);
+      }
+    }
+  }
+
   /// Assets the module requires by id: its imports, and those its code requires.
   pub fn required_assets(&self) -> impl Iterator<Item = AssetIndex> + '_ {
     self
@@ -362,6 +397,21 @@ pub(crate) fn link(
         for (dependency_index, dependency) in importer.dependencies.iter().enumerate() {
           let (target_index, bundle_index) =
             match bundle_graph.dependency_resolution(importer_index, dependency_index) {
+              // Code that can't run in the importer's environment is in bundles of its own
+              // environment, even when imported synchronously.
+              BundleGraphDependencyResolution::Asset(target)
+                if !dependency
+                  .target
+                  .environment
+                  .runs_in(importer.target.environment) =>
+              {
+                (
+                  target,
+                  bundle_graph
+                    .first_bundle_containing(target)
+                    .map(|index| index as u32),
+                )
+              }
               BundleGraphDependencyResolution::Asset(target) => (target, None),
               BundleGraphDependencyResolution::Bundle {
                 bundle_index,

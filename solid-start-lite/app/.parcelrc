@@ -1,0 +1,17 @@
+{
+  "extends": "@parcel/config-default",
+  "resolvers": [
+    "solid-start-lite-plugin",
+    "..."
+  ],
+  "transformers": {
+    "*.{js,mjs,jsx,ts,tsx}": [
+      "solid-start-lite-plugin",
+      "..."
+    ]
+  },
+  "linkers": [
+    "solid-start-lite-plugin",
+    "..."
+  ]
+}

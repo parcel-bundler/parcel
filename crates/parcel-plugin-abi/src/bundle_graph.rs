@@ -297,3 +297,34 @@ pub extern "C" fn parcel_bundle_graph_get_next_used_export(
   }
   true
 }
+
+/// Writes the index of the next bundle that loading the bundle at index `bundle` loads into
+/// `*referenced`, advancing `*cursor`, which starts at zero: `bundle` itself first, then the
+/// bundles it references, transitively, in pre-order. Siblings keep their reference order, which
+/// is cascade order for CSS.
+///
+/// Returns false, writing nothing, at the end, and for invalid handles or indices.
+pub extern "C" fn parcel_bundle_graph_get_next_referenced_bundle(
+  referenced: *mut BundleIndex,
+  bundle_graph: BundleGraph,
+  bundle: BundleIndex,
+  cursor: *mut u64,
+) -> bool {
+  if referenced.is_null() || cursor.is_null() || bundle_graph == 0 {
+    return false;
+  }
+  let bundle_graph: &parcel_core::BundleGraph =
+    unsafe { &*(bundle_graph as *const parcel_core::BundleGraph) };
+  if bundle >= bundle_graph.bundles.len() {
+    return false;
+  }
+  let position = unsafe { cursor.read() } as usize;
+  let Some(index) = bundle_graph.referenced_bundles(bundle).nth(position) else {
+    return false;
+  };
+  unsafe {
+    referenced.write(index);
+    cursor.write(position as u64 + 1);
+  }
+  true
+}

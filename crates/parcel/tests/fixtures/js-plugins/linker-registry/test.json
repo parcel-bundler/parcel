@@ -1,0 +1,48 @@
+{
+  "description": "a linker requires modules from other bundles, including async ones; browser code imports server code back into its own target; dynamic imports load no bundles from other environments",
+  "options": {
+    "config": ".parcelrc"
+  },
+  "input": "index.js",
+  "bundles": [
+    {
+      "assets": [
+        "index.js",
+        "registry.js"
+      ],
+      "context": "node",
+      "contains": [
+        "import \"./{{bundleName:register-page.js}}\"",
+        "import \"./{{bundleName:register-shared.js}}\""
+      ]
+    },
+    {
+      "assets": [
+        "register-shared.js"
+      ],
+      "context": "node"
+    },
+    {
+      "assets": [
+        "register-page.js"
+      ],
+      "context": "node"
+    },
+    {
+      "assets": [
+        "client.js"
+      ],
+      "context": "browser",
+      "notContains": [
+        "register-shared"
+      ]
+    },
+    {
+      "assets": [
+        "lazy.js"
+      ],
+      "context": "browser"
+    }
+  ],
+  "output": "page,shared"
+}

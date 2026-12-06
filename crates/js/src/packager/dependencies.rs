@@ -158,7 +158,9 @@ fn holds_manifest(bundle_graph: &BundleGraph, bundle: &Bundle) -> bool {
 /// JS bundles `bundle` imports so they're loaded before it runs. Roots that nothing else loads
 /// the closure for import all of them. Parcel's loader, pages and RSC load a bundle's static closure
 /// within its environment, so other bundles only import the bundles they reference in other
-/// environments (e.g. server code importing modules `with {env: 'react-client'}`). Bundles also
+/// environments whose code runs in theirs (e.g. server code importing modules
+/// `with {env: 'react-client'}`, see `Environment::runs_in`). Code in other environments, e.g.
+/// browser code imported from a server, runs elsewhere, and is never imported. Bundles also
 /// import the bundles their linked modules require modules from synchronously, which are outside
 /// their static closure (see `LinkedModule::requires_bundles`).
 pub(super) fn static_imports(bundle_graph: &BundleGraph, bundle: &Bundle) -> Vec<usize> {
@@ -166,7 +168,9 @@ pub(super) fn static_imports(bundle_graph: &BundleGraph, bundle: &Bundle) -> Vec
   let mut imports: Vec<usize> = js_closure(bundle_graph, bundle)
     .into_iter()
     .filter(|&index| {
-      is_root || bundle_graph.bundles[index].target.environment != bundle.target.environment
+      let environment = bundle_graph.bundles[index].target.environment;
+      environment.runs_in(bundle.target.environment)
+        && (is_root || environment != bundle.target.environment)
     })
     .collect();
   let links = bundle_graph.links();
@@ -178,7 +182,8 @@ pub(super) fn static_imports(bundle_graph: &BundleGraph, bundle: &Bundle) -> Vec
   );
   for module in modules {
     for &index in &module.requires_bundles {
-      if !imports.contains(&index) {
+      // A module may require assets from the bundle it's packaged in, which needn't import itself.
+      if bundle_graph.bundles[index].id != bundle.id && !imports.contains(&index) {
         imports.push(index);
       }
     }
