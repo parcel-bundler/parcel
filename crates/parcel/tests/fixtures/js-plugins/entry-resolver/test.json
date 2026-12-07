@@ -1,0 +1,7 @@
+{
+  "description": "a JS entry resolver resolves the project directory to an entry it generates",
+  "options": {"config": ".parcelrc", "publicUrl": "/"},
+  "input": ".",
+  "bundles": [{"assets": ["entry.js", "app.js"]}],
+  "output": {"app": "app", "distDir": null, "publicUrl": "/"}
+}

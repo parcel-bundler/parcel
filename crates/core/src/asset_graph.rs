@@ -12,9 +12,9 @@ use serde::Serialize;
 use crate::{
   Asset, AssetFlags, AssetIds, AssetKey, AssetRequest, AssetRequestKey, AssetType, BuildMode,
   BundleBehavior, CodeFrame, Dependency, DependencyFlags, DependencyResolution, Diagnostic,
-  DiagnosticList, DiagnosticSeverity, Entry, Environment, EnvironmentFlags, FileContent,
-  ImportType, InvalidationMap, LogLevel, ParcelOptions, PathId, Priority, SourceLocation,
-  SpecifierType, SymbolName, SymbolResolution,
+  DiagnosticList, DiagnosticSeverity, Entry, Environment, EnvironmentFlags, ImportType,
+  InvalidationMap, LogLevel, ParcelOptions, PathId, Priority, SpecifierType, SymbolName,
+  SymbolResolution,
   config::ParcelConfig,
   request::{RequestResult, TransformQueue},
 };
@@ -259,25 +259,7 @@ impl AssetGraphBuilder {
     // Ensure every entry has an asset node. Existing entries retain their node across builds.
     for entry in &mut self.entries {
       if entry.asset.is_none() {
-        let req = Arc::new(AssetRequest {
-          loc: SourceLocation {
-            url: entry.url.clone(),
-            start: Default::default(),
-            end: Default::default(),
-          },
-          ty: AssetType::from_url(&entry.url),
-          content: Arc::new(FileContent::new(
-            entry.url.to_file_path()?,
-            self.options.input_fs.clone(),
-          )),
-          target: entry.target.clone(),
-          pipeline: None,
-          // A placeholder: this only affects how importers of the entry resolve its symbols, and
-          // their requests carry the file's real side effects, which replace this one.
-          side_effects: true,
-          unique_key: None,
-          tags: Default::default(),
-        });
+        let req = Arc::new(entry.request(&self.options.input_fs)?);
 
         let node_index = AssetNodeIndex::from_index(self.asset_nodes.len());
         self.asset_nodes.push(AssetNode::deferred(
@@ -1907,7 +1889,7 @@ mod tests {
 
   fn asset(dependencies: Vec<Dependency>, imports: Vec<ImportedSymbol>) -> Asset {
     Asset {
-      loc: SourceLocation::default(),
+      loc: crate::SourceLocation::default(),
       ty: AssetType::Js,
       content: Arc::new(BufferContent::new(Vec::new())),
       target: Arc::new(Target::default()),

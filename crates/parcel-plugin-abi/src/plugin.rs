@@ -12,18 +12,18 @@ use libloading::{Library, Symbol};
 use parcel_core::{
   Asset as CoreAsset, AssetRequest, AssetTag, AssetTags, AssetType, BufferContent, Content,
   ContentWithSourceMap, Dependency as CoreDependency, DependencyResolution,
-  Diagnostic as CoreDiagnostic, DiagnosticList, FileContent, LogLevel as CoreLogLevel, LogMessage,
-  Optimizer, ParcelOptions, PathId, PluginContext, Reporter, ReporterEvent, Resolver,
-  SourceLocation, SourceUrl, Transformer,
+  Diagnostic as CoreDiagnostic, DiagnosticList, Entry as CoreEntry, EntryResolver, FileContent,
+  LogLevel as CoreLogLevel, LogMessage, Optimizer, ParcelOptions, PathId, PluginContext, Reporter,
+  ReporterEvent, Resolver, SourceLocation, SourceUrl, Transformer,
 };
 
 use crate::{
   Asset, AssetIndex, Buffer, Bundle, BundleGraph, Dependency, DiagnosticOptions, DiagnosticsRef,
   InitArgs, OptionsContext, ParcelPluginDeinitFn, ParcelPluginGenerateFn, ParcelPluginInit2Fn,
   ParcelPluginInitFn, ParcelPluginLinkEntryFn, ParcelPluginLinkFn, ParcelPluginNameFn,
-  ParcelPluginOptimizeFn, ParcelPluginReportFn, ParcelPluginResolveFn, ParcelPluginTransformFn,
-  diagnostics::DiagnosticsView, parcel_buffer_free, plugin_path, read_cdiagnostic, trusted_str,
-  trusted_utf8,
+  ParcelPluginOptimizeFn, ParcelPluginReportFn, ParcelPluginResolveEntryFn, ParcelPluginResolveFn,
+  ParcelPluginTransformFn, diagnostics::DiagnosticsView, entry::EntriesContext, parcel_buffer_free,
+  plugin_path, read_cdiagnostic, trusted_str, trusted_utf8,
 };
 
 /// Result of a plugin's `parcel_plugin_init2()` (or `parcel_plugin_init()`).
@@ -209,6 +209,7 @@ pub enum PluginKind {
   Optimizer,
   Reporter,
   Linker,
+  EntryResolver,
 }
 
 impl PluginKind {
@@ -221,6 +222,7 @@ impl PluginKind {
       PluginKind::Optimizer => "optimizer",
       PluginKind::Reporter => "reporter",
       PluginKind::Linker => "linker",
+      PluginKind::EntryResolver => "entry resolver",
     }
   }
 
@@ -232,6 +234,7 @@ impl PluginKind {
       PluginKind::Optimizer => "parcel_plugin_optimize",
       PluginKind::Reporter => "parcel_plugin_report",
       PluginKind::Linker => "parcel_plugin_link",
+      PluginKind::EntryResolver => "parcel_plugin_resolve_entry",
     }
   }
 }
@@ -247,6 +250,7 @@ pub(crate) struct EntryPoints {
   pub(crate) link: Option<ParcelPluginLinkFn>,
   pub(crate) link_entry: Option<ParcelPluginLinkEntryFn>,
   pub(crate) generate: Option<ParcelPluginGenerateFn>,
+  resolve_entry: Option<ParcelPluginResolveEntryFn>,
   deinit: Option<ParcelPluginDeinitFn>,
 }
 
@@ -266,6 +270,7 @@ impl EntryPoints {
       link: get(lib, "parcel_plugin_link"),
       link_entry: get(lib, "parcel_plugin_link_entry"),
       generate: get(lib, "parcel_plugin_generate"),
+      resolve_entry: get(lib, "parcel_plugin_resolve_entry"),
       deinit: get(lib, "parcel_plugin_deinit"),
     }
   }
@@ -280,6 +285,7 @@ impl EntryPoints {
       PluginKind::Linker => {
         self.link.is_some() || self.link_entry.is_some() || self.generate.is_some()
       }
+      PluginKind::EntryResolver => self.resolve_entry.is_some(),
     }
   }
 }
@@ -681,6 +687,37 @@ impl Resolver for CPlugin {
         .into(),
       ),
     }
+  }
+}
+
+impl EntryResolver for CPlugin {
+  fn resolve(
+    &self,
+    path: PathId,
+    options: &ParcelOptions,
+  ) -> Result<Option<Vec<CoreEntry>>, DiagnosticList> {
+    let resolve_entry = (self.entry_points.resolve_entry)
+      .ok_or_else(|| self.missing("parcel_plugin_resolve_entry"))?;
+
+    let plugin_context = PluginContext::new(options, &options.input_fs);
+    let context = OptionsContext::with_plugin(&plugin_context);
+    let entries = EntriesContext::new(options);
+    let mut diagnostic = context.out_param();
+    let path = path.to_path_buf().to_string_lossy().into_owned();
+    let resolved = resolve_entry(
+      path.as_ptr(),
+      path.len(),
+      context.handle(),
+      entries.handle(),
+      self.state,
+      &mut diagnostic,
+    );
+
+    if let Some(diagnostics) = self.read_diagnostic(&mut diagnostic, &context) {
+      return Err(diagnostics);
+    }
+    let entries = entries.entries.into_inner().unwrap();
+    Ok(resolved.then_some(entries))
   }
 }
 

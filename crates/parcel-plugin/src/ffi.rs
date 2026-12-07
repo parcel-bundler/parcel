@@ -397,6 +397,42 @@ impl ::std::ops::BitAndAssign for FileKind {
 #[doc = " What a path refers to. Empty when it does not exist."]
 #[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]
 pub struct FileKind(pub u8);
+impl TargetOptionFlags {
+  pub const OUTPUT_FORMAT: TargetOptionFlags = TargetOptionFlags(1);
+  pub const SOURCE_TYPE: TargetOptionFlags = TargetOptionFlags(2);
+  pub const SHOULD_OPTIMIZE: TargetOptionFlags = TargetOptionFlags(4);
+  pub const INCLUDE_NODE_MODULES: TargetOptionFlags = TargetOptionFlags(8);
+}
+impl ::std::ops::BitOr<TargetOptionFlags> for TargetOptionFlags {
+  type Output = Self;
+  #[inline]
+  fn bitor(self, other: Self) -> Self {
+    TargetOptionFlags(self.0 | other.0)
+  }
+}
+impl ::std::ops::BitOrAssign for TargetOptionFlags {
+  #[inline]
+  fn bitor_assign(&mut self, rhs: TargetOptionFlags) {
+    self.0 |= rhs.0;
+  }
+}
+impl ::std::ops::BitAnd<TargetOptionFlags> for TargetOptionFlags {
+  type Output = Self;
+  #[inline]
+  fn bitand(self, other: Self) -> Self {
+    TargetOptionFlags(self.0 & other.0)
+  }
+}
+impl ::std::ops::BitAndAssign for TargetOptionFlags {
+  #[inline]
+  fn bitand_assign(&mut self, rhs: TargetOptionFlags) {
+    self.0 &= rhs.0;
+  }
+}
+#[repr(transparent)]
+#[doc = " Which of a `TargetOptions`' optional fields are set. The others are filled in as for any entry."]
+#[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]
+pub struct TargetOptionFlags(pub u8);
 #[doc = " Index of an asset within the bundle graph."]
 pub type AssetIndex = u32;
 #[doc = " Index of a bundle within the bundle graph."]
@@ -852,6 +888,100 @@ const _: () = {
   ["Offset of field: ResolvedDependency::asset"]
     [::std::mem::offset_of!(ResolvedDependency, asset) - 16usize];
 };
+#[doc = " Opaque handle to the entries an entry resolver adds with `parcel_entries_add()`. Passed in\n `ResolveEntryArgs`, and valid until `parcel_plugin_resolve_entry()` returns."]
+pub type Entries = u64;
+#[doc = " The target of an entry an entry resolver adds. Whatever it leaves unset is filled in as for any\n entry: the output format from the entry's extension and its package.json `type`, the engines\n from the package.json, and the dist dir, public URL and optimization from the build's options.\n\n Initialize it as `TargetOptions target = {.size = sizeof(TargetOptions)};`, which zeroes the\n rest: a browser target with every default."]
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct TargetOptions {
+  #[doc = " `sizeof(TargetOptions)`. Always the first member."]
+  pub size: usize,
+  #[doc = " `PARCEL_ENV_*`"]
+  pub environment: EnvironmentFFI,
+  #[doc = " `PARCEL_TARGET_HAS_*` bits: which of `output_format`, `source_type`, `should_optimize` and\n `include_node_modules` are set."]
+  pub flags: TargetOptionFlags,
+  #[doc = " `PARCEL_OUTPUT_FORMAT_*`"]
+  pub output_format: OutputFormat,
+  #[doc = " `PARCEL_SOURCE_TYPE_*`"]
+  pub source_type: SourceType,
+  pub should_optimize: bool,
+  #[doc = " Whether to bundle packages from node_modules, rather than leave them to be imported at\n runtime."]
+  pub include_node_modules: bool,
+  pub is_library: bool,
+  #[doc = " The minimum engine versions, or NULL for those of the nearest package.json. Point it at an\n `Engines` whose versions are all zero for none."]
+  pub engines: *const Engines,
+  #[doc = " The absolute path of the output directory, or NULL for the build's."]
+  pub dist_dir: *const u8,
+  pub dist_dir_len: usize,
+  #[doc = " The URL the output is served from, or NULL for the build's."]
+  pub public_url: *const u8,
+  pub public_url_len: usize,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+  ["Size of TargetOptions"][::std::mem::size_of::<TargetOptions>() - 56usize];
+  ["Alignment of TargetOptions"][::std::mem::align_of::<TargetOptions>() - 8usize];
+  ["Offset of field: TargetOptions::size"][::std::mem::offset_of!(TargetOptions, size) - 0usize];
+  ["Offset of field: TargetOptions::environment"]
+    [::std::mem::offset_of!(TargetOptions, environment) - 8usize];
+  ["Offset of field: TargetOptions::flags"][::std::mem::offset_of!(TargetOptions, flags) - 9usize];
+  ["Offset of field: TargetOptions::output_format"]
+    [::std::mem::offset_of!(TargetOptions, output_format) - 10usize];
+  ["Offset of field: TargetOptions::source_type"]
+    [::std::mem::offset_of!(TargetOptions, source_type) - 11usize];
+  ["Offset of field: TargetOptions::should_optimize"]
+    [::std::mem::offset_of!(TargetOptions, should_optimize) - 12usize];
+  ["Offset of field: TargetOptions::include_node_modules"]
+    [::std::mem::offset_of!(TargetOptions, include_node_modules) - 13usize];
+  ["Offset of field: TargetOptions::is_library"]
+    [::std::mem::offset_of!(TargetOptions, is_library) - 14usize];
+  ["Offset of field: TargetOptions::engines"]
+    [::std::mem::offset_of!(TargetOptions, engines) - 16usize];
+  ["Offset of field: TargetOptions::dist_dir"]
+    [::std::mem::offset_of!(TargetOptions, dist_dir) - 24usize];
+  ["Offset of field: TargetOptions::dist_dir_len"]
+    [::std::mem::offset_of!(TargetOptions, dist_dir_len) - 32usize];
+  ["Offset of field: TargetOptions::public_url"]
+    [::std::mem::offset_of!(TargetOptions, public_url) - 40usize];
+  ["Offset of field: TargetOptions::public_url_len"]
+    [::std::mem::offset_of!(TargetOptions, public_url_len) - 48usize];
+};
+#[doc = " An entry passed to `parcel_entries_add()`.\n\n Initialize it as `EntryOptions entry = {.size = sizeof(EntryOptions)};`, and zero any padding\n if you fill it in some other way: Parcel rejects an entry that sets a field it doesn't know."]
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct EntryOptions {
+  #[doc = " `sizeof(EntryOptions)`. Always the first member."]
+  pub size: usize,
+  #[doc = " The absolute path of the entry's file. Required."]
+  pub file_path: *const u8,
+  pub file_path_len: usize,
+  #[doc = " The entry's contents, for an entry the plugin generates, e.g. a framework's default when the\n project doesn't have its own. `file_path` then only names it: its type comes from the\n extension, and imports in it resolve from its directory, but the file need not exist. NULL\n reads the file."]
+  pub code: *const u8,
+  pub code_len: usize,
+  #[doc = " The absolute path to write the entry's bundle to, in place of a name a namer chooses, or NULL."]
+  pub dist_entry: *const u8,
+  pub dist_entry_len: usize,
+  #[doc = " The entry's target, or NULL for a browser target with every default."]
+  pub target: *const TargetOptions,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+  ["Size of EntryOptions"][::std::mem::size_of::<EntryOptions>() - 64usize];
+  ["Alignment of EntryOptions"][::std::mem::align_of::<EntryOptions>() - 8usize];
+  ["Offset of field: EntryOptions::size"][::std::mem::offset_of!(EntryOptions, size) - 0usize];
+  ["Offset of field: EntryOptions::file_path"]
+    [::std::mem::offset_of!(EntryOptions, file_path) - 8usize];
+  ["Offset of field: EntryOptions::file_path_len"]
+    [::std::mem::offset_of!(EntryOptions, file_path_len) - 16usize];
+  ["Offset of field: EntryOptions::code"][::std::mem::offset_of!(EntryOptions, code) - 24usize];
+  ["Offset of field: EntryOptions::code_len"]
+    [::std::mem::offset_of!(EntryOptions, code_len) - 32usize];
+  ["Offset of field: EntryOptions::dist_entry"]
+    [::std::mem::offset_of!(EntryOptions, dist_entry) - 40usize];
+  ["Offset of field: EntryOptions::dist_entry_len"]
+    [::std::mem::offset_of!(EntryOptions, dist_entry_len) - 48usize];
+  ["Offset of field: EntryOptions::target"][::std::mem::offset_of!(EntryOptions, target) - 56usize];
+};
 #[doc = " The host functions available to a plugin."]
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -1177,10 +1307,19 @@ pub struct ParcelApi {
   pub asset_remove_tag: ::std::option::Option<
     unsafe extern "C" fn(asset: Asset, tag: *const [::std::os::raw::c_uchar; 16usize]),
   >,
+  pub entries_add: ::std::option::Option<
+    unsafe extern "C" fn(entries: Entries, entry: *const EntryOptions) -> bool,
+  >,
+  pub options_get_dist_dir:
+    ::std::option::Option<unsafe extern "C" fn(buf: *mut Buffer, options: Options)>,
+  pub options_get_public_url:
+    ::std::option::Option<unsafe extern "C" fn(buf: *mut Buffer, options: Options)>,
+  pub options_get_should_optimize:
+    ::std::option::Option<unsafe extern "C" fn(options: Options) -> bool>,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-  ["Size of ParcelApi"][::std::mem::size_of::<ParcelApi>() - 808usize];
+  ["Size of ParcelApi"][::std::mem::size_of::<ParcelApi>() - 840usize];
   ["Alignment of ParcelApi"][::std::mem::align_of::<ParcelApi>() - 8usize];
   ["Offset of field: ParcelApi::header"][::std::mem::offset_of!(ParcelApi, header) - 0usize];
   ["Offset of field: ParcelApi::asset_get_content"]
@@ -1380,6 +1519,14 @@ const _: () = {
     [::std::mem::offset_of!(ParcelApi, asset_add_tag) - 792usize];
   ["Offset of field: ParcelApi::asset_remove_tag"]
     [::std::mem::offset_of!(ParcelApi, asset_remove_tag) - 800usize];
+  ["Offset of field: ParcelApi::entries_add"]
+    [::std::mem::offset_of!(ParcelApi, entries_add) - 808usize];
+  ["Offset of field: ParcelApi::options_get_dist_dir"]
+    [::std::mem::offset_of!(ParcelApi, options_get_dist_dir) - 816usize];
+  ["Offset of field: ParcelApi::options_get_public_url"]
+    [::std::mem::offset_of!(ParcelApi, options_get_public_url) - 824usize];
+  ["Offset of field: ParcelApi::options_get_should_optimize"]
+    [::std::mem::offset_of!(ParcelApi, options_get_should_optimize) - 832usize];
 };
 #[doc = " Result filled by an optimizer plugin's `parcel_plugin_optimize()`.\n The struct is zero-initialised by the host before the call, apart from `size`.\n Fill `contents` and optionally `source_map` using `parcel_buffer_write()` or\n `parcel_buffer_write_utf8()`, and only write fields that fit within `size`\n (`PARCEL_HAS_FIELD()` checks)."]
 #[repr(C)]

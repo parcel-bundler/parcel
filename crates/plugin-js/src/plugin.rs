@@ -10,11 +10,11 @@ use std::{
 use parcel_core::{
   Asset, AssetFlags, AssetIndex, AssetRequest, AssetTag, AssetTags, AssetType, BufferContent,
   Bundle, BundleBehavior, BundleFlags, BundleGraph, BundleGraphDependencyResolution, Content,
-  ContentWithSourceMap, DependencyFlags, DependencyResolution, Environment, EnvironmentFlags,
-  ExportsCondition, FileContent, GenerateDependency, ImportType, LinkCode, LinkDependency,
-  LinkedCode, LinkedModule, Linker, LogMessage, Namer, Optimizer, OutputFormat, PathId,
-  PluginContext, Priority, Reporter, ReporterEvent, Resolver, SourceLocation, SourceType,
-  SourceUrl, SpecifierType, Target, Transformer,
+  ContentWithSourceMap, DependencyFlags, DependencyResolution, Entry, EntryResolver, Environment,
+  EnvironmentFlags, ExportsCondition, FileContent, GenerateDependency, ImportType, LinkCode,
+  LinkDependency, LinkedCode, LinkedModule, Linker, LogMessage, Namer, Optimizer, OutputFormat,
+  PathId, PluginContext, Priority, Reporter, ReporterEvent, Resolver, SourceLocation, SourceType,
+  SourceUrl, SpecifierType, Target, TargetOptions, Transformer,
 };
 use rquickjs::{
   Class, Coerced, Ctx, FromJs, Function, IntoJs, JsLifetime, Object, Symbol, TypedArray,
@@ -182,7 +182,8 @@ pub fn load_module<'js>(ctx: &Ctx<'js>, path: &str) -> rquickjs::Result<Object<'
 }
 
 /// The kinds of plugin `@parcel/plugin` registers, each under its own key.
-const PLUGIN_KINDS: [&str; 6] = [
+const PLUGIN_KINDS: [&str; 7] = [
+  "entryResolver",
   "transformer",
   "resolver",
   "namer",
@@ -617,6 +618,147 @@ impl Resolver for JsPlugin {
         Ok(DependencyResolution::None)
       })
     })
+  }
+}
+
+/// A target as a JS entry resolver describes it. See [`parcel_core::TargetOptions`].
+#[derive(serde::Deserialize, Default)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct JsTargetOptions {
+  #[serde(default)]
+  environment: Environment,
+  output_format: Option<OutputFormat>,
+  source_type: Option<SourceType>,
+  engines: Option<parcel_core::Engines>,
+  dist_dir: Option<String>,
+  public_url: Option<String>,
+  include_node_modules: Option<parcel_core::IncludeNodeModules>,
+  should_optimize: Option<bool>,
+  #[serde(default)]
+  is_library: bool,
+}
+
+/// An entry as a JS entry resolver returns it, before its target is resolved.
+struct JsEntry {
+  path: PathId,
+  code: Option<String>,
+  dist_entry: Option<PathId>,
+  target: JsTargetOptions,
+}
+
+fn absolute_path(ctx: &Ctx<'_>, name: &str, path: String) -> rquickjs::Result<PathId> {
+  if !Path::new(&path).is_absolute() {
+    return Err(rquickjs::Exception::throw_type(
+      ctx,
+      &format!("An entry's {name} must be an absolute path, got: {path}"),
+    ));
+  }
+  Ok(PathId::new(Path::new(&path)))
+}
+
+fn entry_from_js<'js>(ctx: &Ctx<'js>, entry: rquickjs::Value<'js>) -> rquickjs::Result<JsEntry> {
+  let Some(entry) = entry.into_object() else {
+    return Err(rquickjs::Exception::throw_type(
+      ctx,
+      "An entry resolver must return an array of entry objects",
+    ));
+  };
+  let path = absolute_path(ctx, "filePath", entry.get("filePath")?)?;
+  let dist_entry = entry
+    .get::<_, Option<String>>("distEntry")?
+    .map(|dist_entry| absolute_path(ctx, "distEntry", dist_entry))
+    .transpose()?;
+  let target: rquickjs::Value = entry.get("target")?;
+  let target = if target.is_undefined() || target.is_null() {
+    JsTargetOptions::default()
+  } else {
+    let json = ctx
+      .json_stringify(target)?
+      .map(|json| json.to_string())
+      .transpose()?
+      .unwrap_or_default();
+    serde_json::from_str(&json).map_err(|err| {
+      rquickjs::Exception::throw_type(ctx, &format!("Invalid entry target: {err}"))
+    })?
+  };
+  Ok(JsEntry {
+    path,
+    code: entry.get("code")?,
+    dist_entry,
+    target,
+  })
+}
+
+impl EntryResolver for JsPlugin {
+  fn resolve(
+    &self,
+    path: PathId,
+    options: &parcel_core::ParcelOptions,
+  ) -> Result<Option<Vec<Entry>>, parcel_core::DiagnosticList> {
+    let entries = with_call_scope(|scope| {
+      self.with_env(options, |ctx| {
+        let config = self.plugin_config(ctx, "entryResolver")?;
+        let resolve: Function = config.get("resolve")?;
+        let args = Object::new(ctx.clone())?;
+        args.set("path", path.to_path_buf().to_string_lossy().into_owned())?;
+        args.set("config", self.config_to_js(ctx)?)?;
+        args.set(
+          "options",
+          JsOptions {
+            options: scope.wrap(options),
+          },
+        )?;
+        let result: rquickjs::Value = resolve.call((This(config), args))?;
+        let result = await_promise(ctx, result)?;
+        if result.is_null() || result.is_undefined() {
+          return Ok(None);
+        }
+        let Some(result) = result.into_array() else {
+          return Err(rquickjs::Exception::throw_type(
+            ctx,
+            "An entry resolver must return an array of entries, null or undefined",
+          ));
+        };
+        result
+          .iter()
+          .map(|entry| entry_from_js(ctx, entry?))
+          .collect::<rquickjs::Result<Vec<_>>>()
+          .map(Some)
+      })
+    })?;
+
+    let Some(entries) = entries else {
+      return Ok(None);
+    };
+    entries
+      .into_iter()
+      .map(|entry| {
+        let target = entry.target;
+        let target = parcel_core::resolve_target(
+          entry.path,
+          TargetOptions {
+            environment: target.environment,
+            output_format: target.output_format,
+            source_type: target.source_type,
+            engines: target.engines,
+            dist_dir: target.dist_dir.map(|dir| PathId::new(Path::new(&dir))),
+            public_url: target.public_url,
+            include_node_modules: target.include_node_modules,
+            should_optimize: target.should_optimize,
+            is_library: target.is_library,
+          },
+          options,
+        )?;
+        let mut resolved = Entry::file(SourceUrl::from_path(&entry.path), Arc::new(target));
+        resolved.dist_entry = entry.dist_entry;
+        if let Some(code) = entry.code {
+          resolved = resolved.with_content(Arc::new(BufferContent::new_string(code)));
+        }
+        Ok(resolved)
+      })
+      .collect::<Result<_, parcel_core::Diagnostic>>()
+      .map(Some)
+      .map_err(Into::into)
   }
 }
 
@@ -2112,6 +2254,28 @@ impl JsOptions {
       result.set("host", hmr.host.as_ref())?;
       result.set("port", hmr.port)?;
       Ok(Some(result))
+    })?
+  }
+
+  /// What the build was given for targets: an entry resolver's targets default to these.
+  #[qjs(get)]
+  pub fn default_target_options<'js>(&self, ctx: Ctx<'js>) -> rquickjs::Result<Object<'js>> {
+    self.options.with(|options| {
+      let defaults = &options.default_target_options;
+      let result = Object::new(ctx.clone())?;
+      result.set(
+        "distDir",
+        or_null(
+          &ctx,
+          defaults
+            .dist_dir
+            .map(|dir| dir.to_path_buf().to_string_lossy().into_owned()),
+        )?,
+      )?;
+      result.set("publicUrl", defaults.public_url.as_str())?;
+      result.set("sourceMap", json_to_js(&ctx, &defaults.source_map)?)?;
+      result.set("shouldOptimize", defaults.should_optimize)?;
+      Ok(result)
     })?
   }
 

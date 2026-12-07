@@ -142,6 +142,17 @@ export interface PluginOptions {
   readonly logLevel: LogLevel;
   readonly hmrOptions: HMROptions | undefined;
   readonly projectRoot: FilePath;
+  /** What the build was given for targets, which an entry resolver's targets default to. */
+  readonly defaultTargetOptions: DefaultTargetOptions;
+}
+
+/** What the build was given for targets: `--dist-dir`, `--public-url` and so on. */
+export interface DefaultTargetOptions {
+  /** The build's dist dir, if it was given one. Otherwise targets default to `dist` in the project root. */
+  readonly distDir: FilePath | null;
+  readonly publicUrl: string;
+  readonly sourceMap: TargetSourceMapOptions | null;
+  readonly shouldOptimize: boolean;
 }
 
 /**
@@ -872,6 +883,76 @@ export type Resolver<ConfigType> = {
     config: ConfigType;
     options: PluginOptions;
   }): Async<ResolveResult | null | undefined>;
+};
+
+/**
+ * The target of an entry an entry resolver returns. Whatever it leaves out is filled in as for any
+ * entry: the output format from the entry's extension and its package.json `type`, the engines from
+ * the package.json, and the rest from the build's options (see `PluginOptions.defaultTargetOptions`).
+ * @section entry-resolver
+ */
+export type TargetDescriptor = {
+  /** Defaults to `browser`. */
+  readonly environment?: EnvironmentContext;
+  readonly outputFormat?: OutputFormat;
+  readonly sourceType?: SourceType;
+  /**
+   * The engines to support, as in a package.json, e.g. `{browsers: 'last 2 versions', node: '>= 18'}`.
+   * `{}` for none.
+   */
+  readonly engines?: {
+    readonly browsers?: string | ReadonlyArray<string>;
+    readonly electron?: string;
+    readonly node?: string;
+    readonly parcel?: string;
+  };
+  /** An absolute path. */
+  readonly distDir?: FilePath;
+  readonly publicUrl?: string;
+  readonly includeNodeModules?:
+    | boolean
+    | ReadonlyArray<PackageName>
+    | Readonly<Record<PackageName, boolean>>;
+  readonly shouldOptimize?: boolean;
+  readonly isLibrary?: boolean;
+};
+
+/**
+ * An entry for the build, which an entry resolver resolves an entry the build was given to.
+ * @section entry-resolver
+ */
+export type EntryResult = {
+  /** The absolute path of the entry's file. */
+  readonly filePath: FilePath;
+  readonly target?: TargetDescriptor;
+  /**
+   * The entry's code, for an entry the resolver generates, e.g. a framework's default when the
+   * project doesn't have its own. `filePath` then only names it: its type comes from the extension,
+   * and imports in it resolve from its directory, but the file need not exist.
+   */
+  readonly code?: string;
+  /** The absolute path to write the entry's bundle to, in place of a name a namer chooses. */
+  readonly distEntry?: FilePath;
+};
+
+/**
+ * Entry resolvers resolve the entries the build was given, e.g. a framework resolving the project
+ * directory to its server and browser entries.
+ *
+ * `config` is the configuration given for the plugin in .parcelrc, if any.
+ * @section entry-resolver
+ */
+export type EntryResolver<ConfigType> = {
+  /**
+   * Resolves the entry at `path`, a file or directory, to the entries to build, or returns nullish
+   * to leave it to the next entry resolver. Files read with `fs` are tracked: changing one resolves
+   * the entries again.
+   */
+  resolve(args: {
+    path: FilePath;
+    config: ConfigType;
+    options: PluginOptions;
+  }): Async<ReadonlyArray<EntryResult> | null | undefined>;
 };
 
 /**

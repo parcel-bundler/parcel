@@ -2,7 +2,6 @@
 import {createRouter} from '@solidjs/router';
 import {fileRoutes} from '@solidjs/router/fs';
 import {pageRoutes} from 'framework:routes';
-import Nav from './components/nav';
 
 export const Router = createRouter({routes: fileRoutes(pageRoutes)});
 
@@ -10,12 +9,7 @@ export const Router = createRouter({routes: fileRoutes(pageRoutes)});
 export default function App(props: {url?: string}) {
   return (
     <Router url={props.url}>
-      {page => (
-        <>
-          <Nav />
-          {page.children}
-        </>
-      )}
+      {page => page.children}
     </Router>
   );
 }

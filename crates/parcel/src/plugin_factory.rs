@@ -61,6 +61,21 @@ impl DefaultPluginFactory {
 }
 
 impl PluginFactory for DefaultPluginFactory {
+  fn entry_resolver(
+    &self,
+    name: &str,
+    config: Option<serde_json::Value>,
+    from: PathId,
+  ) -> Result<Arc<dyn parcel_core::EntryResolver>, DiagnosticList> {
+    Ok(match name {
+      "@parcel/entry-resolver-default" => Arc::new(parcel_core::DefaultEntryResolver),
+      _ => match self.resolve_plugin(PluginKind::EntryResolver, name, from, config)? {
+        ResolvedPlugin::Native(plugin) => plugin,
+        ResolvedPlugin::Js(plugin) => plugin,
+      },
+    })
+  }
+
   fn transformer(
     &self,
     name: &str,

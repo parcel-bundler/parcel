@@ -6,6 +6,7 @@ import type {
   Optimizer as OptimizerOpts,
   Reporter as ReporterOpts,
   Linker as LinkerOpts,
+  EntryResolver as EntryResolverOpts,
 } from './types';
 
 export * from './types';
@@ -58,6 +59,13 @@ export class Linker<T> {
   constructor(opts: LinkerOpts<T>) {
     // @ts-ignore
     this[Symbol.for('parcel.plugin.v3.linker')] = opts;
+  }
+}
+
+export class EntryResolver<T> {
+  constructor(opts: EntryResolverOpts<T>) {
+    // @ts-ignore
+    this[Symbol.for('parcel.plugin.v3.entryResolver')] = opts;
   }
 }
 

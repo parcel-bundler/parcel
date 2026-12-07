@@ -463,9 +463,16 @@ pub fn main() -> ExitCode {
     Command::Run => parcel::run(&entries, options, server_options),
     Command::Trust => unreachable!(),
     Command::Targets => {
-      let entries = parcel_core::resolve_entries(&entries, &options).unwrap();
-      println!("{:#?}", entries);
-      return ExitCode::from(0);
+      return match parcel::make_parcel(&entries, options) {
+        Ok(parcel) => {
+          println!("{:#?}", parcel.entries());
+          ExitCode::SUCCESS
+        }
+        Err(diagnostics) => {
+          eprintln!("{diagnostics:?}");
+          ExitCode::FAILURE
+        }
+      };
     }
   };
 

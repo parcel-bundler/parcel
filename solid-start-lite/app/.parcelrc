@@ -1,5 +1,9 @@
 {
   "extends": "@parcel/config-default",
+  "entryResolvers": [
+    "solid-start-lite-plugin",
+    "..."
+  ],
   "resolvers": [
     "solid-start-lite-plugin",
     "..."

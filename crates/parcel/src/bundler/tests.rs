@@ -619,6 +619,7 @@ fn asset_graph(
           url: assets[asset].loc.url.clone(),
           target: assets[asset].target.clone(),
           dist_entry: None,
+          content: None,
           asset: Some(AssetNodeIndex::from_index(asset)),
           loc: None,
         })

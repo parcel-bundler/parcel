@@ -30,7 +30,7 @@
 //!
 //! | Convention | Example |
 //! | --- | --- |
-//! | Prefixed with the handle the function acts on: `asset_`, `dep_`, `bundle_`, `bundle_graph_`, `target_`, `options_`, `diagnostic_`/`diagnostics_`, `fs_`, `buffer_` | `parcel_target_get_dist_dir()` |
+//! | Prefixed with the handle the function acts on: `asset_`, `dep_`, `bundle_`, `bundle_graph_`, `target_`, `options_`, `entries_`, `diagnostic_`/`diagnostics_`, `fs_`, `buffer_` | `parcel_target_get_dist_dir()` |
 //! | The prefix for a `Dependency` is `dep_`. Spelled out, `dependency` names something else's dependencies | `parcel_dep_get_flags()`, `parcel_asset_get_dependency()` |
 //! | `get_` reads, `set_` replaces, `add_` appends | `parcel_asset_set_type()`, `parcel_asset_add_dependency()` |
 //! | A list is a `get_<item>_count()` and a `get_<item>()` taking an index | `parcel_bundle_get_asset_count()`, `parcel_bundle_get_asset()` |
@@ -320,6 +320,10 @@ pub struct ParcelApi {
   pub asset_has_tag: unsafe extern "C" fn(asset: AssetRef, tag: *const [u8; 16]) -> bool,
   pub asset_add_tag: unsafe extern "C" fn(asset: Asset, tag: *const [u8; 16]),
   pub asset_remove_tag: unsafe extern "C" fn(asset: Asset, tag: *const [u8; 16]),
+  pub entries_add: unsafe extern "C" fn(entries: Entries, entry: *const EntryOptions) -> bool,
+  pub options_get_dist_dir: unsafe extern "C" fn(buf: *mut Buffer, options: Options),
+  pub options_get_public_url: unsafe extern "C" fn(buf: *mut Buffer, options: Options),
+  pub options_get_should_optimize: unsafe extern "C" fn(options: Options) -> bool,
 }
 
 /// The instance passed to every plugin. Const-initialized, so it is in the
@@ -429,6 +433,10 @@ pub static PARCEL_API: ParcelApi = ParcelApi {
   asset_has_tag: parcel_asset_has_tag,
   asset_add_tag: parcel_asset_add_tag,
   asset_remove_tag: parcel_asset_remove_tag,
+  entries_add: parcel_entries_add,
+  options_get_dist_dir: parcel_options_get_dist_dir,
+  options_get_public_url: parcel_options_get_public_url,
+  options_get_should_optimize: parcel_options_get_should_optimize,
 };
 
 #[cfg(test)]
@@ -480,6 +488,7 @@ mod tests {
       include_str!("bundle_graph.rs"),
       include_str!("dependency.rs"),
       include_str!("diagnostics.rs"),
+      include_str!("entry.rs"),
       include_str!("fs.rs"),
       include_str!("options.rs"),
       include_str!("target.rs"),
