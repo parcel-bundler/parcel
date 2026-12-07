@@ -8,8 +8,9 @@
 use std::ffi::c_void;
 
 use crate::{
-  Asset, Bundle, BundleGraph, BundleIndex, Dependency, DiagnosticOptions, GenerateDependency,
-  LinkDependency, LinkResult, OptimizeResult, Options, ParcelApi, ReportEvent, ResolveResult,
+  Asset, Bundle, BundleGraph, BundleIndex, Dependency, DiagnosticOptions, Entries,
+  GenerateDependency, LinkDependency, LinkResult, OptimizeResult, Options, ParcelApi, ReportEvent,
+  ResolveResult,
 };
 
 /// The raw byte `parcel_plugin_init()` returns, one of `PARCEL_INIT_*`. Parcel
@@ -104,6 +105,20 @@ pub type ParcelPluginTransformFn = extern "C" fn(
   state: *mut c_void,
   diagnostic: *mut DiagnosticOptions,
 );
+
+/// `parcel_plugin_resolve_entry()`: resolves an entry the build was given, at `args->path`, to the
+/// entries to build: add each with `parcel_entries_add()` and return true, e.g. to resolve the
+/// project directory to a framework's server and browser entries, generating either when the
+/// project doesn't have its own. Return false to leave the path to the next entry resolver. Fill
+/// in `diagnostic` to fail, which discards the entries added.
+pub type ParcelPluginResolveEntryFn = extern "C" fn(
+  path: *const u8,
+  path_len: usize,
+  options: Options,
+  entries: Entries,
+  state: *mut c_void,
+  diagnostic: *mut DiagnosticOptions,
+) -> bool;
 
 /// `parcel_plugin_resolve()`: resolves `specifier` (not NUL-terminated), as
 /// imported by `dependency`. `pipeline` is the named pipeline from the

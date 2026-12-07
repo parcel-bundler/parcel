@@ -34,8 +34,8 @@ no_includes = true
 sys_includes = ["stddef.h", "stdint.h", "stdbool.h"]
 
 [export]
-include = ["ParcelApi", "InitStatus", "DiagnosticOptions", "DiagnosticSeverity", "ResolveResult", "ResolutionType", "OptimizeResult", "ReportEvent", "ReportEventType", "LogLevel", "SpecifierType", "Priority", "BundleBehavior", "ImportType", "DependencyFlags", "ExportsConditions", "AssetFlags", "EnvironmentFlags", "BundleFlags", "FileKind", "BundleGraphDependencyResolution", "ResolvedDependency", "Engines", "PARCEL_INVALID_ASSET_INDEX", "AssetRef", "InitArgs", "ParcelPluginInitFn", "ParcelPluginInit2Fn", "ParcelPluginDeinitFn", "ParcelPluginTransformFn", "ParcelPluginResolveFn", "ParcelPluginNameFn", "ParcelPluginOptimizeFn", "ParcelPluginReportFn", "LinkDependency", "GenerateDependency", "LinkResult", "ParcelPluginLinkFn", "ParcelPluginGenerateFn", "ParcelPluginLinkEntryFn"]
-exclude = ["CPlugin", "AssetFlagsFFI", "DependencyFlagsFFI", "ExportsConditionsFFI", "EnvironmentFlagsFFI", "BundleFlagsFFI", "FileKindFFI", "SpecifierTypeFFI", "PriorityFFI", "BundleBehaviorFFI", "ImportTypeFFI", "DiagnosticSeverityFFI", "ResolutionTypeFFI", "LogLevelFFI", "InitStatusFFI"]
+include = ["ParcelApi", "InitStatus", "DiagnosticOptions", "DiagnosticSeverity", "ResolveResult", "ResolutionType", "OptimizeResult", "ReportEvent", "ReportEventType", "LogLevel", "SpecifierType", "Priority", "BundleBehavior", "ImportType", "DependencyFlags", "ExportsConditions", "AssetFlags", "EnvironmentFlags", "BundleFlags", "FileKind", "BundleGraphDependencyResolution", "ResolvedDependency", "Engines", "PARCEL_INVALID_ASSET_INDEX", "AssetRef", "InitArgs", "ParcelPluginInitFn", "ParcelPluginInit2Fn", "ParcelPluginDeinitFn", "ParcelPluginTransformFn", "ParcelPluginResolveFn", "ParcelPluginNameFn", "ParcelPluginOptimizeFn", "ParcelPluginReportFn", "LinkDependency", "GenerateDependency", "LinkResult", "ParcelPluginLinkFn", "ParcelPluginGenerateFn", "ParcelPluginLinkEntryFn", "ParcelPluginResolveEntryFn", "ResolveEntryArgs", "EntryOptions", "TargetOptions", "TargetOptionFlags"]
+exclude = ["CPlugin", "AssetFlagsFFI", "DependencyFlagsFFI", "ExportsConditionsFFI", "EnvironmentFlagsFFI", "BundleFlagsFFI", "FileKindFFI", "SpecifierTypeFFI", "PriorityFFI", "BundleBehaviorFFI", "ImportTypeFFI", "DiagnosticSeverityFFI", "ResolutionTypeFFI", "LogLevelFFI", "InitStatusFFI", "OutputFormatFFI", "SourceTypeFFI", "TargetOptionFlagsFFI"]
 
 [export.rename]
 "AssetFlagsFFI" = "AssetFlags"
@@ -52,3 +52,6 @@ exclude = ["CPlugin", "AssetFlagsFFI", "DependencyFlagsFFI", "ExportsConditionsF
 "ResolutionTypeFFI" = "ResolutionType"
 "LogLevelFFI" = "LogLevel"
 "InitStatusFFI" = "InitStatus"
+"OutputFormatFFI" = "OutputFormat"
+"SourceTypeFFI" = "SourceType"
+"TargetOptionFlagsFFI" = "TargetOptionFlags"

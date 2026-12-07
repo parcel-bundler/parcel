@@ -8,12 +8,13 @@ environments.
   [Solid 2's Oxc compiler](https://github.com/solidjs/solid/tree/main/packages/compiler), called
   directly from Rust rather than through Node. Modules are compiled for server rendering in server
   environments, and for the DOM in browsers, both hydratable.
-- `app/`: an app built with it. Its entry, `server.tsx`, is the framework's server.
+- `app/`: an app built with it. `parcel build` builds the app's directory, which the plugin's entry
+  resolver resolves to the server entry (see below).
 
 ## Status
 
 1. ✅ Server rendering: one hard-coded route, rendered by the server entry.
-2. ✅ Hydration: `server.tsx` imports `entry-client.tsx` `with {env: 'browser'}`, which Parcel
+2. ✅ Hydration: the server imports `framework:entry-client` `with {env: 'browser'}`, which Parcel
    builds as a browser bundle that runs on load, and the plugin's linker gives the server that
    bundle's URL, preloads and styles (`client.scripts`, `client.preloads`, `client.styles`).
 3. ✅ File routes: the plugin resolves `framework:routes` to a module it generates from the files in
@@ -22,6 +23,18 @@ environments.
    removing a route file rebuilds in watch mode.
 4. ✅ Server functions: modules and functions marked `"use server"` run on the server, and browsers
    call them through `/_server` (see below).
+5. ✅ Default entries: the framework provides the server and browser entries, which an app can
+   replace with its own.
+
+## Entries
+
+The plugin is also an entry resolver. It resolves the app's directory, which `parcel build` builds
+by default, to its server entry, built for Node into `dist/server`: the app's `server.tsx`, or when
+it doesn't have one, the framework's default (`plugin/runtime/server.tsx`), which it generates there,
+so its imports of the app resolve from the app's directory. The server imports the browser entry as
+`framework:entry-client`: the app's `entry-client.tsx`, or the framework's default
+(`plugin/runtime/entry-client.tsx`). Parcel tracks whether each exists, so adding or removing one
+resolves it again. This app has its own `entry-client.tsx`, and uses the default server.
 
 ## Routes
 
@@ -40,7 +53,7 @@ Literal segments match before parameters, and parameters before the rest of the 
 responds 404 to paths no route matches. `framework.d.ts` declares the generated modules' types.
 
 Solid needs an asset manifest to render lazy components on the server, mapping each route's `src` to
-the browser's scripts and stylesheets for it. `server.tsx` imports it from
+the browser's scripts and stylesheets for it. The server imports it from
 `framework:client-manifest`, which the plugin resolves as *linked*: there's no file, and once the
 bundle graph is complete the plugin's linker generates it from the browser's route bundles. It
 finds the browser's routes module by the `routes` tag the resolver gave it.
@@ -60,7 +73,7 @@ copy, in the `node` environment, with import type `none`: the server copy is bui
 never loads it. So the server has every function browsers call, even ones its own code never
 imports.
 
-`server.tsx` imports `framework:server-functions`, which the plugin resolves as linked, and its
+The server imports `framework:server-functions`, which the plugin resolves as linked, and its
 linker generates as a module requiring every server module tagged `server-functions`, so they're
 registered before any request calls them. It serves `/_server` with `handleServerFunctionRequest`.
 See `server/counter.ts` and `routes/server-functions.tsx`.
@@ -101,8 +114,6 @@ Found along the way and left for later.
 ### Framework
 
 - **HMR and a dev server.** Builds are one-off; there's no watch-mode server or hot reloading yet.
-- **Entry resolvers.** The server entry imports the browser entry by path. A framework would rather
-  provide its entries itself.
 - **Source maps for server functions.** Modules with `"use server"` have no source map: the JSX
   compiler's map describes the directives pass's output, not the authored code, and the two maps
   aren't combined yet.

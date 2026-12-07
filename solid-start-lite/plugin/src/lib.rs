@@ -9,8 +9,14 @@
 //! As a linker, it resolves server code's imports of browser code (`with {env: 'browser'}`) to
 //! what the server needs to load that code in a page: the URLs of its scripts and stylesheets.
 //!
+//! As an entry resolver, it resolves the app's directory to its server entry, built for Node:
+//! the app's `server.tsx`, or when it doesn't have one, the framework's default
+//! (`runtime/server.tsx`), which it generates there.
+//!
 //! As a resolver, it resolves `framework:routes` to a module it generates from the files in the
 //! `routes` directory next to the importer (see [`routes_module`]), tagged [`ROUTES`].
+//! `framework:entry-client` is the app's `entry-client.tsx` next to the importer, or the
+//! framework's default (`runtime/entry-client.tsx`).
 //! `framework:server-functions` and `framework:client-manifest` resolve as linked: modules only
 //! the complete bundle graph can say what's in, which the linker generates.
 //!
@@ -24,8 +30,9 @@ use std::path::{Component, Path};
 
 use parcel_plugin::{
   Asset, AssetRef, BuildMode, BundleGraph, BundleGraphDependencyResolution, Config, Dependency,
-  DependencyOptions, Diagnostic, Environment, GenerateDependency, ImportType, LinkDependency,
-  Linked, LinkedCode, Options, Plugin, ResolveResult, Tag, register_plugin, tag,
+  DependencyOptions, Diagnostic, EntryOptions, Environment, FileKind, GenerateDependency,
+  ImportType, LinkDependency, Linked, LinkedCode, Options, Plugin, ResolveResult, Tag,
+  TargetOptions, register_plugin, tag,
 };
 use solidjs_compiler::{
   CompileOptions, Generate, TransformDirectivesOptions, compile, transform_directives,
@@ -41,8 +48,12 @@ const ROUTE_FLAGS_SPECIFIER: &str = "filesystem-routing/flags";
 const CLIENT_MANIFEST_SPECIFIER: &str = "framework:client-manifest";
 /// The specifier the browser's entry imports the framework's client runtime from.
 const CLIENT_SPECIFIER: &str = "framework:client";
+/// The specifier for the app root, used in both the server and client.
+const APP_SPECIFIER: &str = "framework:app";
 /// The name of the module the resolver generates for `framework:routes`.
 const ROUTES_MODULE_NAME: &str = "framework-routes.js";
+/// The specifier the server imports the browser entry as.
+const ENTRY_CLIENT_SPECIFIER: &str = "framework:entry-client";
 /// The specifier the server imports to register every server function.
 const SERVER_FUNCTIONS_SPECIFIER: &str = "framework:server-functions";
 
@@ -64,6 +75,29 @@ fn is_server(environment: Environment) -> bool {
 impl Plugin for SolidTransformer {
   fn new(_config: &Config, _options: &Options) -> Result<Self, Diagnostic> {
     Ok(SolidTransformer)
+  }
+
+  /// Resolves the app's directory to its server entry: the app's `server.tsx`, or the
+  /// framework's default, generated in its place. Parcel tracks whether it exists, so adding or
+  /// removing it resolves the entry again.
+  fn resolve_entry(
+    &self,
+    path: &Path,
+    options: &Options,
+  ) -> Result<Option<Vec<EntryOptions>>, Diagnostic> {
+    if path != options.project_root() {
+      return Ok(None);
+    }
+    let server = path.join("server.tsx");
+    let mut entry = EntryOptions::file(&server).target(
+      TargetOptions::new(Environment::Node)
+        .include_node_modules(true)
+        .dist_dir(path.join("dist/server")),
+    );
+    if !options.file_kind(&server).contains(FileKind::FILE) {
+      entry = entry.code(include_str!("../runtime/server.tsx"));
+    }
+    Ok(Some(vec![entry]))
   }
 
   fn transform(&self, asset: &mut Asset, options: &Options) -> Result<(), Diagnostic> {
@@ -148,7 +182,8 @@ impl Plugin for SolidTransformer {
   }
 
   /// Resolves `framework:routes` to the routes in the importer's `routes` directory. Parcel
-  /// tracks the glob, so adding or removing a route file resolves it again. `framework:client` is
+  /// tracks the glob, so adding or removing a route file resolves it again.
+  /// `framework:entry-client` is the importer's `entry-client.tsx`, or the framework's default. `framework:client` is
   /// the framework's browser runtime, `runtime/client.js`. `framework:server-functions` and
   /// `framework:client-manifest` are linked (see `generate`).
   fn resolve(
@@ -158,46 +193,65 @@ impl Plugin for SolidTransformer {
     _pipeline: Option<&str>,
     options: &Options,
   ) -> Result<ResolveResult, Diagnostic> {
-    if specifier == ROUTE_FLAGS_SPECIFIER {
-      let dir = options.project_root();
-      return Ok(
-        ResolveResult::file(dir.join("filesystem-routing-flags.js"))
-          .with_code("export const serverRoutes = false;\n"),
-      );
-    }
-    if specifier == SERVER_FUNCTIONS_SPECIFIER || specifier == CLIENT_MANIFEST_SPECIFIER {
-      return Ok(ResolveResult::Linked);
-    }
-    if specifier != ROUTES_SPECIFIER && specifier != CLIENT_SPECIFIER {
-      return Ok(ResolveResult::None);
-    }
-    let Some(dir) = dep
+    let dir = || match dep
       .resolve_from()
       .and_then(|from| from.parent().map(Path::to_path_buf))
-    else {
-      return Err(Diagnostic::new(format!(
+    {
+      Some(dir) => Ok(dir),
+      None => Err(Diagnostic::new(format!(
         "{specifier} must be imported from a file"
-      )));
+      ))),
     };
-    if specifier == CLIENT_SPECIFIER {
-      // Next to the importer, so its own `framework:` imports resolve from the same directory.
-      return Ok(
-        ResolveResult::file(dir.join("framework-client.js"))
-          .with_code(include_str!("../runtime/client.js")),
-      );
+
+    match specifier {
+      SERVER_FUNCTIONS_SPECIFIER | CLIENT_MANIFEST_SPECIFIER => Ok(ResolveResult::Linked),
+      ROUTE_FLAGS_SPECIFIER => {
+        let dir = options.project_root();
+        Ok(
+          ResolveResult::file(dir.join("filesystem-routing-flags.js"))
+            .with_code("export const serverRoutes = false;\n"),
+        )
+      }
+      ENTRY_CLIENT_SPECIFIER => {
+        let path = dir()?.join("entry-client.tsx");
+        Ok(if options.file_kind(&path).contains(FileKind::FILE) {
+          ResolveResult::file(path)
+        } else {
+          ResolveResult::file(path).with_code(include_str!("../runtime/entry-client.tsx"))
+        })
+      }
+      APP_SPECIFIER => {
+        let path = dir()?.join("app.tsx");
+        Ok(if options.file_kind(&path).contains(FileKind::FILE) {
+          ResolveResult::file(path)
+        } else {
+          ResolveResult::file(path).with_code(include_str!("../runtime/app.tsx"))
+        })
+      }
+      CLIENT_SPECIFIER => {
+        // Next to the importer, so its own `framework:` imports resolve from the same directory.
+        Ok(
+          ResolveResult::file(dir()?.join("framework-client.js"))
+            .with_code(include_str!("../runtime/client.js")),
+        )
+      }
+      ROUTES_SPECIFIER => {
+        let dir = dir()?;
+        let routes_dir = dir.join("routes");
+        let files = options
+          .glob(routes_dir.join("**/*.{js,jsx,ts,tsx}"))
+          .map_err(|error| Diagnostic::new(format!("Could not list the routes: {error}")))?;
+        let code = routes_module(&routes_dir, &files);
+        // Named after the importer's directory, where its imports resolve from. Parcel never reads
+        // the file, so it need not exist.
+        Ok(
+          ResolveResult::file(dir.join(ROUTES_MODULE_NAME))
+            .with_code(code)
+            .with_tag(ROUTES),
+        )
+      }
+      _ => Ok(ResolveResult::None),
     }
-    let routes_dir = dir.join("routes");
-    let files = options
-      .glob(routes_dir.join("**/*.{js,jsx,ts,tsx}"))
-      .map_err(|error| Diagnostic::new(format!("Could not list the routes: {error}")))?;
-    let code = routes_module(&routes_dir, &files);
-    // Named after the importer's directory, where its imports resolve from. Parcel never reads
-    // the file, so it need not exist.
-    Ok(
-      ResolveResult::file(dir.join(ROUTES_MODULE_NAME))
-        .with_code(code)
-        .with_tag(ROUTES),
-    )
   }
 
   /// Generates `framework:server-functions` and `framework:client-manifest`.

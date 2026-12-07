@@ -86,6 +86,7 @@ fn generate_rust_ffi(crate_dir: &str, header: &str) {
         "PARCEL_BUNDLE_FLAG_",
         "PARCEL_EXPORTS_CONDITION_",
         "PARCEL_FILE_KIND_",
+        "PARCEL_TARGET_HAS_",
       ]
       .iter()
       .find_map(|prefix| original_variant_name.strip_prefix(prefix))
@@ -150,7 +151,7 @@ fn generate_rust_ffi(crate_dir: &str, header: &str) {
     .allowlist_function("parcel_.*")
     .allowlist_var("PARCEL_.*")
     .allowlist_type(
-      "ParcelApi|InitArgs|InitStatus|SpecifierType|Priority|ImportType|BundleBehavior|Environment|OutputFormat|SourceType|DiagnosticOptions|DiagnosticSeverity|Diagnostics|DiagnosticsRef|CodeFrameInfo|CodeHighlightInfo|DiagnosticEntryOptions|CodeFrameOptions|CodeHighlightOptions|ResolveResult|OptimizeResult|ReportEvent|ReportEventType|LogLevel|ResolutionType|DependencyFlags|ExportsConditions|AssetFlags|EnvironmentFlags|BundleFlags|BundleGraphResolutionType|BundleGraphDependencyResolution|ResolvedDependency|Engines|AssetIndex|BundleIndex|IoStatus|FileKind|LinkDependency|GenerateDependency|LinkResult",
+      "ParcelApi|InitArgs|InitStatus|SpecifierType|Priority|ImportType|BundleBehavior|Environment|OutputFormat|SourceType|DiagnosticOptions|DiagnosticSeverity|Diagnostics|DiagnosticsRef|CodeFrameInfo|CodeHighlightInfo|DiagnosticEntryOptions|CodeFrameOptions|CodeHighlightOptions|ResolveResult|OptimizeResult|ReportEvent|ReportEventType|LogLevel|ResolutionType|DependencyFlags|ExportsConditions|AssetFlags|EnvironmentFlags|BundleFlags|BundleGraphResolutionType|BundleGraphDependencyResolution|ResolvedDependency|Engines|AssetIndex|BundleIndex|IoStatus|FileKind|LinkDependency|GenerateDependency|LinkResult|ResolveEntryArgs|EntryOptions|TargetOptions|TargetOptionFlags|Entries",
     )
     // Newtypes rather than Rust enums: Parcel can be newer than the plugin, and
     // hand it a value the plugin has never heard of, which would be undefined
@@ -175,6 +176,7 @@ fn generate_rust_ffi(crate_dir: &str, header: &str) {
     .bitfield_enum("EnvironmentFlags")
     .bitfield_enum("BundleFlags")
     .bitfield_enum("FileKind")
+    .bitfield_enum("TargetOptionFlags")
     .translate_enum_integer_types(true)
     .no_copy("Buffer")
     .parse_callbacks(Box::new(CustomCallbacks))

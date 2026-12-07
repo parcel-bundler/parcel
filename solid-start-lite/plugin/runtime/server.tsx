@@ -1,4 +1,6 @@
-// The framework's server entry, built for Node. It renders the route matching each request.
+// The framework's default server entry, built for Node, which the plugin's entry resolver generates
+// in the app's directory when it doesn't have its own `server.tsx`. It renders the route matching
+// each request.
 import {createReadStream, existsSync} from 'node:fs';
 import {createServer, type IncomingMessage, type ServerResponse} from 'node:http';
 import {dirname, extname, join, normalize} from 'node:path';
@@ -9,14 +11,15 @@ import {
   handleServerFunctionRequest,
 } from '@solidjs/web/server-functions/server';
 import {provideRequestEvent} from '@solidjs/web/storage';
-import App, {Router} from './app';
+import App, {Router} from 'framework:app';
 // The browser's scripts and stylesheets for each route, which Solid needs to render lazy routes.
 import {assets} from 'framework:client-manifest';
 // Registers every server function in the app, so requests can call them before their routes load.
 import 'framework:server-functions';
-// The browser entry that hydrates the page. It's built for browsers, and a linker resolves this
-// import to the URLs of the scripts and stylesheets that load it.
-import * as client from './entry-client' with {env: 'browser'};
+// The browser entry that hydrates the page: the app's `entry-client.tsx`, or the framework's default.
+// It's built for browsers, and a linker resolves this import to the URLs of the scripts and
+// stylesheets that load it.
+import * as client from 'framework:entry-client' with {env: 'browser'};
 
 // Server functions run with their request visible to `getRequestEvent()`.
 configureServerFunctionsServer({provideEvent: provideRequestEvent});

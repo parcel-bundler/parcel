@@ -37,10 +37,10 @@ use crossbeam_channel::bounded;
 use fixedbitset::FixedBitSet;
 
 pub use asset::*;
-pub use asset_ids::AssetIds;
 pub use asset_graph::{
   AssetGraph, AssetGraphBuilder, AssetIndex, AssetNode, AssetNodeIndex, ResolvedDependencies,
 };
+pub use asset_ids::AssetIds;
 pub use bundle::*;
 pub use bundle_graph::*;
 pub use bundler::*;
@@ -160,9 +160,10 @@ impl Parcel {
     let mut options = options;
     options.input_fs = tracker.clone();
 
-    let (resolved_entries, project_root) = resolve_entries(entries, &options)?;
+    let expanded_entries = expand_entries(entries, &options)?;
+    let project_root = find_project_root(&*options.input_fs, &expanded_entries, options.cwd);
 
-    let mut env = options.env;
+    let mut env = options.env.clone();
     load_dotenv(project_root, &*options.input_fs, &mut env)?;
 
     let content_hash = options
@@ -175,6 +176,7 @@ impl Parcel {
     // fails. Files plugins read go through the tracker, so a change to one rebuilds the `Parcel`
     // and initializes them again.
     let config_reporters = Reporters::new(options.reporters.clone(), options.log_level.clone());
+    let default_target_options = DefaultTargetOptions::new(&options);
     let config_options = Arc::new(ParcelOptions {
       env: env.clone(),
       mode: options.mode.clone(),
@@ -187,6 +189,7 @@ impl Parcel {
       reporters: config_reporters.clone(),
       content_hash,
       plugin_tracker: None,
+      default_target_options: default_target_options.clone(),
     });
     config_reporters.attach(Arc::downgrade(&config_options));
     let factory = make_factory(config_options.clone());
@@ -194,7 +197,8 @@ impl Parcel {
 
     let config_file = options
       .config
-      .map(|c| options.cwd.join(Path::new(&c)))
+      .as_ref()
+      .map(|c| options.cwd.join(Path::new(c)))
       .unwrap_or_else(|| project_root.child(".parcelrc"));
     let config = Arc::new(
       if options
@@ -208,12 +212,21 @@ impl Parcel {
       },
     );
 
+    // Files entry resolvers read are tracked like configuration: changing one, e.g. creating a
+    // file a framework generates a default for, resolves the entries again.
+    let resolved_entries = resolve_entries(
+      &expanded_entries,
+      &config.entry_resolvers,
+      &config_options,
+    )?;
+
     // The tracker accumulated the files read while loading configuration. Fold them into a map
     // keyed by a single sentinel index. Entry source files are stat'd while resolving entries, but
-    // editing one should trigger an incremental rebuild, not a full one — so drop them.
+    // editing one should trigger an incremental rebuild, not a full one — so drop them. Generated
+    // entries have no file to edit: the files read while generating them stay configuration.
     let mut config_invalidations = InvalidationMap::default();
     config_invalidations.add(AssetNodeIndex(0), tracker.take());
-    for entry in &resolved_entries {
+    for entry in resolved_entries.iter().filter(|entry| entry.is_file()) {
       if let Ok(url) = entry.url.to_file_path() {
         config_invalidations.on_file_change.remove(&url);
         config_invalidations.on_file_create_path.remove(&url);
@@ -244,6 +257,7 @@ impl Parcel {
       reporters: reporters.clone(),
       content_hash,
       plugin_tracker: Some(Arc::new(TrackingFileSystem::new(cached_fs.clone()))),
+      default_target_options,
     });
 
     // Weak, so the options may own the reporters without the two keeping each

@@ -52,6 +52,7 @@ use std::path::{Path, PathBuf};
 use std::ptr;
 
 mod api;
+mod entries;
 mod entry;
 mod link;
 mod tag;
@@ -251,6 +252,26 @@ impl<'a> Options<'a> {
   /// Returns whether hot module replacement is enabled for the build.
   pub fn hmr(&self) -> bool {
     unsafe { host!(options_get_hmr)(self.raw) }
+  }
+
+  /// The build's dist directory, which an entry's target defaults to, if it was given one.
+  /// Otherwise targets default to `dist` in the project root.
+  pub fn dist_dir(&self) -> Option<PathBuf> {
+    let mut buf = Buffer::default();
+    unsafe { host!(options_get_dist_dir)(&mut buf, self.raw) };
+    buf.to_string().map(PathBuf::from)
+  }
+
+  /// The build's public URL, which an entry's target defaults to.
+  pub fn public_url(&self) -> String {
+    let mut buf = Buffer::default();
+    unsafe { host!(options_get_public_url)(&mut buf, self.raw) };
+    buf.to_string().unwrap_or_default()
+  }
+
+  /// Whether the build optimizes its output, which an entry's target defaults to.
+  pub fn should_optimize(&self) -> bool {
+    unsafe { host!(options_get_should_optimize)(self.raw) }
   }
 
   /// Returns the build's log level. Messages below it are dropped, so a plugin
@@ -453,6 +474,7 @@ pub use ffi::AssetFlags;
 /// Bitfield describing bundle state.
 pub use ffi::BundleFlags;
 
+pub use entries::{EntryOptions, TargetOptions};
 pub use link::{GenerateDependency, LinkDependency, Linked, LinkedCode};
 pub use tag::Tag;
 
@@ -2621,6 +2643,19 @@ pub trait Plugin: Sized + Send + Sync {
     Err(Diagnostic::new("resolve not implemented"))
   }
 
+  /// Resolves an entry the build was given, at the absolute `path` of a file or directory, to the
+  /// entries to build, e.g. the project directory to a framework's server and browser entries,
+  /// generating either when the project doesn't have its own. Return `None` to leave it to the
+  /// next entry resolver. Files read through `options` are tracked: a change resolves the entries
+  /// again. Override when acting as an entry resolver.
+  fn resolve_entry(
+    &self,
+    _path: &Path,
+    _options: &Options,
+  ) -> Result<Option<Vec<EntryOptions>>, Diagnostic> {
+    Ok(None)
+  }
+
   /// Called for each bundle that needs a name. Return a path relative to the
   /// bundle target's dist directory, or `None` to continue to the next namer.
   fn name(
@@ -2712,9 +2747,9 @@ pub trait Plugin: Sized + Send + Sync {
 
 // ── register_plugin! macro ────────────────────────────────────────────────
 
-/// Generates all ten ABI exports for a type that implements [`Plugin`]:
+/// Generates all eleven ABI exports for a type that implements [`Plugin`]:
 /// `parcel_plugin_init2`, `parcel_plugin_deinit`, `parcel_plugin_transform`,
-/// `parcel_plugin_resolve`, `parcel_plugin_name`, `parcel_plugin_optimize`,
+/// `parcel_plugin_resolve`, `parcel_plugin_resolve_entry`, `parcel_plugin_name`, `parcel_plugin_optimize`,
 /// `parcel_plugin_report`, `parcel_plugin_link`, `parcel_plugin_generate`, and
 /// `parcel_plugin_link_entry`.
 ///
@@ -2724,7 +2759,7 @@ pub trait Plugin: Sized + Send + Sync {
 ///
 /// `parcel_plugin_init2` calls [`Plugin::new`] and boxes the result as the
 /// per-entry state pointer, and `parcel_plugin_deinit` drops the box. The other
-/// seven borrow it as `&MyPlugin` and call the corresponding trait method. Each
+/// nine borrow it as `&MyPlugin` and call the corresponding trait method. Each
 /// catches panics, reporting them as diagnostics rather than unwinding into
 /// Parcel.
 #[macro_export]
@@ -2840,6 +2875,22 @@ macro_rules! register_plugin {
           result,
           state,
           diagnostic,
+        )
+      }
+    }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn parcel_plugin_resolve_entry(
+      path: *const u8,
+      path_len: usize,
+      options: u64,
+      entries: u64,
+      state: *mut ::core::ffi::c_void,
+      diagnostic: *mut ::core::ffi::c_void,
+    ) -> bool {
+      unsafe {
+        $crate::__private::resolve_entry::<$type>(
+          path, path_len, options, entries, state, diagnostic,
         )
       }
     }

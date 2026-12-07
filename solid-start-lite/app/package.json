@@ -5,17 +5,10 @@
   "type": "module",
   "scripts": {
     "build:plugin": "cargo build --manifest-path ../plugin/Cargo.toml",
-    "build": "npm run build:plugin && ../../target/debug/parcel build server.tsx",
-    "build:dev": "npm run build:plugin && ../../target/debug/parcel build server.tsx --no-optimize",
-    "start": "node dist/server/server.js"
-  },
-  "targets": {
-    "server": {
-      "context": "node",
-      "outputFormat": "esmodule",
-      "includeNodeModules": true,
-      "distDir": "dist/server"
-    }
+    "build": "npm run build:plugin && ../../target/debug/parcel build",
+    "build:dev": "npm run build:plugin && ../../target/debug/parcel build --no-optimize",
+    "start": "node dist/server/server.js",
+    "dev": "npm run build:plugin && ../../target/debug/parcel run"
   },
   "dependencies": {
     "@solidjs/router": "^2.0.1",

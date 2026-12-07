@@ -1,0 +1,255 @@
+//! Entry resolvers: what a plugin resolves an entry the build was given to, such as the project
+//! directory to a framework's server and browser entries.
+
+use std::{path::Path, sync::Mutex};
+
+use parcel_core::{
+  Browsers as CoreBrowsers, BufferContent, Engines as CoreEngines, Entry as CoreEntry,
+  IncludeNodeModules, ParcelOptions, PathId, SourceUrl, TargetOptions as CoreTargetOptions,
+  Version as CoreVersion,
+};
+
+use crate::{
+  Engines, Entries, Environment, EnvironmentFFI, OutputFormat, SourceType,
+  extensible::{read_extensible, unknown_fields_are_zero},
+  plugin_bytes, plugin_str,
+};
+
+pub type OutputFormatFFI = u8;
+pub type SourceTypeFFI = u8;
+
+/// Which of a `TargetOptions`' optional fields are set. The others are filled in as for any entry.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, Hash)]
+pub enum TargetOptionFlags {
+  PARCEL_TARGET_HAS_OUTPUT_FORMAT = 1 << 0,
+  PARCEL_TARGET_HAS_SOURCE_TYPE = 1 << 1,
+  PARCEL_TARGET_HAS_SHOULD_OPTIMIZE = 1 << 2,
+  PARCEL_TARGET_HAS_INCLUDE_NODE_MODULES = 1 << 3,
+}
+
+pub type TargetOptionFlagsFFI = u8;
+
+const KNOWN_TARGET_FLAGS: u8 = TargetOptionFlags::PARCEL_TARGET_HAS_OUTPUT_FORMAT as u8
+  | TargetOptionFlags::PARCEL_TARGET_HAS_SOURCE_TYPE as u8
+  | TargetOptionFlags::PARCEL_TARGET_HAS_SHOULD_OPTIMIZE as u8
+  | TargetOptionFlags::PARCEL_TARGET_HAS_INCLUDE_NODE_MODULES as u8;
+
+/// The target of an entry an entry resolver adds. Whatever it leaves unset is filled in as for any
+/// entry: the output format from the entry's extension and its package.json `type`, the engines
+/// from the package.json, and the dist dir, public URL and optimization from the build's options.
+///
+/// Initialize it as `TargetOptions target = {.size = sizeof(TargetOptions)};`, which zeroes the
+/// rest: a browser target with every default.
+#[repr(C)]
+pub struct TargetOptions {
+  /// `sizeof(TargetOptions)`. Always the first member.
+  pub size: usize,
+  /// `PARCEL_ENV_*`
+  pub environment: EnvironmentFFI,
+  /// `PARCEL_TARGET_HAS_*` bits: which of `output_format`, `source_type`, `should_optimize` and
+  /// `include_node_modules` are set.
+  pub flags: TargetOptionFlagsFFI,
+  /// `PARCEL_OUTPUT_FORMAT_*`
+  pub output_format: OutputFormatFFI,
+  /// `PARCEL_SOURCE_TYPE_*`
+  pub source_type: SourceTypeFFI,
+  pub should_optimize: bool,
+  /// Whether to bundle packages from node_modules, rather than leave them to be imported at
+  /// runtime.
+  pub include_node_modules: bool,
+  pub is_library: bool,
+  /// The minimum engine versions, or NULL for those of the nearest package.json. Point it at an
+  /// `Engines` whose versions are all zero for none.
+  pub engines: *const Engines,
+  /// The absolute path of the output directory, or NULL for the build's.
+  pub dist_dir: *const u8,
+  pub dist_dir_len: usize,
+  /// The URL the output is served from, or NULL for the build's.
+  pub public_url: *const u8,
+  pub public_url_len: usize,
+}
+
+impl_extensible!(
+  TargetOptions,
+  min_size = std::mem::offset_of!(TargetOptions, public_url_len) + size_of::<usize>()
+);
+
+/// An entry passed to `parcel_entries_add()`.
+///
+/// Initialize it as `EntryOptions entry = {.size = sizeof(EntryOptions)};`, and zero any padding
+/// if you fill it in some other way: Parcel rejects an entry that sets a field it doesn't know.
+#[repr(C)]
+pub struct EntryOptions {
+  /// `sizeof(EntryOptions)`. Always the first member.
+  pub size: usize,
+  /// The absolute path of the entry's file. Required.
+  pub file_path: *const u8,
+  pub file_path_len: usize,
+  /// The entry's contents, for an entry the plugin generates, e.g. a framework's default when the
+  /// project doesn't have its own. `file_path` then only names it: its type comes from the
+  /// extension, and imports in it resolve from its directory, but the file need not exist. NULL
+  /// reads the file.
+  pub code: *const u8,
+  pub code_len: usize,
+  /// The absolute path to write the entry's bundle to, in place of a name a namer chooses, or NULL.
+  pub dist_entry: *const u8,
+  pub dist_entry_len: usize,
+  /// The entry's target, or NULL for a browser target with every default.
+  pub target: *const TargetOptions,
+}
+
+impl_extensible!(
+  EntryOptions,
+  min_size = std::mem::offset_of!(EntryOptions, target) + size_of::<*const TargetOptions>()
+);
+
+/// What an [`Entries`] handle points to: the entries a resolver added during the call.
+/// cbindgen:ignore
+pub(crate) struct EntriesContext<'a> {
+  pub options: &'a ParcelOptions,
+  pub entries: Mutex<Vec<CoreEntry>>,
+}
+
+impl<'a> EntriesContext<'a> {
+  pub fn new(options: &'a ParcelOptions) -> Self {
+    EntriesContext {
+      options,
+      entries: Mutex::default(),
+    }
+  }
+
+  pub fn handle(&self) -> Entries {
+    self as *const EntriesContext as Entries
+  }
+}
+
+fn version(raw: u16) -> Option<CoreVersion> {
+  let major = std::num::NonZero::new(raw >> 8)?;
+  Some(CoreVersion::new(major, raw & 0xff))
+}
+
+impl From<&Engines> for CoreEngines {
+  fn from(engines: &Engines) -> Self {
+    CoreEngines {
+      browsers: CoreBrowsers {
+        android: version(engines.android),
+        chrome: version(engines.chrome),
+        edge: version(engines.edge),
+        firefox: version(engines.firefox),
+        ie: version(engines.ie),
+        ios_saf: version(engines.ios_saf),
+        opera: version(engines.opera),
+        safari: version(engines.safari),
+        samsung: version(engines.samsung),
+      },
+      electron: version(engines.electron),
+      node: version(engines.node),
+      parcel: version(engines.parcel),
+    }
+  }
+}
+
+/// An absolute path a plugin passed, or `None` when it isn't one.
+unsafe fn absolute_path(data: *const u8, len: usize) -> Option<PathId> {
+  let path = Path::new(unsafe { plugin_str(data, len) }?);
+  path.is_absolute().then(|| PathId::new(path))
+}
+
+impl TargetOptions {
+  /// The target options a plugin passed, or `None` when they can't be honored, as for
+  /// `DependencyOptions`.
+  ///
+  /// # Safety
+  ///
+  /// `raw` must be non-null and point to `(*raw).size` readable bytes, and its pointers to as many
+  /// bytes as their lengths.
+  unsafe fn read(raw: *const TargetOptions) -> Option<CoreTargetOptions> {
+    let (options, size) = unsafe { read_extensible(raw) }?;
+    if !unsafe { unknown_fields_are_zero(raw, size) } || options.flags & !KNOWN_TARGET_FLAGS != 0 {
+      return None;
+    }
+    let has = |flag: TargetOptionFlags| options.flags & flag as u8 != 0;
+    let engines = if options.engines.is_null() {
+      None
+    } else {
+      let (engines, size) = unsafe { read_extensible(options.engines) }?;
+      if !unsafe { unknown_fields_are_zero(options.engines, size) } {
+        return None;
+      }
+      Some(CoreEngines::from(&engines))
+    };
+    Some(CoreTargetOptions {
+      environment: Environment::try_from(options.environment).ok()?.into(),
+      output_format: match has(TargetOptionFlags::PARCEL_TARGET_HAS_OUTPUT_FORMAT) {
+        true => Some(OutputFormat::try_from(options.output_format).ok()?.into()),
+        false => None,
+      },
+      source_type: match has(TargetOptionFlags::PARCEL_TARGET_HAS_SOURCE_TYPE) {
+        true => Some(SourceType::try_from(options.source_type).ok()?.into()),
+        false => None,
+      },
+      engines,
+      dist_dir: match options.dist_dir.is_null() {
+        true => None,
+        false => Some(unsafe { absolute_path(options.dist_dir, options.dist_dir_len) }?),
+      },
+      public_url: match options.public_url.is_null() {
+        true => None,
+        false => Some(unsafe { plugin_str(options.public_url, options.public_url_len) }?.into()),
+      },
+      include_node_modules: has(TargetOptionFlags::PARCEL_TARGET_HAS_INCLUDE_NODE_MODULES)
+        .then_some(IncludeNodeModules::Bool(options.include_node_modules)),
+      should_optimize: has(TargetOptionFlags::PARCEL_TARGET_HAS_SHOULD_OPTIMIZE)
+        .then_some(options.should_optimize),
+      is_library: options.is_library,
+    })
+  }
+}
+
+impl EntryOptions {
+  /// The entry a plugin described, or `None` when it can't be honored: no file path, or one that
+  /// isn't absolute, or target options that can't be (see [`TargetOptions::read`]).
+  ///
+  /// # Safety
+  ///
+  /// As for [`TargetOptions::read`].
+  unsafe fn read(raw: *const EntryOptions, options: &ParcelOptions) -> Option<CoreEntry> {
+    let (entry, size) = unsafe { read_extensible(raw) }?;
+    if !unsafe { unknown_fields_are_zero(raw, size) } || entry.file_path.is_null() {
+      return None;
+    }
+    let path = unsafe { absolute_path(entry.file_path, entry.file_path_len) }?;
+    let target = match entry.target.is_null() {
+      true => CoreTargetOptions::default(),
+      false => unsafe { TargetOptions::read(entry.target) }?,
+    };
+    let target = parcel_core::resolve_target(path, target, options).ok()?;
+    let mut resolved = CoreEntry::file(SourceUrl::from_path(&path), target.into());
+    if !entry.dist_entry.is_null() {
+      resolved.dist_entry = Some(unsafe { absolute_path(entry.dist_entry, entry.dist_entry_len) }?);
+    }
+    if !entry.code.is_null() {
+      let code = unsafe { plugin_bytes(entry.code, entry.code_len) }.to_vec();
+      resolved = resolved.with_content(std::sync::Arc::new(BufferContent::new(code)));
+    }
+    Some(resolved)
+  }
+}
+
+/// Adds an entry the path being resolved resolves to. Only available during
+/// `parcel_plugin_resolve_entry()`.
+///
+/// Returns false, adding nothing, when Parcel cannot honor `entry`: its file path is missing or not
+/// absolute, or it, or its target, uses a value or field this version of Parcel does not support.
+pub extern "C" fn parcel_entries_add(entries: Entries, entry: *const EntryOptions) -> bool {
+  if entries == 0 || entry.is_null() {
+    return false;
+  }
+  let context = unsafe { &*(entries as *const EntriesContext) };
+  let Some(entry) = (unsafe { EntryOptions::read(entry, context.options) }) else {
+    return false;
+  };
+  context.entries.lock().unwrap().push(entry);
+  true
+}
