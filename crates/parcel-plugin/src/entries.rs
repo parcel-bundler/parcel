@@ -10,7 +10,7 @@ use crate::{Diagnostic, Engines, Environment, OutputFormat, SourceType, Version,
 /// (see [`Options::dist_dir`](crate::Options::dist_dir) and so on).
 ///
 /// ```rust,ignore
-/// let target = TargetOptions::new(Environment::Node).dist_dir(project_root.join("dist/server"));
+/// let target = TargetOptions::new(Environment::Node).include_node_modules(true);
 /// ```
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]

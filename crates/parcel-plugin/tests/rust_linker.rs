@@ -188,19 +188,19 @@ fn test_rust_entry_resolver() {
   )
   .unwrap_or_else(|error| panic!("parcel build failed: {:?}", error));
 
-  let bundle = |dir: &str| {
+  let bundle = |environment| {
     bundle_graph
       .bundles
       .iter()
-      .find(|bundle| bundle.target.dist_dir == PathId::new(&fixture_dir.join(dir)))
-      .unwrap_or_else(|| panic!("no bundle in {dir}"))
+      .find(|bundle| bundle.target.environment == environment)
+      .unwrap_or_else(|| panic!("no {environment:?} bundle"))
   };
 
-  let client = bundle("dist/client");
+  let client = bundle(parcel_core::Environment::Browser);
   assert_eq!(client.target.environment, parcel_core::Environment::Browser);
   assert_eq!(client.target.public_url, "/static/");
 
-  let server = bundle("dist/server");
+  let server = bundle(parcel_core::Environment::Node);
   assert_eq!(server.target.environment, parcel_core::Environment::Node);
   assert_eq!(
     server.target.output_format,

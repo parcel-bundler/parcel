@@ -66,7 +66,13 @@ impl Hash for Target {
     self.flags.hash(state);
     self.source_map.hash(state);
     self.include_node_modules.hash(state);
-    self.engines.hash(state);
+    // Only those for its own environment, as in `stable_hash`. Targets that differ in the others
+    // still compare unequal.
+    self
+      .engines
+      .clone()
+      .for_context(self.environment)
+      .hash(state);
     self.dist_dir.hash(state);
     self.public_url.hash(state);
     // Only hashed when present so unconditioned targets keep their identity.
@@ -164,6 +170,12 @@ impl Target {
     Arc::new(target)
   }
 
+  /// Whether code with this target can use `feature`. Only browsers' support is known: elsewhere,
+  /// every feature is assumed to be supported.
+  pub fn supports(&self, feature: EnvironmentFeature) -> bool {
+    !self.environment.is_browser() || self.engines.supports(feature)
+  }
+
   /// Which node_modules to bundle for client code loaded from code with this target. Browsers
   /// cannot load bare specifiers, so apps bundle all of a client's node_modules even when the
   /// server code that loads it does not. Libraries keep their externals for the consumer's
@@ -186,7 +198,13 @@ impl Target {
     self.flags.hash(state);
     self.source_map.hash(state);
     self.include_node_modules.hash(state);
-    self.engines.hash(state);
+    // Only those for its own environment, which are all that change its output: the others are for
+    // code switched to other environments, whose targets hash them.
+    self
+      .engines
+      .clone()
+      .for_context(self.environment)
+      .hash(state);
     SourceUrl::from_directory_path(&self.dist_dir).stable_hash(project_root, state);
     self.public_url.hash(state);
     // Only hashed when present so unconditioned targets keep their identity.
@@ -618,15 +636,12 @@ impl Engines {
     true
   }
 
+  /// The engines that apply to code in `context`: browsers for browser environments, and the
+  /// Electron or Node version otherwise, as a package.json's `engines` apply to its targets.
   pub fn for_context(self, context: Environment) -> Engines {
     if context.is_browser() {
       Engines {
         browsers: self.browsers,
-        ..Default::default()
-      }
-    } else if context.is_node() {
-      Engines {
-        node: self.node,
         ..Default::default()
       }
     } else if context.is_electron() {
@@ -634,8 +649,13 @@ impl Engines {
         electron: self.electron,
         ..Default::default()
       }
+    } else if context.is_node() {
+      Engines {
+        node: self.node,
+        ..Default::default()
+      }
     } else {
-      Default::default()
+      self
     }
   }
 }

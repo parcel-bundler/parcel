@@ -189,8 +189,9 @@ pub struct TargetOptions {
   /// for servers per the package.json `type`.
   pub output_format: Option<OutputFormat>,
   pub source_type: Option<SourceType>,
-  /// Default: from the nearest package.json's `engines` or `browserslist`. Pass
-  /// `Some(Engines::default())` for none.
+  /// For every kind of environment the entry's code switches to: browsers for browser code, and the
+  /// Electron or Node version otherwise. Default: from the nearest package.json's `engines` and
+  /// `browserslist`. Pass `Some(Engines::default())` for none.
   pub engines: Option<Engines>,
   /// Default: the build's `--dist-dir`, else `dist` in the project root.
   pub dist_dir: Option<PathId>,
@@ -884,48 +885,45 @@ impl<'a> ExportsContext<'a> {
   }
 }
 
+/// The engines `pkg` gives a target in `context`, from `engines` (a package's or a target's own),
+/// with the package's `browserslist` for browsers when it doesn't list them. Every kind is kept, so
+/// code switched to another environment has its engines too (see [`Target::engines`]): browsers are
+/// resolved for `output_format` in a browser, and otherwise for the ES modules browser code
+/// switched to is always built as.
 fn package_engines(
   pkg: &Value,
   engines: Option<&Value>,
   context: Environment,
   output_format: OutputFormat,
 ) -> Engines {
-  let engines = if context.is_browser() {
-    let browsers = engines
-      .and_then(|e| e.get("browsers"))
-      .or_else(|| pkg.get("browserslist"));
-    match browsers {
-      Some(Value::String(browsers)) => {
-        Engines::from_browserslist(std::iter::once(browsers.as_str()), output_format)
-      }
-      Some(Value::Array(browsers)) => {
-        Engines::from_browserslist(browsers.iter().filter_map(|b| b.as_str()), output_format)
-      }
-      _ => Default::default(),
-    }
-  } else if context.is_electron() {
-    if let Some(Value::String(version)) = engines.and_then(|e| e.get("electron")) {
-      Engines {
-        electron: Version::from_semver_range(version).ok(),
-        ..Default::default()
-      }
-    } else {
-      Default::default()
-    }
-  } else if context.is_node() {
-    if let Some(Value::String(version)) = engines.and_then(|e| e.get("node")) {
-      Engines {
-        node: Version::from_semver_range(version).ok(),
-        ..Default::default()
-      }
-    } else {
-      Default::default()
-    }
+  let browsers_format = if context.is_browser() {
+    output_format
   } else {
-    Default::default()
+    OutputFormat::Esmodule
   };
-
-  engines
+  let browsers = match engines
+    .and_then(|e| e.get("browsers"))
+    .or_else(|| pkg.get("browserslist"))
+  {
+    Some(Value::String(browsers)) => {
+      Engines::from_browserslist(std::iter::once(browsers.as_str()), browsers_format).browsers
+    }
+    Some(Value::Array(browsers)) => {
+      Engines::from_browserslist(browsers.iter().filter_map(|b| b.as_str()), browsers_format)
+        .browsers
+    }
+    _ => Default::default(),
+  };
+  let version = |name| match engines.and_then(|e| e.get(name)) {
+    Some(Value::String(version)) => Version::from_semver_range(version).ok(),
+    _ => None,
+  };
+  Engines {
+    browsers,
+    electron: version("electron"),
+    node: version("node"),
+    parcel: None,
+  }
 }
 
 pub fn find_project_root(fs: &dyn FileSystem, entries: &Vec<PathId>, cwd: PathId) -> PathId {
@@ -2318,7 +2316,8 @@ mod tests {
     assert_eq!(target.public_url, "/assets");
     assert!(!target.flags.contains(EnvironmentFlags::SHOULD_OPTIMIZE));
 
-    // A browser target doesn't get node's engines, and is a script by default.
+    // A browser target has no browsers without a browserslist, but keeps node's engines for code
+    // it switches to.
     let target = super::resolve_target(
       path,
       super::TargetOptions {
@@ -2328,7 +2327,14 @@ mod tests {
       &options,
     )
     .unwrap();
-    assert_eq!(target.engines, crate::Engines::default());
+    assert_eq!(
+      target.engines.clone().for_context(Environment::Browser),
+      crate::Engines::default()
+    );
+    assert_eq!(
+      target.engines.node,
+      Some(Version::new(NonZero::new(18).unwrap(), 0))
+    );
   }
 
   #[test]
@@ -2384,6 +2390,75 @@ mod tests {
       target
         .flags
         .contains(EnvironmentFlags::MODULE_TYPE_EXTENSION)
+    );
+  }
+
+  #[test]
+  fn targets_keep_engines_for_switched_environments() {
+    let fs = MemoryFileSystem::new();
+    fs.create_dir_all(PathId::new(&test_path("/root/src")))
+      .unwrap();
+    fs.write(
+      PathId::new(&test_path("/root/package.json")),
+      br#"{"browserslist": "chrome 100", "engines": {"node": ">= 18", "electron": ">= 30"}}"#,
+    )
+    .unwrap();
+    let options = parcel_options(
+      &memory_options(Arc::new(fs), "/root"),
+      PathId::new(&test_path("/root")),
+    );
+    let version = |major| Some(Version::new(NonZero::new(major).unwrap(), 0));
+    let server = |engines| {
+      Arc::new(
+        super::resolve_target(
+          PathId::new(&test_path("/root/src/server.js")),
+          super::TargetOptions {
+            environment: Environment::Node,
+            engines,
+            ..Default::default()
+          },
+          &options,
+        )
+        .unwrap(),
+      )
+    };
+
+    // Every kind the package gives, so browser code imported from the server has its browsers.
+    let target = server(None);
+    assert_eq!(target.engines.node, version(18));
+    assert_eq!(target.engines.electron, version(30));
+    assert_eq!(target.engines.browsers.chrome, version(100));
+    let client = target.with_environment(Environment::Browser);
+    assert_eq!(client.engines, target.engines);
+    assert_eq!(
+      client.engines.clone().for_context(Environment::Browser),
+      crate::Engines {
+        browsers: target.engines.browsers.clone(),
+        ..Default::default()
+      }
+    );
+
+    // Only browsers' support for features is known: elsewhere it's assumed.
+    let old_browsers = crate::Engines {
+      browsers: crate::Browsers {
+        ie: version(11),
+        ..Default::default()
+      },
+      ..Default::default()
+    };
+    let target = server(Some(old_browsers));
+    assert!(target.supports(crate::EnvironmentFeature::ArrowFunctions));
+    assert!(
+      !target
+        .with_environment(Environment::Browser)
+        .supports(crate::EnvironmentFeature::ArrowFunctions)
+    );
+
+    // Engines set explicitly replace the package's, for every environment.
+    let target = server(Some(crate::Engines::default()));
+    assert_eq!(
+      target.with_environment(Environment::Browser).engines,
+      crate::Engines::default()
     );
   }
 }

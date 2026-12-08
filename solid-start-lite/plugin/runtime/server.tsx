@@ -25,8 +25,9 @@ import * as client from 'framework:entry-client' with {env: 'browser'};
 configureServerFunctionsServer({provideEvent: provideRequestEvent});
 
 const port = Number(process.env.PORT ?? 3000);
-// Bundles are written to the dist directory this file is in. Parcel replaces `import.meta.url`
-// with the source file's URL, so it's found from the script Node runs instead.
+// The dist directory, where this file is: Parcel writes the server's other bundles to `server/` in
+// it, and the browser's to `client/`. Parcel replaces `import.meta.url` with the source file's URL,
+// so it's found from the script Node runs instead.
 const distDir = dirname(process.argv[1]);
 
 /** Renders the page at `url`, or returns `undefined` when no route matches it. */

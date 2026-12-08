@@ -155,10 +155,7 @@ impl Config {
   }
 
   fn supports_module_workers(&self) -> bool {
-    self
-      .target
-      .engines
-      .supports(EnvironmentFeature::WorkerModule)
+    self.target.supports(EnvironmentFeature::WorkerModule)
   }
 
   /// The engine versions to compile syntax down to, or None to leave syntax as is.

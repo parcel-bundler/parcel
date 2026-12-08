@@ -54,9 +54,7 @@ impl Plugin for ServerFunctionLinker {
       return Ok(None);
     }
     let client = EntryOptions::file(path.join("src/app.js")).target(
-      TargetOptions::new(Environment::Browser)
-        .dist_dir(path.join("dist/client"))
-        .public_url("/static/"),
+      TargetOptions::new(Environment::Browser).public_url("/static/"),
     );
     let mut node = Engines::default();
     node.node = Some(Version {
@@ -66,8 +64,7 @@ impl Plugin for ServerFunctionLinker {
     let mut server = EntryOptions::file(path.join("server.js")).target(
       TargetOptions::new(Environment::Node)
         .output_format(OutputFormat::Commonjs)
-        .engines(node)
-        .dist_dir(path.join("dist/server")),
+        .engines(node),
     );
     if !options
       .file_kind(path.join("server.js"))
