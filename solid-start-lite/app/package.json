@@ -7,7 +7,7 @@
     "build:plugin": "cargo build --manifest-path ../plugin/Cargo.toml",
     "build": "npm run build:plugin && ../../target/debug/parcel build",
     "build:dev": "npm run build:plugin && ../../target/debug/parcel build --no-optimize",
-    "start": "node dist/server/server.js",
+    "start": "node dist/server.js",
     "dev": "npm run build:plugin && ../../target/debug/parcel run"
   },
   "dependencies": {

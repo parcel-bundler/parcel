@@ -9,7 +9,8 @@
 //! As a linker, it resolves server code's imports of browser code (`with {env: 'browser'}`) to
 //! what the server needs to load that code in a page: the URLs of its scripts and stylesheets.
 //!
-//! As an entry resolver, it resolves the app's directory to its server entry, built for Node:
+//! As an entry resolver, it resolves the app's directory to its server entry, built for Node into
+//! `dist/server.js`, with its other bundles in `dist/server` and the browser's in `dist/client`:
 //! the app's `server.tsx`, or when it doesn't have one, the framework's default
 //! (`runtime/server.tsx`), which it generates there.
 //!
@@ -90,9 +91,7 @@ impl Plugin for SolidTransformer {
     }
     let server = path.join("server.tsx");
     let mut entry = EntryOptions::file(&server).target(
-      TargetOptions::new(Environment::Node)
-        .include_node_modules(true)
-        .dist_dir(path.join("dist/server")),
+      TargetOptions::new(Environment::Node).include_node_modules(true),
     );
     if !options.file_kind(&server).contains(FileKind::FILE) {
       entry = entry.code(include_str!("../runtime/server.tsx"));

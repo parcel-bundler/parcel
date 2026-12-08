@@ -670,10 +670,7 @@ fn render_asset_module<'a>(
       ModuleId::Global(_) => None,
     },
     unused_interop_flag,
-    bundle
-      .target
-      .engines
-      .supports(EnvironmentFeature::ArrowFunctions),
+    bundle.target.supports(EnvironmentFeature::ArrowFunctions),
   );
   ast.finalize();
   let (code, map) = content.to_code(

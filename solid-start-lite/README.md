@@ -29,9 +29,10 @@ environments.
 ## Entries
 
 The plugin is also an entry resolver. It resolves the app's directory, which `parcel build` builds
-by default, to its server entry, built for Node into `dist/server`: the app's `server.tsx`, or when
+by default, to its server entry, built for Node: the app's `server.tsx`, or when
 it doesn't have one, the framework's default (`plugin/runtime/server.tsx`), which it generates there,
-so its imports of the app resolve from the app's directory. The server imports the browser entry as
+so its imports of the app resolve from the app's directory. Parcel writes the server to `dist/server.js`,
+its other bundles to `dist/server`, and the browser's to `dist/client`. The server imports the browser entry as
 `framework:entry-client`: the app's `entry-client.tsx`, or the framework's default
 (`plugin/runtime/entry-client.tsx`). Parcel tracks whether each exists, so adding or removing one
 resolves it again. This app has its own `entry-client.tsx`, and uses the default server.
