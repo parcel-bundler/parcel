@@ -312,6 +312,77 @@ describe('react server components', function () {
           assert.equal(v, 3);
         });
 
+        it('should preserve cache() across an await when server actions are present', async function () {
+          await fsFixture(overlayFS, dir)`
+          index.jsx:
+            import {cache} from 'react';
+            import {renderToReadableStream} from 'react-server-dom-parcel/server.edge';
+            import {action} from './actions';
+
+            const getStore = cache(() => ({value: 'not set'}));
+
+            async function Page() {
+              getStore().value = 'set';
+              await new Promise(resolve => setTimeout(resolve, 10));
+              return <p>{getStore().value}</p>;
+            }
+
+            async function render() {
+              let stream = await renderToReadableStream(<Page />);
+              return await new Response(stream).text();
+            }
+            output = {render, action};
+
+          actions.js:
+            "use server";
+            export function action(arg) {
+              return arg + 1;
+            }
+        `;
+
+          let b = await bundle(path.join(dir, '/index.jsx'), {
+            inputFS: overlayFS,
+            targets: ['default'],
+            defaultTargetOptions: {
+              shouldScopeHoist,
+            },
+          });
+
+          let res = (
+            await run(
+              b,
+              {
+                output: null,
+                AbortController,
+                Response,
+                TextEncoder,
+                TextDecoder,
+                ReadableStream,
+                WritableStream,
+                TransformStream,
+                setTimeout,
+                clearTimeout,
+                performance,
+                crypto: (require('crypto'): any).webcrypto,
+                MessageChannel,
+                Event,
+                EventTarget,
+                Blob,
+                File,
+                FormData,
+                Headers,
+                Request,
+                URL,
+                URLSearchParams,
+              },
+              {require: false},
+            )
+          ).output;
+          let result = await res.render();
+          assert(result.includes('set'));
+          assert(!result.includes('not set'));
+        });
+
         it('should support "use server-entry"', async function () {
           await fsFixture(overlayFS, dir)`
           index.jsx:

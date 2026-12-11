@@ -1382,6 +1382,23 @@ ${code}
       }
     }
 
+    // React's edge build decides whether request storage is available by
+    // checking for a global AsyncLocalStorage when it is first evaluated.
+    // In a scope hoisted bundle, concatenated modules evaluate in bundle
+    // order, so the RSC runtime's shim would run after React. Emit the
+    // shim in the prelude so it runs before any bundled module. It is a
+    // no-op where AsyncLocalStorage is already defined or node:async_hooks
+    // is unavailable (e.g. edge runtimes that provide the global).
+    if (this.bundle.env.context === 'react-server') {
+      res +=
+        'if (typeof AsyncLocalStorage === "undefined") {\n' +
+        '  try {\n' +
+        '    globalThis.AsyncLocalStorage = (typeof process !== "undefined" && process.getBuiltinModule ? process.getBuiltinModule("node:async_hooks") : require("node:async_hooks")).AsyncLocalStorage;\n' +
+        '  } catch {}\n' +
+        '}\n';
+      lines += 5;
+    }
+
     // The output format may have specific things to add at the start of the bundle (e.g. imports).
     let [outputFormatPrelude, outputFormatLines] =
       this.outputFormat.buildBundlePrelude();
