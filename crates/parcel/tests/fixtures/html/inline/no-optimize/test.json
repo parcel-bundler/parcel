@@ -1,0 +1,9 @@
+{
+  "description": "production builds without optimization omit the HMR client from inline modules",
+  "input": "index.html",
+  "options": {"mode": "production", "minify": false},
+  "bundles": [
+    {"type": "html", "assets": ["index.html"], "contains": ["inline module ran"], "notContains": ["/__parcel_hmr", "parcelhmrreload"]},
+    {"type": "js", "assets": ["index.html", "main.js"]}
+  ]
+}

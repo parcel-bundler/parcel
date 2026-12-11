@@ -83,6 +83,7 @@ impl JsContent {
   ) -> Result<Arc<dyn Content>, DiagnosticList> {
     const RUNTIME: &str = include_str!(concat!(env!("OUT_DIR"), "/runtime.min.js"));
     const DEV_RUNTIME: &str = include_str!("../dev-runtime.js");
+    const HMR_RUNTIME: &str = include_str!("../hmr-runtime.js");
     // The functions modules converted from ESM call (see `EsmHelpers`). Optimized bundles define
     // those their modules call, by their minified names (see `APP_ESM_HELPERS`). The dev runtime
     // passes them to every module, including hot updates of modules that didn't call them before,
@@ -368,6 +369,11 @@ impl JsContent {
 
     if !should_optimize {
       printer.write_str(DEV_RUNTIME)?;
+      if options.hmr.is_some() {
+        printer.write_str(HMR_RUNTIME)?;
+      } else {
+        printer.write_str("loadAndRunEntries();\n")?;
+      }
     } else if bundle.is_context_root() || rsc::hosts_client_runtime(bundle_graph, bundle) {
       printer.write_str(RUNTIME)?;
     } else {
@@ -1295,39 +1301,25 @@ fn write_runtime_globals(
     }
   }
 
-  if !should_optimize {
-    printer.write_var(
-      "HMR_ENABLED",
-      if options.hmr.is_some() {
-        "true"
-      } else {
-        "false"
-      },
-      true,
-    )?;
+  if let Some(hmr) = options.hmr.as_ref().filter(|_| !should_optimize) {
     // Hot updates are evaluated outside of the bundle, so the runtime exposes its `import.meta` to
     // them, as `module.bundle.importMeta` (see the transformer's `UrlBase`).
-    if options.hmr.is_some() && bundle.target.output_format == OutputFormat::Esmodule {
+    if bundle.target.output_format == OutputFormat::Esmodule {
       printer.write_var(IMPORT_META, "import.meta", true)?;
     }
-    if let Some(hmr) = &options.hmr {
-      // A wildcard address such as 0.0.0.0 is where the server listens, not an address clients can
-      // connect to (Safari refuses to), so the runtime uses the page's host instead.
-      let is_wildcard = hmr
-        .host
-        .parse::<std::net::IpAddr>()
-        .is_ok_and(|ip| ip.is_unspecified());
-      let host = if is_wildcard {
-        "null".into()
-      } else {
-        serde_json::to_string(&hmr.host)?
-      };
-      printer.write_var("HMR_HOST", &host, true)?;
-      printer.write_var("HMR_PORT", &serde_json::to_string(&hmr.port)?, true)?;
+    // A wildcard address such as 0.0.0.0 is where the server listens, not an address clients can
+    // connect to (Safari refuses to), so the runtime uses the page's host instead.
+    let is_wildcard = hmr
+      .host
+      .parse::<std::net::IpAddr>()
+      .is_ok_and(|ip| ip.is_unspecified());
+    let host = if is_wildcard {
+      "null".into()
     } else {
-      printer.write_var("HMR_HOST", "null", true)?;
-      printer.write_var("HMR_PORT", "null", true)?;
-    }
+      serde_json::to_string(&hmr.host)?
+    };
+    printer.write_var("HMR_HOST", &host, true)?;
+    printer.write_var("HMR_PORT", &serde_json::to_string(&hmr.port)?, true)?;
   }
 
   Ok(())
