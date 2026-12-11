@@ -1,7 +1,7 @@
 use std::{cell::RefCell, rc::Rc};
 
 use rquickjs::{JsLifetime, class::Trace};
-use url::Url;
+use url::{Url, form_urlencoded};
 
 #[derive(Clone, Trace, JsLifetime)]
 #[rquickjs::class]
@@ -14,19 +14,13 @@ pub struct URLSearchParams {
 impl URLSearchParams {
   #[qjs(constructor)]
   pub fn url(input: Option<String>) -> Self {
-    let url = if let Some(input) = input {
-      let query = if !input.starts_with('?') {
-        ["?", &input].concat()
-      } else {
-        input
-      };
-      Url::parse("http://example.com")
-        .unwrap()
-        .join(&query)
-        .unwrap()
-    } else {
-      Url::parse("http://example.com").unwrap()
-    };
+    let mut url = Url::parse("http://example.com").unwrap();
+    if let Some(input) = input {
+      let query = input.strip_prefix('?').unwrap_or(&input);
+      url
+        .query_pairs_mut()
+        .extend_pairs(form_urlencoded::parse(query.as_bytes()));
+    }
     URLSearchParams {
       url: Rc::new(RefCell::new(url)),
     }

@@ -376,6 +376,18 @@ fn test_url_searchparams() {
 }
 
 #[test]
+fn test_url_searchparams_string_input() {
+  run(
+    r#"
+    import assert from 'assert';
+    const params = new URLSearchParams('?q=a#b&empty&x=c+d&q=%2B');
+    assert.deepEqual(params.entries(), [['q', 'a#b'], ['empty', ''], ['x', 'c d'], ['q', '+']]);
+    assert.equal(params.toString(), 'q=a%23b&empty=&x=c+d&q=%2B');
+    "#,
+  );
+}
+
+#[test]
 fn test_url_module() {
   run(
     r#"
