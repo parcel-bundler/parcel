@@ -387,22 +387,30 @@ export default (new Runtime({
     ) {
       let serverActions = getServerActions(bundleGraph);
       let code = '';
-      if (serverActions.length > 0) {
-        code +=
-          'import {registerServerActions} from "react-server-dom-parcel/server.edge";\n';
-        code += `registerServerActions({\n`;
-        code += serverActions;
-        code += '});\n';
-      }
 
       // React needs AsyncLocalStorage defined as a global for the edge environment.
-      // Without this, preinit scripts won't be inserted during SSR.
+      // Without this, preinit scripts won't be inserted during SSR, and
+      // `cache()` cannot find the request storage after an `await`.
+      // This must run before react-server-dom-parcel is loaded, since React
+      // decides whether request storage is available when it is first
+      // evaluated. A static import would be hoisted above this shim, so
+      // server actions are registered via `require` below instead. The
+      // scope hoisting packager also emits this shim in the bundle prelude,
+      // since concatenated modules would otherwise evaluate React first.
       code += 'if (typeof AsyncLocalStorage === "undefined") {\n';
       code += '  try {\n';
       code +=
         '    globalThis.AsyncLocalStorage = require("node:async_hooks").AsyncLocalStorage;\n';
       code += '  } catch {}\n';
       code += '}\n';
+
+      if (serverActions.length > 0) {
+        code +=
+          'const {registerServerActions} = require("react-server-dom-parcel/server.edge");\n';
+        code += `registerServerActions({\n`;
+        code += serverActions;
+        code += '});\n';
+      }
 
       runtimes.push({
         filePath: replaceExtension(
