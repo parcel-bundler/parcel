@@ -1,0 +1,26 @@
+[workspace]
+
+[package]
+name = "react-router-lite-plugin"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "react_router_lite_plugin"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+parcel-plugin = { path = "../../crates/parcel-plugin" }
+# Route modules are parsed with Oxc, and edited as text (with string_wizard, a Rust port of
+# magic-string), so the output keeps the authored code as is, with a source map to it.
+oxc_allocator = "0.144"
+oxc_ast = "0.144"
+oxc_parser = "0.144"
+oxc_semantic = "0.144"
+oxc_span = "0.144"
+oxc_syntax = "0.144"
+string_wizard = "1.5"
+
+[dev-dependencies]
+serde_json = "1"

@@ -1,0 +1,17 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["DOM", "DOM.Iterable", "ES2022"],
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "jsx": "react-jsx",
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "verbatimModuleSyntax": true,
+    // React Router's typegen writes `.react-router/types`, which `./+types/<route>` imports
+    // resolve to. react-router-lite doesn't generate them yet, so those imports don't type check.
+    "rootDirs": [".", "./.react-router/types"]
+  },
+  "include": ["app/**/*", ".react-router/types/**/*"]
+}
