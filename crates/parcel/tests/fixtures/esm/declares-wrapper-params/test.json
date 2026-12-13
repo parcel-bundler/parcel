@@ -1,0 +1,13 @@
+[
+  {
+    "description": "an ES module may declare module, exports and require, which unoptimized output wraps modules in a function with parameters for",
+    "input": "index.js",
+    "output": "mine21"
+  },
+  {
+    "description": "an ES module may declare module, exports and require (in production)",
+    "input": "index.js",
+    "options": {"mode": "production"},
+    "output": "mine21"
+  }
+]

@@ -37,8 +37,8 @@ use modules::esm2cjs;
 use node_replacer::NodeReplacer;
 use parcel_core::{
   AssetFlags, AssetSymbols, AssetType, Dependency, DependencyResolution, Environment,
-  EnvironmentFeature, EnvironmentFlags, FileSystem, OutputFormat, PathId,
-  SourceUrl, SpecifierType, Target,
+  EnvironmentFeature, EnvironmentFlags, FileSystem, OutputFormat, PathId, SourceUrl, SpecifierType,
+  Target,
 };
 use parcel_macros::{MacroCallback, MacroError, Macros};
 use rustc_hash::FxHashSet;
@@ -266,6 +266,9 @@ pub struct Ast {
   pub comments: ModuleComments,
   pub global_mark: Mark,
   pub unresolved_mark: Mark,
+  /// Whether the program is an ES module converted to CommonJS, which unoptimized output wraps in
+  /// a function whose parameters its declarations mustn't redeclare (see `with_wrapper_params`).
+  pub converted_esm: bool,
 }
 
 impl Default for Ast {
@@ -281,6 +284,7 @@ impl Default for Ast {
       comments: Default::default(),
       global_mark,
       unresolved_mark,
+      converted_esm: false,
     }
   }
 }
@@ -321,9 +325,14 @@ pub struct TransformAstResult {
 impl Ast {
   pub fn finalize(&mut self) {
     swc_core::common::GLOBALS.set(&*self.globals, || {
-      self
-        .program
-        .visit_mut_with(&mut (reserved_words(), hygiene(), fixer(Some(&self.comments))));
+      let mut passes = (reserved_words(), hygiene(), fixer(Some(&self.comments)));
+      if self.converted_esm {
+        modules::with_wrapper_params(&mut self.program, self.unresolved_mark, |program| {
+          program.visit_mut_with(&mut passes)
+        });
+      } else {
+        self.program.visit_mut_with(&mut passes);
+      }
     });
   }
 
@@ -812,9 +821,11 @@ pub fn transform_to_ast(
           let mut used_esm_helpers = EsmHelpers::empty();
           let mut module = module;
           if !config.is_library() || !config.is_esm_output() {
-            let (helpers, prologue_len) = esm2cjs(&mut module, unresolved_mark, versions);
+            let (helpers, prologue_len, converted_esm) =
+              esm2cjs(&mut module, unresolved_mark, versions);
             used_esm_helpers = helpers;
             result.esm_prologue_len = prologue_len;
+            result.ast.converted_esm = converted_esm;
           }
 
           result.dependencies.extend(global_deps);
