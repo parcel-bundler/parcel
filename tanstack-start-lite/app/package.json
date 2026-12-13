@@ -1,0 +1,25 @@
+{
+  "name": "tanstack-start-lite-app",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "build": "../../target/debug/parcel build",
+    "build:dev": "../../target/debug/parcel build --no-optimize",
+    "start": "node dist/server.js",
+    "dev": "../../target/debug/parcel run"
+  },
+  "dependencies": {
+    "@tanstack/react-router": "1.171.0",
+    "@tanstack/react-start": "1.170.1",
+    "react": "19.2.3",
+    "react-dom": "19.2.3",
+    "zod": "^4.1.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "tanstack-start-lite-plugin": "file:../plugin",
+    "typescript": "^5.9.0"
+  }
+}
