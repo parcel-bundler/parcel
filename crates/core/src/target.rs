@@ -315,7 +315,8 @@ impl Target {
   /// Workers have targets of their own (see the JS transformer), which this doesn't derive.
   /// Whether an entry's bundle exports the entry's exports, so code outside the build can import
   /// them: for libraries, and ES modules that don't run in browsers, such as a server whose platform
-  /// imports its request handler (`export default {fetch}`).
+  /// imports its request handler (`export default {fetch}`). Browser bundles that no page Parcel
+  /// built loads export their entry's exports too (see the JS packager).
   pub fn exports_entry(&self) -> bool {
     self.flags.contains(EnvironmentFlags::IS_LIBRARY)
       || (self.output_format == OutputFormat::Esmodule && !self.environment.is_browser())
