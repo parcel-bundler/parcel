@@ -1,0 +1,7 @@
+{
+  "extends": "@parcel/config-default",
+  "resolvers": ["./resolver.js", "..."],
+  "transformers": {
+    "**/@sveltejs/kit/src/**/*.js": ["./transformer.js", "..."]
+  }
+}
