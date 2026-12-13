@@ -63,47 +63,66 @@ function defines(dev) {
   };
 }
 
+// With `TANSTACK_START_LITE_TIMINGS=1`, logs how long each pass takes, for each asset.
+const now = () => globalThis.performance?.now() ?? Date.now();
+async function time(options, asset, name, f) {
+  if (!options.env.TANSTACK_START_LITE_TIMINGS) {
+    return f();
+  }
+  const start = now();
+  try {
+    return await f();
+  } finally {
+    console.log(`tss-timing ${name} ${(now() - start).toFixed(2)} ${asset.target.isServer() ? 'server' : 'browser'} ${asset.url}`);
+  }
+}
+
 export default new Transformer({
   async transform({asset, options, resolve, fs: assetFs}) {
-    const isServer = asset.target.isServer();
-    const dev = options.mode !== 'production';
-    const query = new URLSearchParams(asset.url.split('?')[1] ?? '');
-    const passes = new Passes(asset);
-
-    if (asset.filePath === routeTreePath(options)) {
-      let code = await generateRouteTree(options, assetFs);
-      if (options.hmrOptions) {
-        code += routeTreeHmr(code);
-      }
-      passes.update({code, map: null});
-      return passes.finish();
-    }
-
-    if (passes.code.includes('TSS_')) {
-      replaceDefines(passes, defines(dev));
-    }
-    if (!/\.[cm]?[jt]sx?$/.test(asset.filePath)) {
-      return passes.finish();
-    }
-
-    // Route modules are split in browsers. The server renders every route, so it gets them whole.
-    if (asset.isSource && !isServer && isRouteFile(asset.filePath, passes.code, options)) {
-      splitRoute(asset, passes, query, options);
-    }
-
-    // Start's own packages use its compile-time APIs too, e.g. `createServerOnlyFn` to keep
-    // `AsyncLocalStorage` out of browsers.
-    if (asset.isSource || /['"]@tanstack\/(start-fn-stubs|react-start)['"]/.test(passes.code)) {
-      await compileStart(asset, passes, query, options, resolve, assetFs);
-    }
-
-    // The code splitter writes webpack's HMR API, which Parcel's is like.
-    if (passes.code.includes('import.meta.webpackHot')) {
-      passes.update({code: passes.code.replaceAll('import.meta.webpackHot', 'module.hot'), map: null, sameLines: true});
-    }
-    return passes.finish();
+    return time(options, asset, 'total', () => transform(asset, options, resolve, assetFs));
   },
 });
+
+/** Runs each of TanStack's compilers that applies to the asset (see the top of this file). */
+async function transform(asset, options, resolve, assetFs) {
+  const isServer = asset.target.isServer();
+  const dev = options.mode !== 'production';
+  const query = new URLSearchParams(asset.url.split('?')[1] ?? '');
+  const passes = new Passes(asset);
+
+  if (asset.filePath === routeTreePath(options)) {
+    let code = await time(options, asset, 'routeTree', () => generateRouteTree(options, assetFs));
+    if (options.hmrOptions) {
+      code += routeTreeHmr(code);
+    }
+    passes.update({code, map: null});
+    return passes.finish();
+  }
+
+  if (passes.code.includes('TSS_')) {
+    replaceDefines(passes, defines(dev));
+  }
+  if (!/\.[cm]?[jt]sx?$/.test(asset.filePath)) {
+    return passes.finish();
+  }
+
+  // Route modules are split in browsers. The server renders every route, so it gets them whole.
+  if (asset.isSource && !isServer && isRouteFile(asset.filePath, passes.code, options)) {
+    await time(options, asset, 'splitRoute', () => splitRoute(asset, passes, query, options));
+  }
+
+  // Start's own packages use its compile-time APIs too, e.g. `createServerOnlyFn` to keep
+  // `AsyncLocalStorage` out of browsers.
+  if (asset.isSource || /['"]@tanstack\/(start-fn-stubs|react-start)['"]/.test(passes.code)) {
+    await time(options, asset, 'compileStart', () => compileStart(asset, passes, query, options, resolve, assetFs));
+  }
+
+  // The code splitter writes webpack's HMR API, which Parcel's is like.
+  if (passes.code.includes('import.meta.webpackHot')) {
+    passes.update({code: passes.code.replaceAll('import.meta.webpackHot', 'module.hot'), map: null, sameLines: true});
+  }
+  return time(options, asset, 'sourceMaps', () => passes.finish());
+}
 
 /**
  * The code of a module through a series of passes, each of which returns new code and a map from it
