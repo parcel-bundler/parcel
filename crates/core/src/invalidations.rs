@@ -179,7 +179,8 @@ impl InvalidationMap {
   /// `changed` are files that were modified or deleted; they match `on_file_change`.
   /// `deleted` is the subset of `changed` that no longer exists; those additionally match
   /// `on_file_delete` (e.g. resolver existence probes whose disappearance changes resolution).
-  /// `created` are newly created files; they match the `on_file_create_*` invalidations. Keeping
+  /// `created` are newly created files; they match the `on_file_create_*` invalidations, and
+  /// `on_file_change`, as creating a file that was read means it was replaced. Keeping
   /// the sets apart matters for patterns that cover many files (globs, file-name-above): modifying
   /// an existing file that happens to match such a pattern must not be mistaken for a creation.
   pub fn invalidate(
@@ -207,6 +208,12 @@ impl InvalidationMap {
 
     for path in created {
       if let Some(indices) = self.on_file_create_path.get(path) {
+        affected.extend(indices);
+      }
+      // A file that was read existed then, so its creation means it was replaced: editors that
+      // save atomically write a new file and rename it over the old one, which watchers report
+      // as a creation, not a change.
+      if let Some(indices) = self.on_file_change.get(path) {
         affected.extend(indices);
       }
 
@@ -281,6 +288,16 @@ mod tests {
     assert_eq!(map.on_file_create_above.len(), 1);
     assert_eq!(map.on_file_create_glob.len(), 2);
     assert_eq!(map.on_file_change[&path("/a/b.js")], [AssetNodeIndex(0)]);
+  }
+
+  #[test]
+  fn file_replaced_by_rename_invalidates_its_readers() {
+    let mut map = InvalidationMap::default();
+    let mut invalidations = Invalidations::default();
+    invalidations.invalidate_on_file_change(path("/project/app/routes.ts"));
+    map.add(AssetNodeIndex(0), invalidations);
+    let affected = map.invalidate(&[], &[path("/project/app/routes.ts")], &[]);
+    assert_eq!(affected, HashSet::from_iter([AssetNodeIndex(0)]));
   }
 
   #[test]
