@@ -5,9 +5,9 @@ from Parcel. It replaces SvelteKit's Vite plugin and vite-plugin-svelte, and not
 runs on SvelteKit's own server and browser runtime (`@sveltejs/kit` 3.5.2, `svelte` 5.61.0), and
 the modules SvelteKit generates for a build come from its own generators.
 
-- `plugin/`: `sveltekit-lite-plugin`, a JS plugin that runs in Parcel's QuickJS plugin runtime. It
-  is an entry resolver, a resolver, a transformer and a linker in one module (`src/index.js`), with
-  the server entries for each platform in `runtime/`. `build/` bundles the build-time parts of
+- `plugin/`: `sveltekit-lite-plugin`, JS plugins that run in Parcel's QuickJS plugin runtime: an
+  entry resolver, a resolver, a transformer and a linker, one module each in `src/`, with what they
+  share in `src/shared.js`, and the server entries for each platform in `runtime/`. `build/` bundles the build-time parts of
   SvelteKit it calls (config, route manifest, code generators) into `lib/kit.js` with Parcel, so
   they load in QuickJS (see below).
 - `app/`: a SvelteKit app built with it. `parcel build` builds the app's directory, which the plugin
@@ -165,8 +165,6 @@ Found along the way and left for later.
 - **Package imports without extensions.** SvelteKit's docs import `#lib/server/auth`; Vite tries
   extensions for package.json `imports`, but Node and Parcel's resolver don't. The plugin resolves
   them for the app.
-- **`@parcel/plugin` isn't built in the repository,** so the plugin imports the linker helpers from
-  `packages-v3/plugin/src/link.ts` and sets its plugin kinds by symbol.
 
 ### SvelteKit
 

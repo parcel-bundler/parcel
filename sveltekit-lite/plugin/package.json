@@ -4,12 +4,20 @@
   "private": true,
   "description": "sveltekit-lite's Parcel plugin: runs SvelteKit apps on Parcel, with SvelteKit's own runtime.",
   "type": "module",
-  "main": "src/index.js",
   "engines": {
     "parcel": "^3.0.0-0"
   },
+  "exports": {
+    "./entry-resolver": "./src/entry-resolver.js",
+    "./resolver": "./src/resolver.js",
+    "./transformer": "./src/transformer.js",
+    "./linker": "./src/linker.js"
+  },
   "scripts": {
     "build": "cd build && ../../../target/debug/parcel build"
+  },
+  "dependencies": {
+    "@parcel/plugin": "file:../../packages-v3/plugin"
   },
   "peerDependencies": {
     "@sveltejs/kit": "3.5.2",
