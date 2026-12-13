@@ -636,6 +636,60 @@ struct JsTargetOptions {
   should_optimize: Option<bool>,
   #[serde(default)]
   is_library: bool,
+  /// Keyed by environment.
+  #[serde(default)]
+  environments: std::collections::BTreeMap<Environment, JsEnvironmentTargetOptions>,
+}
+
+/// The options of a target in a JS target's `environments`: those of any target, other than its
+/// environment, which is its key, and what only the entry's target sets.
+#[derive(serde::Deserialize, Default)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct JsEnvironmentTargetOptions {
+  output_format: Option<OutputFormat>,
+  source_type: Option<SourceType>,
+  engines: Option<parcel_core::Engines>,
+  dist_dir: Option<String>,
+  public_url: Option<String>,
+  include_node_modules: Option<parcel_core::IncludeNodeModules>,
+  should_optimize: Option<bool>,
+}
+
+impl JsEnvironmentTargetOptions {
+  fn into_target_options(self, environment: Environment) -> TargetOptions {
+    TargetOptions {
+      environment,
+      output_format: self.output_format,
+      source_type: self.source_type,
+      engines: self.engines,
+      dist_dir: self.dist_dir.map(|dir| PathId::new(Path::new(&dir))),
+      public_url: self.public_url,
+      include_node_modules: self.include_node_modules,
+      should_optimize: self.should_optimize,
+      ..Default::default()
+    }
+  }
+}
+
+impl From<JsTargetOptions> for TargetOptions {
+  fn from(target: JsTargetOptions) -> Self {
+    TargetOptions {
+      environment: target.environment,
+      output_format: target.output_format,
+      source_type: target.source_type,
+      engines: target.engines,
+      dist_dir: target.dist_dir.map(|dir| PathId::new(Path::new(&dir))),
+      public_url: target.public_url,
+      include_node_modules: target.include_node_modules,
+      should_optimize: target.should_optimize,
+      is_library: target.is_library,
+      environments: target
+        .environments
+        .into_iter()
+        .map(|(environment, options)| options.into_target_options(environment))
+        .collect(),
+    }
+  }
 }
 
 /// An entry as a JS entry resolver returns it, before its target is resolved.
@@ -733,22 +787,7 @@ impl EntryResolver for JsPlugin {
     entries
       .into_iter()
       .map(|entry| {
-        let target = entry.target;
-        let target = parcel_core::resolve_target(
-          entry.path,
-          TargetOptions {
-            environment: target.environment,
-            output_format: target.output_format,
-            source_type: target.source_type,
-            engines: target.engines,
-            dist_dir: target.dist_dir.map(|dir| PathId::new(Path::new(&dir))),
-            public_url: target.public_url,
-            include_node_modules: target.include_node_modules,
-            should_optimize: target.should_optimize,
-            is_library: target.is_library,
-          },
-          options,
-        )?;
+        let target = parcel_core::resolve_target(entry.path, entry.target.into(), options)?;
         let mut resolved = Entry::file(SourceUrl::from_path(&entry.path), Arc::new(target));
         resolved.dist_entry = entry.dist_entry;
         if let Some(code) = entry.code {
@@ -2594,5 +2633,41 @@ impl Linker for JsPlugin {
         })
       })
     })
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  fn target(json: &str) -> Result<TargetOptions, serde_json::Error> {
+    serde_json::from_str::<JsTargetOptions>(json).map(Into::into)
+  }
+
+  #[test]
+  fn targets_configure_environments_by_key() {
+    let options = target(
+      r#"{"environment": "node", "environments": {"browser": {"publicUrl": "/static/"}, "react-server": {}}}"#,
+    )
+    .unwrap();
+    assert_eq!(options.environment, Environment::Node);
+    let [browser, react_server] = &options.environments[..] else {
+      panic!("expected two environments, got {:?}", options.environments);
+    };
+    assert_eq!(browser.environment, Environment::Browser);
+    assert_eq!(browser.public_url.as_deref(), Some("/static/"));
+    assert_eq!(react_server.environment, Environment::ReactServer);
+
+    // Only the entry's target has an environment, is a library, or configures environments.
+    for json in [
+      r#"{"environments": {"node": {"environment": "browser"}}}"#,
+      r#"{"environments": {"node": {"isLibrary": true}}}"#,
+      r#"{"environments": {"node": {"environments": {}}}}"#,
+      r#"{"environments": {"nowhere": {}}}"#,
+      r#"{"environments": [{"environment": "node"}]}"#,
+      r#"{"unknown": true}"#,
+    ] {
+      assert!(target(json).is_err(), "{json} should be rejected");
+    }
   }
 }

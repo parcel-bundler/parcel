@@ -5,15 +5,13 @@ use bitflags::bitflags;
 use browserslist::Distrib;
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Target {
   pub environment: Environment,
-  /// The server target that originated this client environment: a React client one, or one
-  /// switched to from server code (see [`Target::with_environment`]). This allows modules with a
-  /// "use server" directive, or imported back into the server's environment, to restore the exact
-  /// server target rather than reconstructing one.
-  pub rsc_server_target: Option<Arc<Target>>,
+  /// The targets the entry resolver configured for the entry this target derives from. They never
+  /// change after the entry is resolved, and are only read to switch environments (see
+  /// [`Target::with_environment`]).
+  pub entry_targets: Arc<EntryTargets>,
   pub output_format: OutputFormat,
   pub source_type: SourceType,
   pub flags: EnvironmentFlags,
@@ -26,7 +24,6 @@ pub struct Target {
   /// loads a stylesheet. Each conditional variant of a stylesheet becomes a
   /// separate asset, transformed and bundled independently; the packager wraps
   /// a variant's rules in the corresponding nested at-rules.
-  #[serde(default)]
   pub style_condition: Option<Arc<StyleCondition>>,
 }
 
@@ -35,8 +32,7 @@ pub struct Target {
 /// compare equal. Combination happens by nesting at-rules when packaging, so
 /// no condition algebra is needed: nested `@media` and `@supports` are
 /// conjunctions, and nested `@layer` blocks concatenate layer paths.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
 pub struct StyleCondition {
   /// `layer(...)` values in nesting order, outermost first.
   pub layers: Vec<StyleLayer>,
@@ -46,7 +42,7 @@ pub struct StyleCondition {
   pub supports: Vec<Box<str>>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum StyleLayer {
   /// A named layer path such as `theme.spacing`.
   Named(Box<str>),
@@ -55,12 +51,191 @@ pub enum StyleLayer {
   Anonymous(Box<str>),
 }
 
+/// The configured target of one environment of an entry, which [`Target`]s are built from.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
+pub struct TargetConfig {
+  pub environment: Environment,
+  pub output_format: OutputFormat,
+  pub source_type: SourceType,
+  pub flags: EnvironmentFlags,
+  pub source_map: Option<TargetSourceMapOptions>,
+  pub include_node_modules: IncludeNodeModules,
+  pub engines: Engines,
+  pub dist_dir: PathId,
+  pub public_url: String,
+}
+
+impl TargetConfig {
+  /// The target of code in `environment` switched to from code with this target, when it isn't
+  /// configured: see [`Target::with_environment`].
+  pub fn derive(&self, environment: Environment) -> TargetConfig {
+    let mut target = self.clone();
+    target.environment = environment;
+    target.source_type = SourceType::Module;
+    match environment {
+      Environment::ReactServer => {
+        if target.output_format == OutputFormat::Global {
+          target.output_format = OutputFormat::Esmodule;
+        }
+        target.include_node_modules = IncludeNodeModules::Bool(true);
+      }
+      _ if environment.is_browser() => {
+        target.output_format = OutputFormat::Esmodule;
+        if !self.environment.is_browser() && !self.flags.contains(EnvironmentFlags::IS_LIBRARY) {
+          target.include_node_modules = IncludeNodeModules::Bool(true);
+        }
+      }
+      _ => {
+        if target.output_format == OutputFormat::Global {
+          target.output_format = OutputFormat::Esmodule;
+        }
+      }
+    }
+    target
+  }
+
+  /// Whether `target` is this configuration's target, apart from its group and style condition.
+  fn matches(&self, target: &Target) -> bool {
+    self.environment == target.environment
+      && self.output_format == target.output_format
+      && self.source_type == target.source_type
+      && self.flags == target.flags
+      && self.source_map == target.source_map
+      && self.include_node_modules == target.include_node_modules
+      && self.engines == target.engines
+      && self.dist_dir == target.dist_dir
+      && self.public_url == target.public_url
+  }
+
+  /// Hashes the same as [`Target::stable_hash`] does its target, without the group.
+  fn stable_hash<H: std::hash::Hasher>(&self, project_root: &PathId, state: &mut H) {
+    self.environment.hash(state);
+    self.output_format.hash(state);
+    self.source_type.hash(state);
+    self.flags.hash(state);
+    self.source_map.hash(state);
+    self.include_node_modules.hash(state);
+    // Only those for its own environment, which are all that change its output: the others are for
+    // code switched to other environments, whose targets hash them.
+    self
+      .engines
+      .clone()
+      .for_context(self.environment)
+      .hash(state);
+    SourceUrl::from_directory_path(&self.dist_dir).stable_hash(project_root, state);
+    self.public_url.hash(state);
+  }
+}
+
+/// The targets an entry resolver configured for an entry: the entry's own first, then any for the
+/// environments its code switches to. Targets for other environments derive from the entry's.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct EntryTargets {
+  targets: smallvec::SmallVec<[TargetConfig; 1]>,
+}
+
+/// An entry with the default target.
+impl Default for EntryTargets {
+  fn default() -> Self {
+    EntryTargets {
+      targets: smallvec::smallvec![TargetConfig::default()],
+    }
+  }
+}
+
+impl EntryTargets {
+  /// The targets of an entry with the target `entry`, and `others` for other environments. Only
+  /// the first configuration for each environment is kept, and they're ordered by environment, so
+  /// entries that configure the same targets in any order have equal ones.
+  pub fn new(entry: TargetConfig, others: impl IntoIterator<Item = TargetConfig>) -> Arc<Self> {
+    let mut targets: smallvec::SmallVec<[TargetConfig; 1]> = smallvec::smallvec![entry];
+    for other in others {
+      if !targets.iter().any(|t| t.environment == other.environment) {
+        targets.push(other);
+      }
+    }
+    targets[1..].sort_by_key(|t| t.environment);
+    Arc::new(EntryTargets { targets })
+  }
+
+  /// The entry's own target's configuration.
+  pub fn entry(&self) -> &TargetConfig {
+    &self.targets[0]
+  }
+
+  /// The configuration for `environment`, if the entry resolver gave one.
+  pub fn get(&self, environment: Environment) -> Option<&TargetConfig> {
+    self.targets.iter().find(|t| t.environment == environment)
+  }
+
+  /// The entry's target.
+  pub fn entry_target(self: &Arc<Self>) -> Target {
+    self.build(self.entry())
+  }
+
+  /// The target of code in `environment`: the one configured for it, or else one derived from the
+  /// entry's (see [`Target::with_environment`]).
+  pub fn target(self: &Arc<Self>, environment: Environment) -> Target {
+    match self.get(environment) {
+      Some(config) => self.build(config),
+      None => self.build(&self.entry().derive(environment)),
+    }
+  }
+
+  fn build(self: &Arc<Self>, config: &TargetConfig) -> Target {
+    Target {
+      environment: config.environment,
+      entry_targets: self.clone(),
+      output_format: config.output_format,
+      source_type: config.source_type,
+      flags: config.flags,
+      source_map: config.source_map.clone(),
+      include_node_modules: config.include_node_modules.clone(),
+      engines: config.engines.clone(),
+      dist_dir: config.dist_dir,
+      public_url: config.public_url.clone(),
+      style_condition: None,
+    }
+  }
+
+  /// Whether the group is just `target`'s own configuration, so it adds nothing to the target.
+  fn is_only(&self, target: &Target) -> bool {
+    self.targets.len() == 1 && self.entry().matches(target)
+  }
+
+  fn stable_hash<H: std::hash::Hasher>(&self, project_root: &PathId, state: &mut H) {
+    for target in &self.targets {
+      target.stable_hash(project_root, state);
+    }
+  }
+}
+
+#[cfg(test)]
+impl Target {
+  /// This target as the target of an entry that configures no other environments.
+  pub(crate) fn into_entry(self) -> Target {
+    EntryTargets::new(
+      TargetConfig {
+        environment: self.environment,
+        output_format: self.output_format,
+        source_type: self.source_type,
+        flags: self.flags,
+        source_map: self.source_map,
+        include_node_modules: self.include_node_modules,
+        engines: self.engines,
+        dist_dir: self.dist_dir,
+        public_url: self.public_url,
+      },
+      [],
+    )
+    .entry_target()
+  }
+}
+
 impl Hash for Target {
   fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
     self.environment.hash(state);
-    if let Some(target) = &self.rsc_server_target {
-      target.hash(state);
-    }
+    self.entry_targets.hash(state);
     self.output_format.hash(state);
     self.source_type.hash(state);
     self.flags.hash(state);
@@ -118,12 +293,6 @@ impl Target {
       normalized.flags = target
         .flags
         .difference(EnvironmentFlags::MODULE_TYPE_EXTENSION);
-      // Code in a React client environment remembers the server target it came from, so modules
-      // with a "use server" directive (e.g. in an HTML page's scripts) can restore it. This also
-      // gives assets imported from server components the same target as from client components.
-      if target.environment == Environment::ReactServer {
-        normalized.rsc_server_target = Some(target.clone());
-      }
       normalized.include_node_modules = target.client_include_node_modules();
     }
     if strip_condition {
@@ -133,41 +302,52 @@ impl Target {
   }
 
   /// The target of code in `environment`, imported from code with this target, e.g. with
-  /// `import x from './x' with {env: 'browser'}`. Everything but the environment is inherited,
-  /// except what code in the new environment can't use: browsers load ES modules and can't
-  /// resolve bare specifiers, so browser code is ESM with its node_modules bundled, and server
-  /// code is never a classic script.
+  /// `import x from './x' with {env: 'browser'}` or a "use client" directive.
   ///
-  /// Client code remembers the server target it came from, and switching back to its environment
-  /// restores it, so e.g. server functions imported back from browser code get the server's own
-  /// target.
+  /// It's the target the entry resolver configured for the environment, if any. Otherwise it's
+  /// derived from the entry's target, so it's the same whichever environment the code switches
+  /// from: everything is inherited except what code in the new environment can't use. Browsers
+  /// load ES modules and can't resolve bare specifiers, so browser code is ESM with its
+  /// node_modules bundled (except in libraries, whose consumers' bundlers resolve them). React
+  /// server code bundles its node_modules to resolve them with the `react-server` condition.
+  /// Server code is never a classic script.
   ///
-  /// React environments and workers have targets of their own (see the JS transformer), which
-  /// this doesn't derive.
+  /// Workers have targets of their own (see the JS transformer), which this doesn't derive.
   pub fn with_environment(self: &Arc<Self>, environment: Environment) -> Arc<Target> {
     if self.environment == environment {
       return self.clone();
     }
-    if let Some(server) = &self.rsc_server_target
-      && server.environment == environment
-    {
-      return server.clone();
-    }
-    let mut target = (**self).clone();
-    target.environment = environment;
-    target.rsc_server_target = if self.environment.is_server() && environment.is_browser() {
-      Some(self.clone())
+    Arc::new(self.entry_targets.target(environment))
+  }
+
+  /// Whether this and `other` are the same target for an asset of type `ty`. Asset types whose
+  /// code can't switch environments don't depend on the entry's targets, so these are ignored for
+  /// them, sharing e.g. stylesheets and images between entries with different targets.
+  pub fn eq_for_asset(&self, other: &Target, ty: &AssetType) -> bool {
+    if ty.can_switch_environments() {
+      self == other
     } else {
-      None
-    };
-    target.source_type = SourceType::Module;
-    if environment.is_browser() {
-      target.output_format = OutputFormat::Esmodule;
-      target.include_node_modules = self.client_include_node_modules();
-    } else if target.output_format == OutputFormat::Global {
-      target.output_format = OutputFormat::Esmodule;
+      self.environment == other.environment
+        && self.output_format == other.output_format
+        && self.source_type == other.source_type
+        && self.flags == other.flags
+        && self.source_map == other.source_map
+        && self.include_node_modules == other.include_node_modules
+        && self.engines == other.engines
+        && self.dist_dir == other.dist_dir
+        && self.public_url == other.public_url
+        && self.style_condition == other.style_condition
     }
-    Arc::new(target)
+  }
+
+  /// Like [`Target::stable_hash`], for an asset of type `ty`: see [`Target::eq_for_asset`].
+  pub fn stable_hash_for_asset<H: std::hash::Hasher>(
+    &self,
+    ty: &AssetType,
+    project_root: &PathId,
+    state: &mut H,
+  ) {
+    self.stable_hash_with(ty.can_switch_environments(), project_root, state);
   }
 
   /// Whether code with this target can use `feature`. Only browsers' support is known: elsewhere,
@@ -189,9 +369,20 @@ impl Target {
   }
 
   pub fn stable_hash<H: std::hash::Hasher>(&self, project_root: &PathId, state: &mut H) {
+    self.stable_hash_with(true, project_root, state);
+  }
+
+  fn stable_hash_with<H: std::hash::Hasher>(
+    &self,
+    entry_targets: bool,
+    project_root: &PathId,
+    state: &mut H,
+  ) {
     self.environment.hash(state);
-    if let Some(target) = &self.rsc_server_target {
-      target.stable_hash(project_root, state);
+    // Not when they're just this target's own, which these fields already hash, so that entries
+    // that don't configure other environments keep their identity.
+    if entry_targets && !self.entry_targets.is_only(self) {
+      self.entry_targets.stable_hash(project_root, state);
     }
     self.output_format.hash(state);
     self.source_type.hash(state);
@@ -676,7 +867,9 @@ bitflags! {
 
 impl_bitflags_serde!(EnvironmentFlags);
 
-#[derive(PartialEq, Eq, Clone, Copy, Debug, Hash, Default, Serialize, Deserialize)]
+#[derive(
+  PartialEq, Eq, PartialOrd, Ord, Clone, Copy, Debug, Hash, Default, Serialize, Deserialize,
+)]
 #[serde(rename_all = "kebab-case")]
 pub enum Environment {
   #[default]
@@ -837,5 +1030,132 @@ mod tests {
     let back: Version = serde_json::from_str(&s).unwrap();
     assert_eq!(back.major(), 11);
     assert_eq!(back.minor(), 3);
+  }
+
+  /// An entry's target for `environment`, with `others` configured for other environments.
+  fn entry_target(environment: Environment, others: Vec<TargetConfig>) -> Arc<Target> {
+    let config = TargetConfig {
+      environment,
+      output_format: if environment.is_server() {
+        OutputFormat::Commonjs
+      } else {
+        OutputFormat::Global
+      },
+      include_node_modules: IncludeNodeModules::Bool(false),
+      ..Default::default()
+    };
+    Arc::new(EntryTargets::new(config, others).entry_target())
+  }
+
+  #[test]
+  fn switching_environments_restores_the_entrys_target() {
+    let server = entry_target(Environment::Node, vec![]);
+    let client = server.with_environment(Environment::Browser);
+    assert_eq!(client.output_format, OutputFormat::Esmodule);
+    assert_eq!(client.include_node_modules, IncludeNodeModules::Bool(true));
+    assert!(Arc::ptr_eq(&client.entry_targets, &server.entry_targets));
+    assert_eq!(client.with_environment(Environment::Node), server);
+  }
+
+  #[test]
+  fn switched_targets_derive_from_the_entry() {
+    let server = entry_target(Environment::Node, vec![]);
+    let client = server.with_environment(Environment::Browser);
+    // The same React server target whether switched to from the server or from client code.
+    let react_server = server.with_environment(Environment::ReactServer);
+    assert_eq!(
+      client.with_environment(Environment::ReactServer),
+      react_server
+    );
+    assert_eq!(react_server.output_format, OutputFormat::Commonjs);
+    assert_eq!(
+      react_server.include_node_modules,
+      IncludeNodeModules::Bool(true)
+    );
+    // React client code from server components, and server functions imported back from it.
+    let react_client = react_server.with_environment(Environment::ReactClient);
+    assert_eq!(react_client.output_format, OutputFormat::Esmodule);
+    assert_eq!(
+      react_client.with_environment(Environment::ReactServer),
+      react_server
+    );
+  }
+
+  #[test]
+  fn configured_targets_replace_derived_ones() {
+    let browser = TargetConfig {
+      environment: Environment::Browser,
+      output_format: OutputFormat::Global,
+      public_url: "/static/".into(),
+      ..Default::default()
+    };
+    let server = entry_target(Environment::Node, vec![browser.clone()]);
+    let client = server.with_environment(Environment::Browser);
+    assert!(browser.matches(&client));
+    assert_eq!(client.with_environment(Environment::Node), server);
+  }
+
+  #[test]
+  fn normalized_targets_keep_the_entry_targets() {
+    let server = entry_target(Environment::ReactServer, vec![]);
+    // CSS imported from server components, and scripts in HTML pages imported from them.
+    let html = Target::normalize(&server, &AssetType::Html);
+    assert_eq!(html.environment, Environment::ReactClient);
+    assert_eq!(html.with_environment(Environment::ReactServer), server);
+  }
+
+  #[test]
+  fn leaf_assets_ignore_the_entry_targets() {
+    let root = PathId::new(std::path::Path::new("/"));
+    let hash = |target: &Target, ty: &AssetType| {
+      let mut hasher = std::hash::DefaultHasher::new();
+      target.stable_hash_for_asset(ty, &root, &mut hasher);
+      std::hash::Hasher::finish(&hasher)
+    };
+    // Two server entries with different client targets: CSS they import is the same asset, but
+    // HTML isn't, since its scripts can switch to the client.
+    let a = entry_target(Environment::Node, vec![]);
+    let b = entry_target(
+      Environment::Node,
+      vec![TargetConfig {
+        environment: Environment::Browser,
+        public_url: "/b/".into(),
+        ..Default::default()
+      }],
+    );
+    let css = |t| Target::normalize(t, &AssetType::Css);
+    assert!(css(&a).eq_for_asset(&css(&b), &AssetType::Css));
+    assert_eq!(
+      hash(&css(&a), &AssetType::Css),
+      hash(&css(&b), &AssetType::Css)
+    );
+    let html = |t| Target::normalize(t, &AssetType::Html);
+    assert!(!html(&a).eq_for_asset(&html(&b), &AssetType::Html));
+    assert_ne!(
+      hash(&html(&a), &AssetType::Html),
+      hash(&html(&b), &AssetType::Html)
+    );
+  }
+
+  #[test]
+  fn stable_hash_ignores_entry_targets_of_only_the_target_itself() {
+    let root = PathId::new(std::path::Path::new("/"));
+    let hash = |target: &Target| {
+      let mut hasher = std::hash::DefaultHasher::new();
+      target.stable_hash(&root, &mut hasher);
+      std::hash::Hasher::finish(&hasher)
+    };
+    let entry = entry_target(Environment::Node, vec![]);
+    let mut hasher = std::hash::DefaultHasher::new();
+    entry.entry_targets.entry().stable_hash(&root, &mut hasher);
+    assert_eq!(hash(&entry), std::hash::Hasher::finish(&hasher));
+    let other = entry_target(
+      Environment::Node,
+      vec![TargetConfig {
+        environment: Environment::Browser,
+        ..Default::default()
+      }],
+    );
+    assert_ne!(hash(&entry), hash(&other));
   }
 }

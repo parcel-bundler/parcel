@@ -28,6 +28,9 @@ pub struct TargetOptions {
   pub include_node_modules: Option<bool>,
   pub should_optimize: Option<bool>,
   pub is_library: bool,
+  /// The targets of other environments the entry's code switches to: see
+  /// [`TargetOptions::environment_target`].
+  pub environments: Vec<TargetOptions>,
 }
 
 impl Default for TargetOptions {
@@ -49,6 +52,7 @@ impl TargetOptions {
       include_node_modules: None,
       should_optimize: None,
       is_library: false,
+      environments: Vec::new(),
     }
   }
 
@@ -92,7 +96,34 @@ impl TargetOptions {
     self
   }
 
+  /// Configures the target of code the entry's code switches to `target.environment`, e.g. the
+  /// browser target of a server entry's client components. What `target` leaves `None` is that of
+  /// the target derived from this one (as for code switched to an environment that isn't
+  /// configured), not filled in as for an entry. It can't be a library or configure environments
+  /// of its own, nor configure this target's environment, or another one twice.
+  ///
+  /// ```rust,ignore
+  /// let target = TargetOptions::new(Environment::Node)
+  ///   .environment_target(TargetOptions::new(Environment::Browser).public_url("/static/"));
+  /// ```
+  pub fn environment_target(mut self, target: TargetOptions) -> Self {
+    self.environments.push(target);
+    self
+  }
+
   fn with_raw<R>(&self, f: impl FnOnce(*const ffi::TargetOptions) -> R) -> Result<R, Diagnostic> {
+    let mut environments = Vec::with_capacity(self.environments.len());
+    with_raw_targets(&self.environments, &mut environments, |environments| {
+      self.with_raw_one(environments, f)
+    })?
+  }
+
+  /// Calls `f` with this target, configuring `environments`.
+  fn with_raw_one<R>(
+    &self,
+    environments: &[ffi::TargetOptions],
+    f: impl FnOnce(*const ffi::TargetOptions) -> R,
+  ) -> Result<R, Diagnostic> {
     let dist_dir = self.dist_dir.as_deref().map(utf8_path).transpose()?;
     let engines = self.engines.as_ref().map(|engines| {
       with_sized(|raw: &mut ffi::Engines| {
@@ -144,9 +175,34 @@ impl TargetOptions {
         raw.public_url = public_url.as_ptr();
         raw.public_url_len = public_url.len();
       }
+      if !environments.is_empty() {
+        raw.environments = environments.as_ptr();
+        raw.environments_len = environments.len();
+      }
       f(raw)
     }))
   }
+}
+
+/// Calls `f` with `targets` as raw structs, collected into `raw`. Each is made within the previous
+/// one's call, so the data their pointers point to lives until `f` returns.
+fn with_raw_targets<R>(
+  targets: &[TargetOptions],
+  raw: &mut Vec<ffi::TargetOptions>,
+  f: impl FnOnce(&[ffi::TargetOptions]) -> R,
+) -> Result<R, Diagnostic> {
+  let Some((first, rest)) = targets.split_first() else {
+    return Ok(f(raw));
+  };
+  if !first.environments.is_empty() {
+    return Err(Diagnostic::new(
+      "A target configured for another environment can't configure environments of its own",
+    ));
+  }
+  first.with_raw_one(&[], |target| {
+    raw.push(unsafe { *target });
+    with_raw_targets(rest, raw, f)
+  })?
 }
 
 /// An entry an entry resolver returns from [`Plugin::resolve_entry`](crate::Plugin::resolve_entry).
@@ -235,4 +291,38 @@ fn raw_version(version: Option<Version>) -> u16 {
   version.map_or(0, |version| {
     (version.major as u16) << 8 | version.minor as u16
   })
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn targets_pass_the_targets_of_other_environments() {
+    let target = TargetOptions::new(Environment::Node)
+      .environment_target(TargetOptions::new(Environment::Browser).public_url("/static/"))
+      .environment_target(TargetOptions::new(Environment::ReactServer));
+    target
+      .with_raw(|raw| {
+        let raw = unsafe { &*raw };
+        assert_eq!(raw.environment, Environment::Node.0);
+        assert_eq!(raw.environments_len, 2);
+        let others = unsafe { std::slice::from_raw_parts(raw.environments, 2) };
+        assert_eq!(others[0].environment, Environment::Browser.0);
+        assert_eq!(others[0].size, size_of::<ffi::TargetOptions>());
+        let public_url =
+          unsafe { std::slice::from_raw_parts(others[0].public_url, others[0].public_url_len) };
+        assert_eq!(public_url, b"/static/");
+        assert!(others[0].environments.is_null());
+        assert_eq!(others[1].environment, Environment::ReactServer.0);
+      })
+      .unwrap();
+
+    // Only the entry's target configures environments.
+    let nested = TargetOptions::new(Environment::Node).environment_target(
+      TargetOptions::new(Environment::Browser)
+        .environment_target(TargetOptions::new(Environment::ReactServer)),
+    );
+    assert!(nested.with_raw(|_| ()).is_err());
+  }
 }

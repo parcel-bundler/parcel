@@ -37,7 +37,7 @@ use modules::esm2cjs;
 use node_replacer::NodeReplacer;
 use parcel_core::{
   AssetFlags, AssetSymbols, AssetType, Dependency, DependencyResolution, Environment,
-  EnvironmentFeature, EnvironmentFlags, FileSystem, IncludeNodeModules, OutputFormat, PathId,
+  EnvironmentFeature, EnvironmentFlags, FileSystem, OutputFormat, PathId,
   SourceUrl, SpecifierType, Target,
 };
 use parcel_macros::{MacroCallback, MacroError, Macros};
@@ -245,55 +245,13 @@ fn directive_target(target: &Arc<Target>, directives: &[JsWord]) -> Option<Arc<T
     Environment::ReactServer
       if has_directive("use client") || has_directive("use client-entry") =>
     {
-      Some(react_target(target, Environment::ReactClient))
+      Some(target.with_environment(Environment::ReactClient))
     }
     Environment::ReactClient if has_directive("use server") => {
-      Some(react_target(target, Environment::ReactServer))
+      Some(target.with_environment(Environment::ReactServer))
     }
     _ => None,
   }
-}
-
-/// The target for code in a React environment, imported from code with the given target.
-pub(crate) fn react_target(target: &Arc<Target>, environment: Environment) -> Arc<Target> {
-  if target.environment == environment {
-    return target.clone();
-  }
-
-  if environment == Environment::ReactServer
-    && let Some(server_target) = &target.rsc_server_target
-    && server_target.environment == environment
-  {
-    return server_target.clone();
-  }
-
-  let rsc_server_target = if environment == Environment::ReactClient {
-    match target.environment {
-      Environment::ReactServer => Some(target.clone()),
-      _ => target.rsc_server_target.clone(),
-    }
-  } else {
-    None
-  };
-
-  Arc::new(Target {
-    environment,
-    rsc_server_target,
-    source_type: SourceType::Module,
-    // Server code runs in the same environment as the code that imports it, and client code in
-    // browsers.
-    output_format: match environment {
-      Environment::ReactServer => target.output_format,
-      Environment::ReactClient => OutputFormat::Esmodule,
-      _ => unreachable!(),
-    },
-    include_node_modules: match environment {
-      // Packages must be bundled to resolve with the `react-server` condition.
-      Environment::ReactServer => IncludeNodeModules::Bool(true),
-      _ => target.client_include_node_modules(),
-    },
-    ..(**target).clone()
-  })
 }
 
 /// A module's program and comments. Cloning it copies the comments rather than sharing them:
