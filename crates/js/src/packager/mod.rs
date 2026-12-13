@@ -1348,6 +1348,9 @@ fn write_runtime_globals(
 
 /// Exports the main entry's exports from an ES module entry bundle whose target exports them (see
 /// `Target::exports_entry`), e.g. a server's `export default {fetch}` for the platform that runs it.
+/// Browser bundles export them too, unless a page Parcel built loads them: code outside the build
+/// may load the bundle with a native `import()`, e.g. a framework's router loading a route module
+/// it got the URL of with `type: 'assets'`, and expects the module's exports.
 /// The runtime has already run the entry, so this reads its exports from the module cache.
 /// They're a snapshot: assignments to a `let` export after it runs aren't seen.
 fn write_entry_exports(
@@ -1360,9 +1363,13 @@ fn write_entry_exports(
   let Some(main) = bundle.main_entry_asset else {
     return Ok(());
   };
-  if !bundle.target.exports_entry()
+  let exported = if bundle.target.environment.is_browser() {
+    !bundle_graph.is_page_hosted(bundle)
+  } else {
+    bundle.target.exports_entry() && bundle.flags.contains(BundleFlags::ENTRY)
+  };
+  if !exported
     || bundle.target.flags.contains(EnvironmentFlags::IS_LIBRARY)
-    || !bundle.flags.contains(BundleFlags::ENTRY)
     || bundle.entry_assets.is_empty()
   {
     return Ok(());
