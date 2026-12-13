@@ -1305,3 +1305,41 @@ fn bundles_that_reference_each_other_are_hashed_together() {
   removed.sort();
   assert_eq!(removed, vec![other, page]);
 }
+
+#[test]
+fn context_closure_includes_bundles_linked_modules_load() {
+  let (mut parcel, _input, _output) = setup(
+    &[
+      (
+        "/project/index.js",
+        "@import ./marker.js\nconsole.log('index')",
+      ),
+      ("/project/marker.js", "@require /project/other.js"),
+      ("/project/other.js", "console.log('other')"),
+    ],
+    &["/project/index.js", "/project/other.js"],
+  );
+
+  let bundle_graph = parcel.build().expect("build failed");
+  let bundle = |name: &str| {
+    bundle_graph
+      .bundles
+      .iter()
+      .position(|bundle| bundle.dist_path().to_path_buf().ends_with(name))
+      .unwrap()
+  };
+  let (index, other) = (bundle("index.js"), bundle("other.js"));
+  // index.js only loads other.js through the module its dependency on marker.js is linked to, so
+  // other.js runs in index.js's context, e.g. for HMR updates to the process running it.
+  assert!(
+    bundle_graph
+      .links()
+      .modules()
+      .any(|module| module.requires_bundles == [other]),
+    "the linked module loads other.js"
+  );
+  assert_eq!(
+    bundle_graph.context_closure(&bundle_graph.bundles[index]),
+    [other]
+  );
+}

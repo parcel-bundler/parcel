@@ -313,6 +313,14 @@ impl Target {
   /// Server code is never a classic script.
   ///
   /// Workers have targets of their own (see the JS transformer), which this doesn't derive.
+  /// Whether an entry's bundle exports the entry's exports, so code outside the build can import
+  /// them: for libraries, and ES modules that don't run in browsers, such as a server whose platform
+  /// imports its request handler (`export default {fetch}`).
+  pub fn exports_entry(&self) -> bool {
+    self.flags.contains(EnvironmentFlags::IS_LIBRARY)
+      || (self.output_format == OutputFormat::Esmodule && !self.environment.is_browser())
+  }
+
   pub fn with_environment(self: &Arc<Self>, environment: Environment) -> Arc<Target> {
     if self.environment == environment {
       return self.clone();

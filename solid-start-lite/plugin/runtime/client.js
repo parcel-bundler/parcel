@@ -1,5 +1,6 @@
 // `framework:client`: the browser's side of the framework.
 import {hydrate as solidHydrate} from '@solidjs/web';
+import {revalidate} from '@solidjs/router';
 import {pageRoutes} from 'framework:routes';
 import {assets} from 'framework:client-manifest';
 
@@ -26,6 +27,15 @@ collect(pageRoutes);
  * first, under the same hydration keys, which Solid then uses rather than importing them.
  */
 export async function hydrate(code, element) {
+  if (module.hot) {
+    // Code only the server runs changed, such as a server function. Rather than reloading, the
+    // page keeps its state, and the router refetches its queries, which reach the new code.
+    window.addEventListener('parcelhmrreload', event => {
+      event.preventDefault();
+      revalidate();
+    });
+  }
+
   const hy = globalThis._$HY;
   const mapping = hy?.r._assets;
   if (mapping) {

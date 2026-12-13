@@ -1,0 +1,16 @@
+// Deploys the app to Cloudflare Workers, built with `npm run build:cloudflare`: the worker is
+// `dist/worker.js`, which loads the server's other bundles from `dist/server`, and Cloudflare
+// serves the browser's files in `dist/client` from the site's root, before the worker runs.
+{
+  "name": "solid-start-lite",
+  "main": "dist/worker.js",
+  "compatibility_date": "2026-12-01",
+  // For `node:async_hooks`, which Solid uses to give server functions their request.
+  "compatibility_flags": ["nodejs_compat"],
+  // Parcel already bundled it.
+  "no_bundle": true,
+  "base_dir": "dist",
+  "find_additional_modules": true,
+  "rules": [{"type": "ESModule", "globs": ["worker.js", "server/*.js"]}],
+  "assets": {"directory": "dist/client"}
+}

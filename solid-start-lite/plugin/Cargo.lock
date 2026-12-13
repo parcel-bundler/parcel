@@ -637,7 +637,9 @@ dependencies = [
 name = "parcel-transformer-solid"
 version = "0.1.0"
 dependencies = [
+ "oxc_sourcemap",
  "parcel-plugin",
+ "serde_json",
  "solidjs-compiler",
 ]
 

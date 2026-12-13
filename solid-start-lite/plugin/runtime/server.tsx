@@ -1,10 +1,7 @@
-// The framework's default server entry, built for Node, which the plugin's entry resolver generates
-// in the app's directory when it doesn't have its own `server.tsx`. It renders the route matching
-// each request.
-import {createReadStream, existsSync} from 'node:fs';
-import {createServer, type IncomingMessage, type ServerResponse} from 'node:http';
-import {dirname, extname, join, normalize} from 'node:path';
-import {Readable} from 'node:stream';
+// The framework's default request handler, which `framework:server` resolves to when the app doesn't
+// have its own `server.tsx`. It speaks web requests and responses, so the same handler runs on every
+// platform: the entry for the platform (`node.ts`, `cloudflare.ts`) serves the browser's files and
+// passes it everything else.
 import {generateHydrationScript, renderToStream} from '@solidjs/web';
 import {
   configureServerFunctionsServer,
@@ -22,12 +19,6 @@ import client from 'framework:entry-client' with {type: 'assets', env: 'browser'
 
 // Server functions run with their request visible to `getRequestEvent()`.
 configureServerFunctionsServer({provideEvent: provideRequestEvent});
-
-const port = Number(process.env.PORT ?? 3000);
-// The dist directory, where this file is: Parcel writes the server's other bundles to `server/` in
-// it, and the browser's to `client/`. Parcel replaces `import.meta.url` with the source file's URL,
-// so it's found from the script Node runs instead.
-const distDir = dirname(process.argv[1]);
 
 /** Renders the page at `url`, or returns `undefined` when no route matches it. */
 export async function render(url: string): Promise<string | undefined> {
@@ -54,56 +45,15 @@ export async function render(url: string): Promise<string | undefined> {
 </html>`;
 }
 
-const types: Record<string, string> = {
-  '.js': 'text/javascript',
-  '.css': 'text/css',
-  '.map': 'application/json',
-};
-
-/** Calls a server function with a request from Node's HTTP server, which speaks web requests. */
-async function callServerFunction(req: IncomingMessage, res: ServerResponse, url: URL) {
-  const headers = new Headers();
-  for (const [name, value] of Object.entries(req.headers)) {
-    for (const v of Array.isArray(value) ? value : value == null ? [] : [value]) {
-      headers.append(name, v);
-    }
+/** Responds to `request`: calls a server function, or renders the page it's for. */
+export default async function handle(request: Request): Promise<Response> {
+  const url = new URL(request.url);
+  if (url.pathname === '/_server' || url.pathname.startsWith('/_server/')) {
+    return handleServerFunctionRequest(request);
   }
-  const hasBody = req.method !== 'GET' && req.method !== 'HEAD';
-  const response = await handleServerFunctionRequest(
-    new Request(url, {
-      method: req.method,
-      headers,
-      body: hasBody ? (Readable.toWeb(req) as ReadableStream) : undefined,
-      // @ts-expect-error Node needs this to send a streamed body.
-      duplex: hasBody ? 'half' : undefined,
-    }),
-  );
-  res.writeHead(response.status, [...response.headers].flat());
-  if (response.body) {
-    Readable.fromWeb(response.body as any).pipe(res);
-  } else {
-    res.end();
-  }
-}
-
-if (process.env.SOLID_START_LITE_NO_LISTEN == null) {
-  createServer(async (req, res) => {
-    const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
-    if (url.pathname === '/_server' || url.pathname.startsWith('/_server/')) {
-      await callServerFunction(req, res, url);
-      return;
-    }
-    const file = join(distDir, normalize(url.pathname));
-    // Only browser bundles are public: the dist directory also holds the server's.
-    if (url.pathname.startsWith('/client/') && file.startsWith(distDir) && existsSync(file)) {
-      res.writeHead(200, {'content-type': types[extname(file)] ?? 'application/octet-stream'});
-      createReadStream(file).pipe(res);
-      return;
-    }
-    const html = await render(url.pathname);
-    res.writeHead(html == null ? 404 : 200, {'content-type': 'text/html; charset=utf-8'});
-    res.end(html ?? 'Not found');
-  }).listen(port, () => {
-    console.log(`solid-start-lite listening on http://localhost:${port}`);
+  const html = await render(url.pathname);
+  return new Response(html ?? 'Not found', {
+    status: html == null ? 404 : 200,
+    headers: {'content-type': 'text/html; charset=utf-8'},
   });
 }

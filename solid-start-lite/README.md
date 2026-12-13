@@ -15,8 +15,8 @@ environments.
 
 1. ✅ Server rendering: one hard-coded route, rendered by the server entry.
 2. ✅ Hydration: the server imports `framework:entry-client` `with {env: 'browser'}`, which Parcel
-   builds as a browser bundle that runs on load, and the plugin's linker gives the server that
-   bundle's URL, preloads and styles (`client.scripts`, `client.preloads`, `client.styles`).
+   builds as a browser bundle that runs on load, and its `type: 'assets'` import gives the server
+   that bundle's URL, preloads and styles (`client.scripts`, `client.preloads`, `client.styles`).
 3. ✅ File routes: the plugin resolves `framework:routes` to a module it generates from the files in
    `routes/` (see below), which `app.tsx` passes to `@solidjs/router`. Each route is a bundle of
    its own in both environments, loaded when it's first shown. Parcel tracks the glob, so adding or
@@ -25,17 +25,46 @@ environments.
    call them through `/_server` (see below).
 5. ✅ Default entries: the framework provides the server and browser entries, which an app can
    replace with its own.
+6. ✅ Hot reloading: `npm run dev` runs the server with `parcel run`, which updates its modules in
+   place, and browsers hot reload components (see below).
+7. ✅ Presets: the same app deploys to Node or Cloudflare Workers (see below).
 
 ## Entries
 
 The plugin is also an entry resolver. It resolves the app's directory, which `parcel build` builds
-by default, to its server entry, built for Node: the app's `server.tsx`, or when
-it doesn't have one, the framework's default (`plugin/runtime/server.tsx`), which it generates there,
-so its imports of the app resolve from the app's directory. Parcel writes the server to `dist/server.js`,
-its other bundles to `dist/server`, and the browser's to `dist/client`. The server imports the browser entry as
-`framework:entry-client`: the app's `entry-client.tsx`, or the framework's default
+by default, to the server entry for the platform the app is deployed to (see Presets). Each serves
+the browser's files, and passes every other request to the app's handler, `framework:server`: the
+app's `server.tsx`, or when it doesn't have one, the framework's default
+(`plugin/runtime/server.tsx`), a function from a web `Request` to a `Response`, which it generates in
+the app's directory, so its imports of the app resolve from there. The server imports the browser
+entry as `framework:entry-client`: the app's `entry-client.tsx`, or the framework's default
 (`plugin/runtime/entry-client.tsx`). Parcel tracks whether each exists, so adding or removing one
 resolves it again. This app has its own `entry-client.tsx`, and uses the default server.
+
+## Presets
+
+`SOLID_START_LITE_PRESET` picks the platform, like Nitro's `NITRO_PRESET`:
+
+- `node` (the default): `dist/server.js`, an HTTP server (`plugin/runtime/node.ts`), with the
+  server's other bundles in `dist/server`, and the browser's in `dist/client`, which it serves at
+  `/client/`. `npm start` runs it.
+- `cloudflare`: `dist/worker.js`, a Cloudflare Worker (`plugin/runtime/cloudflare.ts`) exporting a
+  `fetch` handler. The browser's files are in `dist/client`, at the site's root, which Cloudflare
+  serves itself, from the worker's assets (see `wrangler.jsonc`). It's built for Node: Workers run
+  it with `nodejs_compat`, for `node:async_hooks`. `npm run build:cloudflare` builds it, and
+  `npm run preview:cloudflare` runs it locally in workerd.
+
+A preset is about 10 to 70 lines: the entry, and the target options the resolver gives it.
+
+## Hot reloading
+
+`npm run dev` builds in watch mode and runs the server with `parcel run`. In browsers, the plugin
+runs Solid's refresh pass on components, so editing one patches it on the page. Its own state is
+reset, as with Solid's refresh elsewhere. The server process gets the same updates, and accepts them
+in its entry (`module.hot.accept('framework:server')`), so it keeps running with the new modules:
+the next request renders with them. When code only the server runs changes, such as a server
+function, browsers get `parcelhmrreload`; the framework's client calls the router's `revalidate()`
+rather than reloading, so queries refetch with the new code and the page keeps its state.
 
 ## Routes
 
@@ -106,18 +135,22 @@ Found along the way and left for later.
 - **Imports across environments with no linker.** If no linker handles an import that crosses
   environments, what the importer gets is undefined. It should be a build error, or an empty module.
 - **Custom environments.** Environments are a fixed set (`node`, `browser`, ...). Frameworks may want
-  their own, such as an edge runtime or React Server Components.
+  their own, such as React Server Components. Cloudflare Workers didn't need one: the `node`
+  environment's output runs there with `nodejs_compat`. A runtime without Node's APIs (or one whose
+  packages need the `worker` or `workerd` export conditions) would.
 - **The JS transformer running twice.** Naming Parcel's JS transformer explicitly in a pipeline runs
   it twice. The app's `.parcelrc` avoids it with `"..."`.
 - **Native plugins in Go and Swift** have no wrappers for linkers, `generate` or asset tags yet;
   Rust and JS do, and C can call the functions in `plugin.h`.
+- **URLs between environments with different dist directories.** A `type: 'url'` import of a
+  browser file from Node code resolves to a file URL in the importer's dist directory, which is
+  wrong when the browser's target has a dist directory of its own (the `cloudflare` preset's).
+  `type: 'assets'` imports use public URLs, so they're unaffected.
+- **Deploy-time configuration.** The `cloudflare` preset relies on the app's `wrangler.jsonc` naming
+  the right files. A plugin could emit it, or Parcel could let a target describe its platform.
 
 ### Framework
 
-- **HMR and a dev server.** Builds are one-off; there's no watch-mode server or hot reloading yet.
-- **Source maps for server functions.** Modules with `"use server"` have no source map: the JSX
-  compiler's map describes the directives pass's output, not the authored code, and the two maps
-  aren't combined yet.
 - **Solid's chunk loading.** Instead of Parcel exporting modules from its bundles, Solid could take
   a hook for loading the modules hydration needs, as it takes a function for the asset manifest.
 
@@ -130,3 +163,6 @@ npm install
 npm run build:dev          # builds the plugin, then the app, without optimizing
 PORT=3000 npm start
 ```
+
+Or `npm run dev` to hot reload, and `npm run build:cloudflare && npm run preview:cloudflare` for
+Workers.

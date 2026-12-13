@@ -160,8 +160,10 @@ impl<'a> BundleGraph<'a> {
   /// Sets the link table, once linking is done.
   pub(crate) fn set_links(&mut self, links: LinkTable) {
     self.links = links;
-    // Linked modules import assets by id, so which assets are bundle private may have changed.
+    // Linked modules import assets by id, so which assets are bundle private may have changed, and
+    // they load bundles of their own (see `context_closure`).
     self.externally_referenced = OnceLock::new();
+    self.context_closures = OnceLock::new();
   }
 
   /// Whether nothing outside the one bundle that contains `asset` refers to it by id: no other
@@ -368,8 +370,8 @@ impl<'a> BundleGraph<'a> {
   }
 
   /// Bundles that code in `root`'s execution context may load or resolve by stable key (see
-  /// `Bundle::is_context_root`): everything reachable through bundle references and Parcel's
-  /// loader, without entering other contexts. Workers, URL imports and other roots are included,
+  /// `Bundle::is_context_root`): everything reachable through bundle references, Parcel's loader
+  /// and the bundles generated modules load, without entering other contexts. Workers, URL imports and other roots are included,
   /// but not their contents. The runtime resolves these through a manifest.
   pub fn context_closure(&self, root: &Bundle) -> &[usize] {
     let indices = self.bundle_indices.get_or_init(|| {
@@ -392,6 +394,7 @@ impl<'a> BundleGraph<'a> {
     let mut stack: Vec<usize> = self
       .bundle_dependency_targets(root)
       .chain(root.referenced_bundles.iter().copied())
+      .chain(self.linked_bundles(root))
       .collect();
     while let Some(index) = stack.pop() {
       if std::mem::replace(&mut visited[index], true) || self.bundles[index].id == root.id {
@@ -412,10 +415,28 @@ impl<'a> BundleGraph<'a> {
       if enters {
         stack.extend(self.bundle_dependency_targets(bundle));
         stack.extend(&bundle.referenced_bundles);
+        stack.extend(self.linked_bundles(bundle));
       }
     }
     closure.sort_unstable();
     closure
+  }
+
+  /// The bundles that generated modules in `bundle` load before they run (see
+  /// `LinkedModule::requires_bundles`).
+  fn linked_bundles<'b>(&'b self, bundle: &'b Bundle) -> impl Iterator<Item = usize> + 'b {
+    self
+      .links
+      .for_bundle(bundle.id)
+      .iter()
+      .chain(bundle.assets.iter().flat_map(|asset| {
+        self
+          .links
+          .for_asset(*asset)
+          .iter()
+          .map(|(_, module)| module)
+      }))
+      .flat_map(|module| module.requires_bundles.iter().copied())
   }
 
   /// Whether `root` is only ever loaded by HTML pages Parcel builds, which then provide its
