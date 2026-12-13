@@ -1038,7 +1038,6 @@ fn dependency_from_js<'js>(
       side_effects: true,
       // Distinguishes the assets one asset emits, which share its file.
       unique_key: Some(dep.specifier.as_ref().into()),
-      tags: Default::default(),
     }));
   }
   dep.set_placeholder();
