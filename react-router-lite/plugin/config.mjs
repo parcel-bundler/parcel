@@ -4,19 +4,21 @@
 // It's a JS plugin because the route config is the app's own TypeScript, which can do anything
 // (`@react-router/fs-routes` reads the file system, say), so it has to run, not be read.
 //
-// Parcel tracks the files JS plugins read, so editing the route config, or adding a route file it
-// globs, rebuilds from scratch.
-import fs from 'fs';
+// The config files are evaluated with `import()`, whose modules Parcel's runtime keeps, so it tracks
+// the files they read like configuration: editing the route config, or a file it imports or reads
+// itself (a route file `@react-router/fs-routes` globs, say), rebuilds from scratch. What the
+// resolver itself reads, such as which config files and root route exist, goes through the `fs`
+// Parcel gives each call, so a change to it only resolves the server build again.
+import {Resolver} from '@parcel/plugin';
 import path from 'path';
 
-const RESOLVER = Symbol.for('parcel.plugin.v3.resolver');
 const SERVER_BUILD = 'framework:server-build';
 /** Route modules, which the server build imports by this prefix, so they're tagged `route`. */
 const ROUTE_PREFIX = 'framework:route:';
 const CONFIG_EXTENSIONS = ['.ts', '.tsx', '.mts', '.js', '.jsx', '.mjs'];
 
 /** `dir`'s `name` file, with one of `CONFIG_EXTENSIONS`, as React Router finds them. */
-function findEntry(dir, name) {
+function findEntry(fs, dir, name) {
   for (const extension of CONFIG_EXTENSIONS) {
     const file = path.join(dir, name + extension);
     if (fs.existsSync(file)) return file;
@@ -36,8 +38,8 @@ async function evaluate(file) {
 }
 
 /** React Router's config for the app at `root`, with its defaults. */
-async function loadConfig(root) {
-  const file = findEntry(root, 'react-router.config');
+async function loadConfig(fs, root) {
+  const file = findEntry(fs, root, 'react-router.config');
   const config = (file && (await evaluate(file))) || {};
   if (config.ssr === false || config.prerender) {
     throw new Error('react-router-lite only supports server rendering: `ssr: false` and `prerender` are not supported.');
@@ -68,8 +70,8 @@ function createRouteId(file) {
  * The routes of `routeConfig`, under the root route, flattened with their parents' ids, as React
  * Router's `configRoutesToRouteManifest` does.
  */
-function flattenRoutes(appDirectory, routeConfig) {
-  const rootFile = findEntry(appDirectory, 'root');
+function flattenRoutes(fs, appDirectory, routeConfig) {
+  const rootFile = findEntry(fs, appDirectory, 'root');
   if (!rootFile) {
     throw new Error(`Could not find a root route module in the app directory as "${path.join(appDirectory, 'root.tsx')}"`);
   }
@@ -96,15 +98,15 @@ function flattenRoutes(appDirectory, routeConfig) {
 }
 
 /** The server build module, for the app at `root`. */
-async function serverBuild(root, preset) {
-  const config = await loadConfig(root);
+async function serverBuild(fs, root, preset) {
+  const config = await loadConfig(fs, root);
   // For `getAppDirectory()`, which `@react-router/dev/routes` reads.
   globalThis.__reactRouterAppDirectory = config.appDirectory;
-  const routesFile = findEntry(config.appDirectory, 'routes');
+  const routesFile = findEntry(fs, config.appDirectory, 'routes');
   if (!routesFile) {
     throw new Error(`Route config file not found at "${path.join(config.appDirectory, 'routes.ts')}".`);
   }
-  const routes = flattenRoutes(config.appDirectory, await evaluate(routesFile));
+  const routes = flattenRoutes(fs, config.appDirectory, await evaluate(routesFile));
   const json = JSON.stringify;
   const lines = [
     `import * as entryServer from "framework:entry-server";`,
@@ -141,23 +143,22 @@ async function serverBuild(root, preset) {
   return {appDirectory: config.appDirectory, code: lines.join('\n') + '\n'};
 }
 
-export default {
-  [RESOLVER]: {
-    async resolve({dependency, specifier, options}) {
-      if (specifier === SERVER_BUILD) {
-        const {appDirectory, code} = await serverBuild(
-          options.projectRoot,
-          options.env.REACT_ROUTER_LITE_PRESET ?? 'node',
-        );
-        // In the app directory, where the route modules' paths are relative to. Parcel never reads
-        // it, so the file need not exist.
-        return {filePath: path.join(appDirectory, 'react-router-server-build.js'), code};
-      }
-      if (specifier.startsWith(ROUTE_PREFIX)) {
-        const from = path.dirname(dependency.resolveFrom);
-        return {filePath: path.resolve(from, specifier.slice(ROUTE_PREFIX.length)), tags: ['route']};
-      }
-      return null;
-    },
+export default new Resolver({
+  async resolve({dependency, specifier, options, fs}) {
+    if (specifier === SERVER_BUILD) {
+      const {appDirectory, code} = await serverBuild(
+        fs,
+        options.projectRoot,
+        options.env.REACT_ROUTER_LITE_PRESET ?? 'node',
+      );
+      // In the app directory, where the route modules' paths are relative to. Parcel never reads
+      // it, so the file need not exist.
+      return {filePath: path.join(appDirectory, 'react-router-server-build.js'), code};
+    }
+    if (specifier.startsWith(ROUTE_PREFIX)) {
+      const from = path.dirname(dependency.resolveFrom);
+      return {filePath: path.resolve(from, specifier.slice(ROUTE_PREFIX.length)), tags: ['route']};
+    }
+    return null;
   },
-};
+});
