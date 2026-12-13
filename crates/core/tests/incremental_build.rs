@@ -1307,6 +1307,48 @@ fn bundles_that_reference_each_other_are_hashed_together() {
 }
 
 #[test]
+fn context_closure_includes_what_roots_linked_modules_load_load() {
+  let (mut parcel, _input, _output) = setup(
+    &[
+      (
+        "/project/index.js",
+        "@import ./marker.js\nconsole.log('index')",
+      ),
+      ("/project/marker.js", "@require /project/other.js"),
+      (
+        "/project/other.js",
+        "@async ./lazy.js\nconsole.log('other')",
+      ),
+      ("/project/lazy.js", "console.log('lazy')"),
+    ],
+    &["/project/index.js", "/project/other.js"],
+  );
+
+  let bundle_graph = parcel.build().expect("build failed");
+  let bundle = |name: &str| {
+    bundle_graph
+      .bundles
+      .iter()
+      .position(|bundle| bundle.dist_path().to_path_buf().ends_with(name))
+      .unwrap()
+  };
+  let (index, other, lazy) = (bundle("index.js"), bundle("other.js"), bundle("lazy.js"));
+  // other.js is a root, but runs in index.js's context, loaded by the linked module, so what it
+  // loads does too.
+  let mut expected = vec![other, lazy];
+  expected.sort();
+  assert_eq!(
+    bundle_graph.context_closure(&bundle_graph.bundles[index]),
+    expected
+  );
+  // Without index.js, other.js's closure is just what it loads.
+  assert_eq!(
+    bundle_graph.context_closure(&bundle_graph.bundles[other]),
+    [lazy]
+  );
+}
+
+#[test]
 fn context_closure_includes_bundles_linked_modules_load() {
   let (mut parcel, _input, _output) = setup(
     &[
