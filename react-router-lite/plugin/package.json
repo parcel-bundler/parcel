@@ -6,6 +6,9 @@
   "engines": {
     "parcel": "^3.0.0-0"
   },
+  "dependencies": {
+    "@parcel/plugin": "file:../../packages-v3/plugin"
+  },
   "parcel": {
     "abi": 1,
     "artifacts": {

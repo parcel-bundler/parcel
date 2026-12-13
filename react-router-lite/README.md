@@ -68,10 +68,13 @@ valibot) as they are. It took about 30 ms the first time.
 
 The trade-offs:
 
-- Parcel tracks the files a JS plugin reads as config, so editing `routes.ts`, or anything it
-  imports, rebuilds from scratch, and restarts the server under `parcel run`. That's fine for a file
-  that changes rarely. Route modules themselves are only checked for existence, so editing them is
-  an ordinary hot update (that needed a core change, below).
+- `routes.ts` is loaded with `import()`, and Parcel's runtime keeps the module, so Parcel tracks
+  what it reads like configuration: editing `routes.ts`, or anything it imports or reads, rebuilds
+  from scratch, and restarts the server under `parcel run`. That's fine for a file that changes
+  rarely. The JS resolver itself reads through the `fs` Parcel gives each call, so the files it
+  only checks for (the root route, `react-router.config.ts`, and so on) don't: creating
+  `react-router.config.ts` only builds the server build again. Route modules are only checked for
+  existence, so editing them is an ordinary hot update.
 - It runs in QuickJS, not Node, so a route config using Node APIs that Parcel's runtime doesn't
   provide would fail. `@react-router/dev/routes` needs nothing more than `fs` and `path`.
 - The alternative, a Rust plugin parsing `routes.ts` as data, would handle only literal route
@@ -162,8 +165,10 @@ React Router's defaults, copied into `plugin/runtime/`.
   give modules their own namespace for hot reloading, such as `module.hot.exports`.
 - **Hot updates to native plugins and runtime files.** `include_str!` runtime files and the plugin's
   dylib need the plugin rebuilt and `parcel run` restarted to change.
-- **Route config edits restart the server.** Config invalidations rebuild from scratch. A JS
-  resolver's generated module could be invalidated on its own instead.
+- **Route config edits restart the server.** The route config is a module the JS runtime keeps, so
+  its reads are tracked like configuration and rebuild from scratch. A way to evaluate a module
+  afresh, reading through the plugin call's `fs`, would let the server build be invalidated on its
+  own.
 - **Splitting route modules** (React Router's `splitRouteModules`) would need Parcel to split a
   module by export, as solid-start-lite also found.
 
