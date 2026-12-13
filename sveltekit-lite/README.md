@@ -61,10 +61,10 @@ SvelteKit's runtime files. Each is replaced on its own line, so source maps stay
 ### Booting the browser
 
 SvelteKit's page boots its runtime with `import(start).then(app => app.start(...))`, a native import
-of a module exporting `start`, as Vite's chunks do. Parcel's bundles don't export their modules. So
-the server serves `start` itself: a small module that imports the browser's bundles (from the
-server's `type: 'assets'` import of the browser entry), and calls the `start` that the browser entry
-leaves on `globalThis` (`runtime/server.js`, `runtime/client.js`).
+of a module exporting `start`, as Vite's chunks do. `start` is the browser entry's bundle
+(`runtime/client.js`), which re-exports kit's `start` and `app`: the server gets its URL from its
+`type: 'assets'` import of the entry (`runtime/server.js`). A browser bundle that no page Parcel
+built loads exports its entry's exports, and imports the other bundles it needs.
 
 ### Svelte
 
@@ -136,8 +136,6 @@ Found along the way and left for later.
 
 ### Parcel
 
-- **ES module exports for split bundles.** SvelteKit boots by importing a module and calling its
-  `start` export, as Vite's chunks allow. The server serves a shim module instead (see above).
 - **`define`.** Replacing SvelteKit's build-time constants is done with a regex in the transformer.
   A Parcel option, or a transformer helper, for replacing identifiers would be safer.
 - **`import.meta.dirname` and `import.meta.url`.** Parcel's output has neither
