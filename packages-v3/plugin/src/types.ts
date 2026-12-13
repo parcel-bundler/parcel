@@ -854,6 +854,34 @@ export type ResolveFn = (
 ) => Promise<ResolvedFile | null>;
 
 /**
+ * The read methods of Node's `fs` module given to a transformer (see `Transformer.transform`).
+ * @section transformer
+ */
+export type TransformerFileSystem = Pick<
+  typeof import('fs'),
+  | 'existsSync'
+  | 'readFileSync'
+  | 'readFile'
+  | 'statSync'
+  | 'lstatSync'
+  | 'stat'
+  | 'lstat'
+  | 'realpathSync'
+  | 'realpath'
+  | 'readlinkSync'
+  | 'readlink'
+  | 'readdirSync'
+  | 'readdir'
+  | 'globSync'
+  | 'glob'
+> & {
+  promises: Pick<
+    typeof import('fs').promises,
+    'readFile' | 'stat' | 'lstat' | 'realpath' | 'readlink' | 'readdir' | 'glob'
+  >;
+};
+
+/**
  * The methods for a transformer plugin.
  *
  * `config` is the configuration given for the plugin in .parcelrc, if any.
@@ -866,6 +894,13 @@ export type Transformer<ConfigType> = {
     config: ConfigType;
     resolve: ResolveFn;
     options: PluginOptions;
+    /**
+     * Node's `fs` methods that read (and `fs.promises`), for reading other files the asset is
+     * built from. A change to a file read through the `fs` module rebuilds everything, since the
+     * plugin may keep state derived from it. A change to one read through this only transforms the
+     * asset again. It can only be used during the call.
+     */
+    fs: TransformerFileSystem;
   }): Async<void>;
 };
 
