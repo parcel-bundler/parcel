@@ -1,13 +1,14 @@
 use std::collections::{HashMap, HashSet};
 
+use rustc_hash::FxHashMap;
 use swc_core::{
   common::{DUMMY_SP, Mark, Span, SyntaxContext, util::take::Take},
   ecma::{
     ast::*,
     atoms::Atom as JsWord,
     preset_env::{Feature, Versions},
-    utils::stack_size::maybe_grow_default,
-    visit::{VisitMut, VisitMutWith},
+    utils::{IdentRenamer, find_pat_ids, stack_size::maybe_grow_default},
+    visit::{Visit, VisitMut, VisitMutWith, VisitWith},
   },
   quote,
 };
@@ -70,6 +71,62 @@ struct Esm2Cjs {
   // The number of statements the module starts with that define its exports and require its
   // imports, before the rest of its body.
   prologue_len: usize,
+}
+
+/// The parameters of the function unoptimized output wraps each module in.
+const WRAPPER_PARAMS: [&str; 3] = ["module", "exports", "require"];
+
+/// Renames an ES module's top-level declarations of `module`, `exports` and `require`, which, once
+/// it's CommonJS, would redeclare the parameters of the function unoptimized output wraps it in
+/// (`const module` is a syntax error there). ES modules don't have these globals, so they're free
+/// to declare them. `hygiene` already renames them when the module refers to the parameter itself,
+/// e.g. `exports` when it has exports, but not otherwise.
+fn rename_wrapper_params(module: &mut Module, unresolved_ctxt: SyntaxContext) {
+  let mut declared = Vec::new();
+  for item in &module.body {
+    let ModuleItem::Stmt(Stmt::Decl(decl)) = item else {
+      continue;
+    };
+    match decl {
+      Decl::Var(var) => declared.extend(
+        var
+          .decls
+          .iter()
+          .flat_map(|decl| find_pat_ids::<_, Id>(&decl.name)),
+      ),
+      Decl::Fn(func) => declared.push(id!(func.ident)),
+      Decl::Class(class) => declared.push(id!(class.ident)),
+      _ => {}
+    }
+  }
+  declared.retain(|(sym, ctxt)| *ctxt != unresolved_ctxt && WRAPPER_PARAMS.contains(&sym.as_ref()));
+  if declared.is_empty() {
+    return;
+  }
+
+  // Each gets the first name with a numeric suffix that no identifier in the module has.
+  let mut names = IdentNames::default();
+  module.visit_with(&mut names);
+  let mut renames = FxHashMap::<Id, Id>::default();
+  for (sym, ctxt) in declared {
+    let name: JsWord = (1..)
+      .map(|i| JsWord::from(format!("{sym}{i}")))
+      .find(|name| !names.0.contains(name))
+      .unwrap();
+    names.0.insert(name.clone());
+    renames.insert((sym, ctxt), (name, ctxt));
+  }
+  module.visit_mut_with(&mut IdentRenamer::new(&renames));
+}
+
+/// The names of every identifier in a module.
+#[derive(Default)]
+struct IdentNames(HashSet<JsWord>);
+
+impl Visit for IdentNames {
+  fn visit_ident(&mut self, ident: &Ident) {
+    self.0.insert(ident.sym.clone());
+  }
 }
 
 fn local_name_for_src(src: &JsWord) -> JsWord {
@@ -637,6 +694,10 @@ impl VisitMut for Esm2Cjs {
     body.append(&mut self.requires);
     body.append(&mut items);
     node.body = body;
+
+    if self.is_esm {
+      rename_wrapper_params(node, self.unresolved_ctxt);
+    }
   }
 
   fn visit_mut_binding_ident(&mut self, node: &mut BindingIdent) {
@@ -670,7 +731,10 @@ impl VisitMut for Esm2Cjs {
       // native import() of a runtime URL.
       Expr::Call(call)
         if call.callee.is_import()
-          && matches!(call.args.first().map(|arg| &*arg.expr), Some(Expr::Lit(Lit::Str(_)))) =>
+          && matches!(
+            call.args.first().map(|arg| &*arg.expr),
+            Some(Expr::Lit(Lit::Str(_)))
+          ) =>
       {
         *node = quote!(
           "Promise.resolve($require($specifier))" as Expr,
@@ -751,6 +815,31 @@ mod tests {
     ));
     assert!(output.contains(r#"$parcel$export(exports, "__proto__", ()=>b)"#));
     assert_eq!(prologue_len, 3);
+  }
+
+  #[test]
+  fn renames_declarations_of_wrapper_params() {
+    let (output, _) = run_with_transformation(
+      "import 'a'; const module = {}; function require() {} class exports {} let module1; module.id = require(exports);",
+      |context, module| esm2cjs(module, context.unresolved_mark, None),
+    );
+
+    assert!(output.contains("const module2 = {}"));
+    assert!(output.contains("function require1()"));
+    assert!(output.contains("class exports1"));
+    assert!(output.contains("module2.id = require1(exports1)"));
+    assert!(output.contains("let module1;"));
+    assert!(output.contains("var _a = require(\"a\");"));
+  }
+
+  #[test]
+  fn keeps_cjs_wrapper_params() {
+    let (output, _) = run_with_transformation(
+      "const exports = module.exports; exports.a = require('a');",
+      |context, module| esm2cjs(module, context.unresolved_mark, None),
+    );
+
+    assert!(output.contains("const exports = module.exports"));
   }
 
   #[test]
