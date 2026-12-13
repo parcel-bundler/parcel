@@ -1003,6 +1003,44 @@ fn dependency_from_js<'js>(
     conditions,
     resolution: DependencyResolution::None,
   };
+  // An asset the transformer emits itself, with its `code` and source `map`, e.g. a component's
+  // stylesheet. It isn't resolved: it's part of the importing asset's file, typed by the
+  // specifier's extension, and emitted again each time that asset is transformed.
+  if let Some(code) = options.get::<_, Option<String>>("code")? {
+    if url {
+      return Err(rquickjs::Exception::throw_type(
+        ctx,
+        "addURLDependency does not accept code",
+      ));
+    }
+    let extension = Path::new(&*dep.specifier)
+      .extension()
+      .and_then(|extension| extension.to_str())
+      .unwrap_or_default();
+    let (start, end) = dep
+      .loc
+      .as_ref()
+      .map(|loc| (loc.start.clone(), loc.end.clone()))
+      .unwrap_or_default();
+    dep.resolution = DependencyResolution::Deferred(Arc::new(AssetRequest {
+      loc: SourceLocation {
+        url: asset.loc.url.clone(),
+        start,
+        end,
+      },
+      ty: AssetType::from_extension(extension),
+      pipeline: None,
+      target: dep.target.clone(),
+      content: match source_map_to_bytes(ctx, options.get("map")?)? {
+        Some(map) => Arc::new(ContentWithSourceMap::new_string(code, map)),
+        None => Arc::new(BufferContent::new_string(code)),
+      },
+      side_effects: true,
+      // Distinguishes the assets one asset emits, which share its file.
+      unique_key: Some(dep.specifier.as_ref().into()),
+      tags: Default::default(),
+    }));
+  }
   dep.set_placeholder();
   Ok(dep)
 }
