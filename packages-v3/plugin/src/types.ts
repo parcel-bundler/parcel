@@ -854,10 +854,28 @@ export type ResolveFn = (
 ) => Promise<ResolvedFile | null>;
 
 /**
- * The read methods of Node's `fs` module given to a transformer (see `Transformer.transform`).
- * @section transformer
+ * The read methods of Node's `fs` module (and `fs.promises`), reading through the file system of a
+ * plugin call. Every plugin method that returns a result gets one as `fs`, for reading the files
+ * that result depends on.
+ *
+ * Parcel tracks what a plugin reads through the `fs` module like configuration: a change to any of
+ * those files rebuilds everything from scratch, since the plugin (or a package it uses) may keep
+ * state derived from what it read, e.g. a cache. A change to a file read through this one only
+ * runs again what the call's result is part of:
+ *
+ * - transformers and resolvers: the asset, which is transformed again, and its dependencies
+ *   resolved again (a resolver's reads count for the asset with the dependency).
+ * - namers, linkers and optimizers: the bundles, which are named, linked and packaged again,
+ *   without transforming any asset again. A server under `parcel run` reloads.
+ * - entry resolvers: the entries, which are resolved again. That rebuilds from scratch, as reads
+ *   through the `fs` module do.
+ *
+ * So the result must depend only on what the call reads through it: don't keep anything derived
+ * from a file between calls (e.g. in a module-level cache) without reading the file through `fs`
+ * again, or a later call can use it without depending on the file. Checking whether a file exists
+ * with `existsSync` depends only on that, not on its contents. It can only be used during the call.
  */
-export type TransformerFileSystem = Pick<
+export type PluginFileSystem = Pick<
   typeof import('fs'),
   | 'existsSync'
   | 'readFileSync'
@@ -895,12 +913,10 @@ export type Transformer<ConfigType> = {
     resolve: ResolveFn;
     options: PluginOptions;
     /**
-     * Node's `fs` methods that read (and `fs.promises`), for reading other files the asset is
-     * built from. A change to a file read through the `fs` module rebuilds everything, since the
-     * plugin may keep state derived from it. A change to one read through this only transforms the
-     * asset again. It can only be used during the call.
+     * For reading other files the asset is built from. A change to one transforms the asset again.
+     * See `PluginFileSystem`.
      */
-    fs: TransformerFileSystem;
+    fs: PluginFileSystem;
   }): Async<void>;
 };
 
@@ -960,6 +976,12 @@ export type Resolver<ConfigType> = {
     pipeline: string | undefined;
     config: ConfigType;
     options: PluginOptions;
+    /**
+     * For reading the files the resolution depends on, including checking whether files exist. A
+     * change to one transforms the asset with the dependency again, and resolves its dependencies
+     * again. See `PluginFileSystem`.
+     */
+    fs: PluginFileSystem;
   }): Async<ResolveResult | null | undefined>;
 };
 
@@ -1041,13 +1063,18 @@ export type EntryResult = {
 export type EntryResolver<ConfigType> = {
   /**
    * Resolves the entry at `path`, a file or directory, to the entries to build, or returns nullish
-   * to leave it to the next entry resolver. Files read with `fs` are tracked: changing one resolves
-   * the entries again.
+   * to leave it to the next entry resolver.
    */
   resolve(args: {
     path: FilePath;
     config: ConfigType;
     options: PluginOptions;
+    /**
+     * For reading the files the entries depend on. A change to one resolves the entries again,
+     * which rebuilds from scratch, as a change to a file read through the `fs` module does. See
+     * `PluginFileSystem`.
+     */
+    fs: PluginFileSystem;
   }): Async<ReadonlyArray<EntryResult> | null | undefined>;
 };
 
@@ -1066,6 +1093,11 @@ export type Namer<ConfigType> = {
     bundleGraph: BundleGraph;
     config: ConfigType;
     options: PluginOptions;
+    /**
+     * For reading the files the result depends on. A change to one names, links and packages every
+     * bundle again. See `PluginFileSystem`.
+     */
+    fs: PluginFileSystem;
   }): Async<FilePath | null | undefined>;
 };
 
@@ -1106,6 +1138,11 @@ export type Linker<ConfigType> = {
     bundleGraph: BundleGraph;
     config: ConfigType;
     options: PluginOptions;
+    /**
+     * For reading the files the result depends on. A change to one names, links and packages every
+     * bundle again. See `PluginFileSystem`.
+     */
+    fs: PluginFileSystem;
   }): LinkResult | null | undefined;
 
   /**
@@ -1119,6 +1156,11 @@ export type Linker<ConfigType> = {
     bundleGraph: BundleGraph;
     config: ConfigType;
     options: PluginOptions;
+    /**
+     * For reading the files the result depends on. A change to one names, links and packages every
+     * bundle again. See `PluginFileSystem`.
+     */
+    fs: PluginFileSystem;
   }): LinkResult | null | undefined;
 
   /** Returns a module that runs when `bundle` starts, before its entries, or nullish. */
@@ -1127,6 +1169,11 @@ export type Linker<ConfigType> = {
     bundleGraph: BundleGraph;
     config: ConfigType;
     options: PluginOptions;
+    /**
+     * For reading the files the result depends on. A change to one names, links and packages every
+     * bundle again. See `PluginFileSystem`.
+     */
+    fs: PluginFileSystem;
   }): LinkResult | null | undefined;
 };
 
@@ -1152,6 +1199,11 @@ export type Optimizer<ConfigType> = {
     map: SourceMapJSON | null;
     config: ConfigType;
     options: PluginOptions;
+    /**
+     * For reading the files the result depends on. A change to one names, links and packages every
+     * bundle again. See `PluginFileSystem`.
+     */
+    fs: PluginFileSystem;
   }): Async<OptimizerResult>;
 };
 
