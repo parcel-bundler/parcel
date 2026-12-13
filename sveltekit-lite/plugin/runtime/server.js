@@ -7,17 +7,11 @@ import {manifest} from 'sveltekit-lite:manifest';
 // The browser entry, built for browsers: this import gives the files that load it in a page.
 import client from 'sveltekit-lite:client' with {type: 'assets', env: 'browser'};
 
-// SvelteKit's page boots the browser's runtime with `import(start).then(app => app.start(...))`, a
-// native import of a module exporting `start`, as Vite's chunks do. Parcel's bundles don't export
-// their modules, so `start` is this small module, served here: it loads the browser's bundles, and
-// calls the `start` the browser entry leaves on `globalThis`.
-const START = `/${manifest.app_dir}/sveltekit-lite-start.js`;
-const startModule =
-  client.scripts.map(script => `import ${JSON.stringify(script.url)};\n`).join('') +
-  'export const start = (...args) => globalThis.__sveltekit_lite_start(...args);\n';
-
 manifest.client = {
-  start: START,
+  // SvelteKit's page boots the browser's runtime with `import(start).then(app => app.start(...))`, a
+  // native import of a module exporting `start`. That's the browser entry's bundle, which exports
+  // its exports, and imports the other bundles it needs.
+  start: client.scripts[0].url,
   // Preloaded with `modulepreload`, and the browser entry's styles linked in every page.
   imports: [
     ...client.scripts.map(script => script.url),
@@ -33,11 +27,6 @@ const ready = server.init({env: globalThis.process?.env ?? {}});
 
 /** Responds to `request`, with SvelteKit. */
 export default async function handle(request, {platform, clientAddress} = {}) {
-  if (new URL(request.url).pathname === START) {
-    return new Response(startModule, {
-      headers: {'content-type': 'text/javascript', 'cache-control': 'no-cache'},
-    });
-  }
   await ready;
   return server.respond(request, {
     platform,
