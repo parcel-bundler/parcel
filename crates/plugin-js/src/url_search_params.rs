@@ -12,9 +12,10 @@ pub struct URLSearchParams {
 
 #[rquickjs::methods(rename_all = "camelCase")]
 impl URLSearchParams {
+  /// `new URLSearchParams(init)`, where `init` is optional, as in Node and browsers.
   #[qjs(constructor)]
-  pub fn url(input: Option<String>) -> Self {
-    let url = if let Some(input) = input {
+  pub fn url(input: rquickjs::function::Opt<String>) -> Self {
+    let url = if let Some(input) = input.0 {
       let query = if !input.starts_with('?') {
         ["?", &input].concat()
       } else {
@@ -30,6 +31,12 @@ impl URLSearchParams {
     URLSearchParams {
       url: Rc::new(RefCell::new(url)),
     }
+  }
+
+  /// The number of name-value pairs.
+  #[qjs(get)]
+  pub fn size(&self) -> usize {
+    self.url.borrow().query_pairs().count()
   }
 
   pub fn append(&mut self, name: String, value: String) {
