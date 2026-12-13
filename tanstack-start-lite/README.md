@@ -210,8 +210,9 @@ Each is generic, with a test, and committed on its own:
   re-exports, which never reached an accepting module before.
 - The context closure includes what roots that linked modules require load, so `parcel run` sends
   the server updates to modules only the server function providers import.
-- Transformers get `fs`, whose reads only invalidate the asset, rather than every read in a JS
-  plugin rebuilding everything.
+- Every JS plugin call gets `fs`, whose reads only invalidate its result, rather than every read in
+  a JS plugin rebuilding everything: the transformer's invalidate the asset, and the resolver's
+  (which app files exist, such as `src/start.ts`) the asset with the dependency.
 - JS runs on a stack with room for QuickJS's limit, so deep recursion throws a RangeError rather
   than aborting Parcel.
 
@@ -221,8 +222,6 @@ Each is generic, with a test, and committed on its own:
 
 - **Unchanged assets in HMR updates.** Every asset transformed again is sent as changed, even when
   its output is the same, so the route tree has to accept its own updates.
-- **Resolvers' and other plugins' reads.** Only transformers get an `fs` tracked per asset. The
-  resolver's `existsSync` checks for app files are tracked build wide.
 - **Duplicated server modules.** Production server bundles duplicate small modules shared by the
   providers (the bundles are lazy and the modules under the shared-bundle size). Parcel's runtime
   still runs each once, but it's code duplicated on the server for no gain.
