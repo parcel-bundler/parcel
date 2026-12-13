@@ -42,12 +42,14 @@ pub struct Dependency {
 }
 
 impl Dependency {
-  /// Whether the importer can load what the dependency resolves to: code that evaluates to
-  /// something ([`ImportType::None`] doesn't), in an environment that runs in the importer's
-  /// (see `Environment::runs_in`). Otherwise the target is built as a root of its own that
-  /// something else starts, e.g. browser code a server renders a script tag for.
+  /// Whether the importer can load what the dependency resolves to: code that it evaluates
+  /// ([`ImportType::None`] evaluates to nothing, and [`ImportType::Assets`] to the files that load
+  /// it), in an environment that runs in the importer's (see `Environment::runs_in`). Otherwise the
+  /// target is built as a root of its own that something else starts, e.g. browser code a server
+  /// renders a script tag for.
   pub fn is_loaded_by(&self, importer_environment: Environment) -> bool {
-    self.import_type != ImportType::None && self.target.environment.runs_in(importer_environment)
+    !matches!(self.import_type, ImportType::None | ImportType::Assets)
+      && self.target.environment.runs_in(importer_environment)
   }
 
   /// Whether this is a static `import`/`export ... from` of a JS module, which the importer
@@ -218,6 +220,14 @@ pub enum ImportType {
   /// dependencies a plugin adds to include code in the build that something else loads, e.g. a
   /// browser module's server functions, which only the server calls.
   None,
+  /// Resolve to the files that load the imported module in a page, for a server to render tags for,
+  /// e.g. `import assets from './client' with {type: 'assets', env: 'browser'}`: an object with
+  /// `scripts`, the module's bundle, `preloads`, the other files it loads, and `styles`, its
+  /// stylesheets in cascade order, each a list of objects with the file's `url`. The importer never
+  /// loads the module. Code in another environment is already built as a root of its own; in the
+  /// importer's environment, the dependency is isolated, so the module gets a bundle group of its
+  /// own, whose files are all a page needs to load it.
+  Assets,
 }
 
 bitflags::bitflags! {

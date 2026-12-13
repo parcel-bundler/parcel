@@ -16,14 +16,17 @@ declare module 'framework:client-manifest' {
 declare module 'framework:server-functions' {}
 
 // The app's browser entry (`entry-client.tsx`), or the framework's default, as the server imports it
-// `with {env: 'browser'}`: the URLs that load it in a page.
+// `with {type: 'assets', env: 'browser'}`: the files that load it in a page.
 declare module 'framework:entry-client' {
-  /** The entry's script, to load as a module. */
-  export const scripts: string[];
-  /** The other scripts it loads, to preload. */
-  export const preloads: string[];
-  /** Its stylesheets, in cascade order. */
-  export const styles: string[];
+  const assets: {
+    /** The entry's script. */
+    scripts: {url: string; type?: 'module'}[];
+    /** The other files it loads, to preload. */
+    preloads: {url: string; as: 'script' | 'image' | 'font'; type?: 'module'}[];
+    /** Its stylesheets, in cascade order. */
+    styles: {url: string}[];
+  };
+  export default assets;
 }
 
 // The framework's browser runtime. Import `hydrate` in the browser entry, rather than Solid's.
