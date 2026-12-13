@@ -1,28 +1,28 @@
 {
   "extends": "@parcel/config-default",
   "entryResolvers": [
-    "sveltekit-lite-plugin",
+    "sveltekit-lite-plugin/entry-resolver",
     "..."
   ],
   "resolvers": [
-    "sveltekit-lite-plugin",
+    "sveltekit-lite-plugin/resolver",
     "..."
   ],
   "transformers": {
     "*.svelte": [
-      "sveltekit-lite-plugin"
+      "sveltekit-lite-plugin/transformer"
     ],
     "*.svelte.{js,ts}": [
-      "sveltekit-lite-plugin",
+      "sveltekit-lite-plugin/transformer",
       "..."
     ],
     "**/@sveltejs/kit/src/runtime/**/*.js": [
-      "sveltekit-lite-plugin",
+      "sveltekit-lite-plugin/transformer",
       "..."
     ]
   },
   "linkers": [
-    "sveltekit-lite-plugin",
+    "sveltekit-lite-plugin/linker",
     "..."
   ]
 }
