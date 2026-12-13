@@ -68,6 +68,13 @@ pub struct TargetOptions {
   /// The URL the output is served from, or NULL for the build's.
   pub public_url: *const u8,
   pub public_url_len: usize,
+  /// The targets of other environments the entry's code switches to, e.g. the browser target of a
+  /// server entry's client components: an array of `environments_len` of them, each initialized as
+  /// this one is, or NULL. What they leave unset is that of the target derived from this one, not
+  /// filled in as for an entry. Their own `environments` must be NULL and `is_library` false, and
+  /// they can't configure this target's environment, or another one twice.
+  pub environments: *const TargetOptions,
+  pub environments_len: usize,
 }
 
 impl_extensible!(
@@ -165,10 +172,52 @@ impl TargetOptions {
   /// `raw` must be non-null and point to `(*raw).size` readable bytes, and its pointers to as many
   /// bytes as their lengths.
   unsafe fn read(raw: *const TargetOptions) -> Option<CoreTargetOptions> {
+    let options = unsafe { Self::read_one(raw) }?;
+    let environments = if options.environments.is_null() {
+      Vec::new()
+    } else {
+      // A plugin built against another version of Parcel has another `sizeof(TargetOptions)`, so
+      // the array's elements are as far apart as their own `size` says.
+      let stride = unsafe { options.environments.cast::<usize>().read() };
+      (0..options.environments_len)
+        .map(|i| {
+          let other =
+            unsafe { options.environments.cast::<u8>().add(i * stride) }.cast::<TargetOptions>();
+          if unsafe { other.cast::<usize>().read() } != stride {
+            return None;
+          }
+          let other_options = unsafe { Self::read_one(other) }?;
+          // Not nested further: the entry's target configures every environment.
+          if !other_options.environments.is_null() {
+            return None;
+          }
+          unsafe { Self::convert(&other_options, Vec::new()) }
+        })
+        .collect::<Option<_>>()?
+    };
+    unsafe { Self::convert(&options, environments) }
+  }
+
+  /// The struct at `raw`, when it only uses fields and flags Parcel knows.
+  ///
+  /// # Safety
+  ///
+  /// As for [`TargetOptions::read`].
+  unsafe fn read_one(raw: *const TargetOptions) -> Option<TargetOptions> {
     let (options, size) = unsafe { read_extensible(raw) }?;
     if !unsafe { unknown_fields_are_zero(raw, size) } || options.flags & !KNOWN_TARGET_FLAGS != 0 {
       return None;
     }
+    Some(options)
+  }
+
+  /// # Safety
+  ///
+  /// `options`' pointers must point to as many bytes as their lengths.
+  unsafe fn convert(
+    options: &TargetOptions,
+    environments: Vec<CoreTargetOptions>,
+  ) -> Option<CoreTargetOptions> {
     let has = |flag: TargetOptionFlags| options.flags & flag as u8 != 0;
     let engines = if options.engines.is_null() {
       None
@@ -203,6 +252,7 @@ impl TargetOptions {
       should_optimize: has(TargetOptionFlags::PARCEL_TARGET_HAS_SHOULD_OPTIMIZE)
         .then_some(options.should_optimize),
       is_library: options.is_library,
+      environments,
     })
   }
 }

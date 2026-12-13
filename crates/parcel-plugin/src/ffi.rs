@@ -916,10 +916,13 @@ pub struct TargetOptions {
   #[doc = " The URL the output is served from, or NULL for the build's."]
   pub public_url: *const u8,
   pub public_url_len: usize,
+  #[doc = " The targets of other environments the entry's code switches to, e.g. the browser target of a\n server entry's client components: an array of `environments_len` of them, each initialized as\n this one is, or NULL. What they leave unset is that of the target derived from this one, not\n filled in as for an entry. Their own `environments` must be NULL and `is_library` false, and\n they can't configure this target's environment, or another one twice."]
+  pub environments: *const TargetOptions,
+  pub environments_len: usize,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-  ["Size of TargetOptions"][::std::mem::size_of::<TargetOptions>() - 56usize];
+  ["Size of TargetOptions"][::std::mem::size_of::<TargetOptions>() - 72usize];
   ["Alignment of TargetOptions"][::std::mem::align_of::<TargetOptions>() - 8usize];
   ["Offset of field: TargetOptions::size"][::std::mem::offset_of!(TargetOptions, size) - 0usize];
   ["Offset of field: TargetOptions::environment"]
@@ -945,6 +948,10 @@ const _: () = {
     [::std::mem::offset_of!(TargetOptions, public_url) - 40usize];
   ["Offset of field: TargetOptions::public_url_len"]
     [::std::mem::offset_of!(TargetOptions, public_url_len) - 48usize];
+  ["Offset of field: TargetOptions::environments"]
+    [::std::mem::offset_of!(TargetOptions, environments) - 56usize];
+  ["Offset of field: TargetOptions::environments_len"]
+    [::std::mem::offset_of!(TargetOptions, environments_len) - 64usize];
 };
 #[doc = " An entry passed to `parcel_entries_add()`.\n\n Initialize it as `EntryOptions entry = {.size = sizeof(EntryOptions)};`, and zero any padding\n if you fill it in some other way: Parcel rejects an entry that sets a field it doesn't know."]
 #[repr(C)]

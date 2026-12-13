@@ -915,7 +915,25 @@ export type TargetDescriptor = {
     | Readonly<Record<PackageName, boolean>>;
   readonly shouldOptimize?: boolean;
   readonly isLibrary?: boolean;
+  /**
+   * The targets of other environments the entry's code switches to, keyed by environment, e.g.
+   * `{browser: {publicUrl: '/static/'}}` for a server entry's client components. What they leave
+   * out is that of the target derived from this one, as for code switched to an environment that
+   * isn't configured, not filled in as for an entry.
+   */
+  readonly environments?: {
+    readonly [E in EnvironmentContext]?: EnvironmentTargetDescriptor;
+  };
 };
+
+/**
+ * The target of another environment in a `TargetDescriptor`'s `environments`.
+ * @section entry-resolver
+ */
+export type EnvironmentTargetDescriptor = Omit<
+  TargetDescriptor,
+  'environment' | 'isLibrary' | 'environments'
+>;
 
 /**
  * An entry for the build, which an entry resolver resolves an entry the build was given to.

@@ -12,11 +12,9 @@ use crate::{
   Target, impl_bitflags_serde,
 };
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone)]
 pub struct Asset {
   pub loc: SourceLocation,
-  #[serde(rename = "type")]
   pub ty: AssetType,
   pub content: Arc<dyn Content>,
   pub target: Arc<Target>,
@@ -28,7 +26,6 @@ pub struct Asset {
   pub symbols: AssetSymbols,
   /// Markers plugins put on the asset, e.g. that a module registers server functions, for a
   /// linker to find in the bundle graph.
-  #[serde(skip_serializing_if = "AssetTags::is_empty")]
   pub tags: AssetTags,
 }
 
@@ -101,7 +98,7 @@ impl AssetTags {
   }
 }
 
-#[derive(PartialEq, Eq, Clone, Debug)]
+#[derive(Clone, Debug)]
 pub struct AssetKey {
   pub loc: SourceLocation,
   pub ty: AssetType,
@@ -110,6 +107,19 @@ pub struct AssetKey {
   pub bundle_behavior: BundleBehavior,
   pub unique_key: Option<Arc<str>>,
 }
+
+impl PartialEq for AssetKey {
+  fn eq(&self, other: &Self) -> bool {
+    self.loc == other.loc
+      && self.ty == other.ty
+      && self.target.eq_for_asset(&other.target, &self.ty)
+      && self.pipeline == other.pipeline
+      && self.bundle_behavior == other.bundle_behavior
+      && self.unique_key == other.unique_key
+  }
+}
+
+impl Eq for AssetKey {}
 
 impl std::hash::Hash for AssetKey {
   fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
@@ -137,7 +147,9 @@ impl Asset {
   pub fn stable_hash<H: Hasher>(&self, project_root: &PathId, state: &mut H) {
     self.loc.stable_hash(project_root, state);
     self.ty.hash(state);
-    self.target.stable_hash(project_root, state);
+    self
+      .target
+      .stable_hash_for_asset(&self.ty, project_root, state);
     self.pipeline.hash(state);
     self.bundle_behavior.hash(state);
     self.unique_key.hash(state);
@@ -214,6 +226,49 @@ impl<'de> Deserialize<'de> for AssetType {
 }
 
 impl AssetType {
+  /// Whether code of this type may switch environments, e.g. JavaScript with a "use client"
+  /// directive, or an HTML page's scripts. Only types known not to, like stylesheets, data, images,
+  /// fonts and media, can't: other types may be compiled to JavaScript, e.g. `.vue` files.
+  pub fn can_switch_environments(&self) -> bool {
+    use AssetType::*;
+    if let Other(ext) = self {
+      return !matches!(
+        &**ext,
+        "woff"
+          | "woff2"
+          | "ttf"
+          | "otf"
+          | "eot"
+          | "wasm"
+          | "mp3"
+          | "mp4"
+          | "ogg"
+          | "wav"
+          | "webm"
+          | "txt"
+      );
+    }
+    !matches!(
+      self,
+      Css
+        | StyleAttribute
+        | Sass
+        | Scss
+        | Json
+        | Jsonld
+        | Toml
+        | Yaml
+        | Png
+        | Jpeg
+        | Gif
+        | WebP
+        | Tiff
+        | Bmp
+        | Ico
+        | Avif
+    )
+  }
+
   pub fn is_xml(&self) -> bool {
     matches!(self, AssetType::Xml | AssetType::Rss | AssetType::Atom)
   }

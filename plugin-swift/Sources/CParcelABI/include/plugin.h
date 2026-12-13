@@ -1175,6 +1175,15 @@ typedef struct TargetOptions {
    */
   const uint8_t *public_url;
   uintptr_t public_url_len;
+  /**
+   * The targets of other environments the entry's code switches to, e.g. the browser target of a
+   * server entry's client components: an array of `environments_len` of them, each initialized as
+   * this one is, or NULL. What they leave unset is that of the target derived from this one, not
+   * filled in as for an entry. Their own `environments` must be NULL and `is_library` false, and
+   * they can't configure this target's environment, or another one twice.
+   */
+  const struct TargetOptions *environments;
+  uintptr_t environments_len;
 } TargetOptions;
 
 /**
