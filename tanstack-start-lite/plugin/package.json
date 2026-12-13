@@ -1,0 +1,28 @@
+{
+  "name": "tanstack-start-lite-plugin",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "tanstack-start-lite's Parcel plugins: TanStack Start's compilers, run in Parcel's QuickJS plugin runtime.",
+  "engines": {
+    "parcel": "^3.0.0-0"
+  },
+  "exports": {
+    "./entry-resolver": "./src/entry-resolver.mjs",
+    "./resolver": "./src/resolver.mjs",
+    "./transformer": "./src/transformer.mjs",
+    "./linker": "./src/linker.mjs"
+  },
+  "dependencies": {
+    "@babel/core": "7.29.7",
+    "@tanstack/router-generator": "1.169.1",
+    "@tanstack/router-plugin": "1.170.1",
+    "@tanstack/start-plugin-core": "1.173.1",
+    "@parcel/plugin": "file:../../packages-v3/plugin",
+    "@jridgewell/remapping": "^2.3.5"
+  },
+  "overrides": {
+    "prettier": "file:./stubs/prettier",
+    "jiti": "file:./stubs/jiti"
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "name": "prettier",
+  "version": "3.99.0-stub",
+  "private": true,
+  "type": "module",
+  "main": "index.js",
+  "exports": "./index.js"
+}
