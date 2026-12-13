@@ -412,6 +412,18 @@ export type DependencyOptions = {
 
   /** The semver version range expected for the dependency. */
   readonly range?: SemverRange | null;
+
+  /**
+   * The content of an asset the transformer emits itself, which the dependency refers to rather
+   * than a file it resolves, e.g. the stylesheet compiled from a component. The asset's type comes
+   * from the specifier's extension, so its specifier must be unique among the asset's dependencies
+   * (e.g. `App.svelte.css`). It's part of the importing asset's file, and emitted again each time
+   * that asset is transformed. Not accepted by `addURLDependency`.
+   */
+  readonly code?: string | null;
+
+  /** The source map of `code`, from it to the code as written. */
+  readonly map?: SourceMapInput | null;
 };
 
 /**
