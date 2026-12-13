@@ -406,6 +406,52 @@ fn plugin_fs_reads_are_tracked_by_the_plugin_tracker() {
 }
 
 #[test]
+fn plugin_exists_sync_is_tracked_as_existence() {
+  use parcel_core::TrackingFileSystem;
+  let fs = Arc::new(OverlayFileSystem::new());
+  let root = PathId::new(Path::new(env!("CARGO_MANIFEST_DIR")));
+  fs.create_dir_all(root).unwrap();
+  let path = root.child("exists-plugin.cjs");
+  let existing = root.child("exists-existing.ts");
+  let missing = root.child("exists-missing.ts");
+  fs.write(existing, b"export default 1;").unwrap();
+  let source = format!(
+    r#"
+    const fs = require('fs');
+    module.exports = {{[Symbol.for('parcel.plugin.v3.transformer')]: {{
+      transform({{asset}}) {{
+        asset.setCode(String([fs.existsSync({}), fs.existsSync({})]));
+      }}
+    }}}};
+  "#,
+    serde_json::to_string(&existing.to_path_buf().to_string_lossy()).unwrap(),
+    serde_json::to_string(&missing.to_path_buf().to_string_lossy()).unwrap()
+  );
+  fs.write(path, test_utils::js(&source).as_bytes()).unwrap();
+  let plugin = JsPlugin::new(path, "test-plugin", "test-plugin", None);
+  let plugin_tracker = Arc::new(TrackingFileSystem::new(fs.clone()));
+  let options = ParcelOptions {
+    input_fs: fs.clone(),
+    plugin_tracker: Some(plugin_tracker.clone()),
+    ..Default::default()
+  };
+  let asset_fs: Arc<dyn FileSystem> = fs.clone();
+  let result = plugin
+    .transform(
+      test_asset(),
+      &parcel_core::PluginContext::new(&options, &asset_fs),
+    )
+    .unwrap();
+  assert_eq!(result.content.read().unwrap(), b"true,false");
+  // Editing a file the plugin only checks for doesn't invalidate it, but deleting or creating it
+  // does.
+  let recorded = plugin_tracker.take();
+  assert!(!recorded.invalidate_on_file_change.contains(&existing));
+  assert!(recorded.invalidate_on_file_delete.contains(&existing));
+  assert!(recorded.invalidate_on_file_create.contains(&missing));
+}
+
+#[test]
 fn test_transform_esm() {
   let input = test_asset();
   let result = run(
