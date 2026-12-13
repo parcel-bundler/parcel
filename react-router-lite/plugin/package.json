@@ -1,0 +1,19 @@
+{
+  "name": "react-router-lite-plugin",
+  "version": "0.1.0",
+  "private": true,
+  "description": "react-router-lite's Parcel plugins: a native one (entries, resolver, route module transformer), and a JS resolver that evaluates the app's route config.",
+  "engines": {
+    "parcel": "^3.0.0-0"
+  },
+  "parcel": {
+    "abi": 1,
+    "artifacts": {
+      "aarch64-apple-darwin": "./target/debug/libreact_router_lite_plugin.dylib",
+      "x86_64-apple-darwin": "./target/debug/libreact_router_lite_plugin.dylib",
+      "x86_64-unknown-linux-gnu": "./target/debug/libreact_router_lite_plugin.so",
+      "aarch64-unknown-linux-gnu": "./target/debug/libreact_router_lite_plugin.so",
+      "x86_64-pc-windows-msvc": "./target/debug/react_router_lite_plugin.dll"
+    }
+  }
+}

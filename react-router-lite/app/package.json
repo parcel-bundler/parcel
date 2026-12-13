@@ -1,0 +1,29 @@
+{
+  "name": "react-router-lite-app",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "build:plugin": "cargo build --manifest-path ../plugin/Cargo.toml",
+    "build": "npm run build:plugin && ../../target/debug/parcel build",
+    "build:dev": "npm run build:plugin && ../../target/debug/parcel build --no-optimize",
+    "start": "NODE_ENV=production node dist/server.js",
+    "dev": "npm run build:plugin && ../../target/debug/parcel run",
+    "build:cloudflare": "npm run build:plugin && REACT_ROUTER_LITE_PRESET=cloudflare ../../target/debug/parcel build",
+    "preview:cloudflare": "npx wrangler dev"
+  },
+  "dependencies": {
+    "@react-router/node": "8.5.4",
+    "isbot": "^5.1.40",
+    "react": "19.2.3",
+    "react-dom": "19.2.3",
+    "react-router": "8.5.4"
+  },
+  "devDependencies": {
+    "@react-router/dev": "8.5.4",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "react-router-lite-plugin": "file:../plugin",
+    "typescript": "^5.9.0"
+  }
+}
