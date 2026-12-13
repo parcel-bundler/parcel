@@ -17,6 +17,7 @@ use swc_core::{
   quote, quote_expr,
 };
 
+mod assets;
 mod dependencies;
 mod local_modules;
 mod printer;

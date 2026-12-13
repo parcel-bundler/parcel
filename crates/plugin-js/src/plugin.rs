@@ -1098,6 +1098,7 @@ fn import_type<'js>(
       Some("text") => ImportType::Text,
       Some("bytes") => ImportType::Bytes,
       Some("none") => ImportType::None,
+      Some("assets") => ImportType::Assets,
       Some(value) => {
         return Err(rquickjs::Exception::throw_type(
           ctx,
@@ -2108,6 +2109,7 @@ impl JsDependency {
       ImportType::Text => "text",
       ImportType::Bytes => "bytes",
       ImportType::None => "none",
+      ImportType::Assets => "assets",
     })
   }
 

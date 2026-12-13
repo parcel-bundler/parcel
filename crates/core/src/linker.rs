@@ -414,8 +414,12 @@ pub(crate) fn link(
         let importer = bundle_graph.asset_graph.asset(importer_index);
         let mut links = Vec::new();
         for (dependency_index, dependency) in importer.dependencies.iter().enumerate() {
-          // It evaluates to nothing, so there's nothing to link.
-          if dependency.import_type == ImportType::None {
+          // It evaluates to nothing, or to the files that load it, which the packager lists, so
+          // there's nothing to link.
+          if matches!(
+            dependency.import_type,
+            ImportType::None | ImportType::Assets
+          ) {
             continue;
           }
           let resolution = bundle_graph.dependency_resolution(importer_index, dependency_index);

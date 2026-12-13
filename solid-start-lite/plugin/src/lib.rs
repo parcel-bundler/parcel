@@ -1,13 +1,11 @@
-//! solid-start-lite's native Parcel plugin, configured as both a transformer and a linker.
+//! solid-start-lite's native Parcel plugin, configured as a transformer, an entry resolver, a
+//! resolver and a linker.
 //!
 //! As a transformer, it compiles Solid JSX with Solid 2's Oxc compiler. Each module is compiled
 //! for the environment it's built in: server rendering code in server environments, and DOM code
 //! in browsers. Both are hydratable, so pages rendered on the server can be hydrated by the same
 //! components compiled for the browser. The output still contains any TypeScript, so
 //! `@parcel/transformer-js` runs next in the pipeline.
-//!
-//! As a linker, it resolves server code's imports of browser code (`with {env: 'browser'}`) to
-//! what the server needs to load that code in a page: the URLs of its scripts and stylesheets.
 //!
 //! As an entry resolver, it resolves the app's directory to its server entry, built for Node into
 //! `dist/server.js`, with its other bundles in `dist/server` and the browser's in `dist/client`:
@@ -32,8 +30,8 @@ use std::path::{Component, Path};
 use parcel_plugin::{
   Asset, AssetRef, BuildMode, BundleGraph, BundleGraphDependencyResolution, Config, Dependency,
   DependencyOptions, Diagnostic, EntryOptions, Environment, FileKind, GenerateDependency,
-  ImportType, LinkDependency, Linked, LinkedCode, Options, Plugin, ResolveResult, Tag,
-  TargetOptions, register_plugin, tag,
+  ImportType, Linked, LinkedCode, Options, Plugin, ResolveResult, Tag, TargetOptions,
+  register_plugin, tag,
 };
 use solidjs_compiler::{
   CompileOptions, Generate, TransformDirectivesOptions, compile, transform_directives,
@@ -90,9 +88,8 @@ impl Plugin for SolidTransformer {
       return Ok(None);
     }
     let server = path.join("server.tsx");
-    let mut entry = EntryOptions::file(&server).target(
-      TargetOptions::new(Environment::Node).include_node_modules(true),
-    );
+    let mut entry = EntryOptions::file(&server)
+      .target(TargetOptions::new(Environment::Node).include_node_modules(true));
     if !options.file_kind(&server).contains(FileKind::FILE) {
       entry = entry.code(include_str!("../runtime/server.tsx"));
     }
@@ -275,55 +272,6 @@ impl Plugin for SolidTransformer {
       _ => None,
     })
   }
-
-  /// Links a server's import of browser code to a module exporting the URLs that load it in a
-  /// page: `scripts`, the entry bundle to run, `preloads`, the other scripts it loads, and
-  /// `styles`, its stylesheets in cascade order.
-  fn link(
-    &self,
-    dependency: &LinkDependency,
-    bundle_graph: &BundleGraph,
-    _options: &Options,
-  ) -> Result<Option<Linked>, Diagnostic> {
-    let (Some(importer), Some(target), Some(entry)) = (
-      bundle_graph.asset(dependency.importer),
-      bundle_graph.asset(dependency.target),
-      dependency.bundle,
-    ) else {
-      return Ok(None);
-    };
-    if !is_server(importer.target().environment())
-      || target.target().environment() != Environment::Browser
-    {
-      return Ok(None);
-    }
-
-    let mut preloads = Vec::new();
-    let mut styles = Vec::new();
-    for bundle in bundle_graph.referenced_bundles(entry) {
-      // Only the browser's bundles: the entry's modules may reference their server copies too.
-      let Some(info) = bundle_graph
-        .bundle(bundle)
-        .filter(|info| info.target().environment() == target.target().environment())
-      else {
-        continue;
-      };
-      match info.asset_type().as_str() {
-        "js" if bundle != entry => preloads.push(bundle),
-        "css" => styles.push(bundle),
-        _ => {}
-      }
-    }
-
-    let mut code = LinkedCode::new();
-    code
-      .push_str("exports.scripts = [")
-      .bundle_url(entry)
-      .push_str("];\n");
-    url_list(&mut code, "preloads", &preloads);
-    url_list(&mut code, "styles", &styles);
-    Ok(Some(code.into()))
-  }
 }
 
 /// The module generated for `importer`'s `framework:server-functions`: it requires every module
@@ -396,18 +344,6 @@ fn url_items(code: &mut LinkedCode, bundles: &[usize]) {
     }
     code.bundle_url(bundle);
   }
-}
-
-/// Appends `exports.<name> = [<url>, ...];` for `bundles`.
-fn url_list(code: &mut LinkedCode, name: &str, bundles: &[usize]) {
-  code.push_str("exports.").push_str(name).push_str(" = [");
-  for (i, &bundle) in bundles.iter().enumerate() {
-    if i > 0 {
-      code.push_str(", ");
-    }
-    code.bundle_url(bundle);
-  }
-  code.push_str("];\n");
 }
 
 /// A route's path, as segments: literal text, `:name` for a parameter, and `*name` for the rest of

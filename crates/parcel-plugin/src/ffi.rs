@@ -63,6 +63,8 @@ impl ImportType {
   pub const Bytes: ImportType = ImportType(4);
   #[doc = " Nothing: the file is built, as a bundle of its own in its environment, but the importer\n never loads it, and no linker is asked about it. E.g. to include a browser module's server\n functions in the server's build."]
   pub const None: ImportType = ImportType(5);
+  #[doc = " The files that load the module in a page, for a server to render tags for: an object with\n `scripts`, `preloads` and `styles`, each a list of objects with the file's `url`. The\n importer never loads the module. In the importer's own environment, make the dependency\n isolated so the module gets a bundle group of its own."]
+  pub const Assets: ImportType = ImportType(6);
 }
 #[repr(transparent)]
 #[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]
