@@ -49,7 +49,7 @@ function expectMapped(name, dir, needle, source, line) {
 // A route component, split from its route by TanStack's code splitter in browsers.
 expectMapped('browser: a split route component', 'client', /"counter"/, 'src/routes/index.tsx', 'id="counter"');
 // A route's options, left in the route module.
-expectMapped('browser: a route module', 'client', /fetchPost\)\(\{data: ?\w+(\.params)?\.postId/, 'src/routes/posts.$postId.tsx', 'data: params.postId');
+expectMapped('browser: a route module', 'client', /fetchPost\)\(\{\s*data: ?\w+(\.params)?\.postId/, 'src/routes/posts.$postId.tsx', 'data: params.postId');
 // A server function's RPC stub, compiled by Start's compiler.
 expectMapped('browser: a server function stub', 'client', /createClientRpc\)\("eeb64591/, 'src/utils/todos.ts', '.handler(async ({data}) => addTodo');
 // The server function's handler, in its provider module.

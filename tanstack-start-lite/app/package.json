@@ -6,8 +6,11 @@
   "scripts": {
     "build": "../../target/debug/parcel build",
     "build:dev": "../../target/debug/parcel build --no-optimize",
+    "build:cloudflare": "TANSTACK_START_LITE_PRESET=cloudflare ../../target/debug/parcel build",
     "start": "node dist/server.js",
-    "dev": "../../target/debug/parcel run"
+    "dev": "../../target/debug/parcel run",
+    "preview:cloudflare": "npx wrangler dev --port ${PORT:-3200}",
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@tanstack/react-router": "1.171.0",
