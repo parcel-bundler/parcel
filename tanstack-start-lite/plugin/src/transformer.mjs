@@ -15,6 +15,7 @@
 // still points to the code as written. The output still contains TypeScript and JSX, so Parcel's
 // JS transformer runs next.
 import {Transformer} from '@parcel/plugin';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import remapping from '@jridgewell/remapping';
@@ -40,6 +41,7 @@ import {
   ROUTE_SPLIT,
   SERVER_FN_SPLIT,
   TAGS,
+  js,
   routeTreePath,
   routesDir,
   serverFnId,
@@ -62,14 +64,18 @@ function defines(dev) {
 }
 
 export default new Transformer({
-  async transform({asset, options, resolve}) {
+  async transform({asset, options, resolve, fs: assetFs}) {
     const isServer = asset.target.isServer();
     const dev = options.mode !== 'production';
     const query = new URLSearchParams(asset.url.split('?')[1] ?? '');
     const passes = new Passes(asset);
 
     if (asset.filePath === routeTreePath(options)) {
-      passes.update({code: await generateRouteTree(options), map: null});
+      let code = await generateRouteTree(options, assetFs);
+      if (options.hmrOptions) {
+        code += routeTreeHmr(code);
+      }
+      passes.update({code, map: null});
       return passes.finish();
     }
 
@@ -88,7 +94,7 @@ export default new Transformer({
     // Start's own packages use its compile-time APIs too, e.g. `createServerOnlyFn` to keep
     // `AsyncLocalStorage` out of browsers.
     if (asset.isSource || /['"]@tanstack\/(start-fn-stubs|react-start)['"]/.test(passes.code)) {
-      await compileStart(asset, passes, query, options, resolve);
+      await compileStart(asset, passes, query, options, resolve, assetFs);
     }
 
     // The code splitter writes webpack's HMR API, which Parcel's is like.
@@ -164,9 +170,11 @@ function replaceDefines(passes, values) {
  * doesn't have. And while a plugin's writes go to disk, its reads go through the build's cache of
  * the file system, which doesn't see them. The generator writes each file to a temporary file, and
  * then renames it over the file, so this keeps the temporary files in memory, writes to disk on
- * `rename`, and answers reads of the files it wrote from memory.
+ * `rename`, and answers reads of the files it wrote from memory. It reads with `assetFs`, the
+ * transformer's, so a change to a route file only regenerates the route tree, rather than
+ * rebuilding everything as a change to a file read with `fs` would.
  */
-function generatorFs() {
+function generatorFs(assetFs) {
   const written = new Map();
   let clock = 0;
   const stat = async filePath => {
@@ -174,7 +182,7 @@ function generatorFs() {
     if (file) {
       return {mtimeMs: file.mtimeMs, mode: 0o644, uid: 0, gid: 0};
     }
-    const stat = fs.statSync(filePath);
+    const stat = assetFs.statSync(filePath);
     return {mtimeMs: BigInt(Math.round(stat.mtimeMs)), mode: stat.mode, uid: 0, gid: 0};
   };
   return {
@@ -184,10 +192,10 @@ function generatorFs() {
       if (file) {
         return {stat: await stat(filePath), fileContent: file.content};
       }
-      if (!fs.existsSync(filePath)) {
+      if (!assetFs.existsSync(filePath)) {
         return 'file-not-existing';
       }
-      return {stat: await stat(filePath), fileContent: fs.readFileSync(filePath, 'utf8')};
+      return {stat: await stat(filePath), fileContent: assetFs.readFileSync(filePath, 'utf8')};
     },
     async writeFile(filePath, content) {
       // A time no file on disk has, so the generator sees the file changed.
@@ -210,14 +218,14 @@ function generatorFs() {
  * for each call: each thread has its own JS runtime, and the files it reads are tracked by this
  * call, so nothing may be cached from an earlier one.
  */
-async function generateRouteTree(options) {
+async function generateRouteTree(options, assetFs) {
   const root = options.projectRoot;
   const generatedRouteTree = routeTreePath(options);
   // A new route file in the routes directory regenerates the tree.
-  fs.globSync('**/*', {cwd: routesDir(options)});
+  assetFs.globSync('**/*', {cwd: routesDir(options)});
   const startFile = ['start.ts', 'start.tsx']
     .map(name => path.join(srcDir(options), name))
-    .find(file => fs.existsSync(file));
+    .find(file => assetFs.existsSync(file));
   const config = getConfig(
     {
       target: 'react',
@@ -239,9 +247,36 @@ async function generateRouteTree(options) {
     },
     root,
   );
-  const generator = new Generator({config, root, fs: generatorFs()});
+  const generator = new Generator({config, root, fs: generatorFs(assetFs)});
   await generator.run();
   return generator.routeTreeFileCache.fileContent;
+}
+
+/**
+ * Hot reloading for the route tree. It's generated again whenever a route file changes, and
+ * Parcel sends the update even when the code is the same, which is usual: an edit to a route's
+ * component changes nothing in the tree. Its importers (the router, and Start's client and server
+ * entries) can't take an update, so the tree accepts it itself when it's the same code, rerunning
+ * on the routes it already had. When routes were added or removed, browsers reload, and the server
+ * process throws, which restarts it.
+ */
+function routeTreeHmr(code) {
+  const hash = crypto.createHash('sha256').update(code).digest('hex').slice(0, 16);
+  return `
+if (module.hot) {
+  if (module.hot.data && module.hot.data.routeTree !== ${js(hash)}) {
+    if (typeof location !== 'undefined') {
+      location.reload();
+    } else {
+      throw new Error('The route tree changed');
+    }
+  }
+  module.hot.dispose(data => {
+    data.routeTree = ${js(hash)};
+  });
+  module.hot.accept();
+}
+`;
 }
 
 // --- Route code splitting ---
@@ -355,12 +390,12 @@ function sharedBindings(code, filename) {
  * `createClientOnlyFn`, middleware and `<ClientOnly>`.
  *
  * A module that creates server functions gets a dependency on its handlers: the same file with a
- * `?tss-serverfn-split` query, which the compiler compiles to them, built for the server, but never
- * loaded by the importer (import type `none`). So the server has the handler of every server function
- * browsers call, even those its own code doesn't import. The linker registers them all (see
- * `#tanstack-start-server-fn-resolver`).
+ * `?tss-serverfn-split` query, which the compiler compiles to them, but never loaded by the importer
+ * (import type `none`). Only the server's copy of the module adds it: the server renders every route,
+ * so it imports every module that creates server functions browsers can call. The linker registers
+ * the handlers (see `#tanstack-start-server-fn-resolver`).
  */
-async function compileStart(asset, passes, query, options, resolve) {
+async function compileStart(asset, passes, query, options, resolve, assetFs) {
   const env = asset.target.isServer() ? 'server' : 'client';
   const isProvider = query.has(SERVER_FN_SPLIT);
   const filters = getTransformCodeFilterForEnv(env);
@@ -392,7 +427,7 @@ async function compileStart(asset, passes, query, options, resolve) {
     // aren't Start's own packages, e.g. a module re-exporting `createServerFn`.
     loadModule: async moduleId => {
       const file = moduleId.split('?')[0];
-      compiler.ingestModule({code: fs.readFileSync(file, 'utf8'), id: moduleId});
+      compiler.ingestModule({code: assetFs.readFileSync(file, 'utf8'), id: moduleId});
     },
     resolveId: async (specifier, importer) => {
       const resolved = await resolve((importer ?? id).split('?')[0], specifier);
@@ -406,10 +441,9 @@ async function compileStart(asset, passes, query, options, resolve) {
 
   if (isProvider) {
     asset.addTag(TAGS.serverFnProvider);
-  } else if (foundServerFns) {
+  } else if (foundServerFns && env === 'server') {
     asset.addDependency({
       specifier: `./${path.basename(asset.filePath)}?${SERVER_FN_SPLIT}`,
-      env: 'node',
       importType: 'none',
     });
   }

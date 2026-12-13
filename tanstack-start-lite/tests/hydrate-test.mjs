@@ -11,7 +11,8 @@ await page.addInitScript(() => {
   new MutationObserver((_, observer) => {
     const button = document.querySelector('#counter');
     if (button) {
-      button.dataset.fromServer = 'yes';
+      // An expando property, not an attribute, which React would report as a mismatch.
+      button.__fromServer = true;
       observer.disconnect();
     }
   }).observe(document, {childList: true, subtree: true});
@@ -24,7 +25,7 @@ try {
   await button.click();
   await button.click();
   check(results, 'hydrated: the button counts clicks', (await button.textContent()) === 'Clicked 2 times', await button.textContent());
-  check(results, 'hydration adopted the server-rendered button', (await button.getAttribute('data-from-server')) === 'yes');
+  check(results, 'hydration adopted the server-rendered button', await button.evaluate(element => element.__fromServer === true));
   check(results, 'one copy of the page', (await page.locator('main').count()) === 1);
   const styles = await page.evaluate(() => getComputedStyle(document.body).fontFamily);
   check(results, 'the stylesheet applies', styles.includes('system-ui'), styles);
