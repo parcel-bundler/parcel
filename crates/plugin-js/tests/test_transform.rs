@@ -529,6 +529,51 @@ fn transformer_fs_reads_invalidate_only_the_asset() {
 }
 
 #[test]
+fn deep_recursion_throws_rather_than_overflowing_the_thread_stack() {
+  let fs = Arc::new(OverlayFileSystem::new());
+  let root = PathId::new(Path::new(env!("CARGO_MANIFEST_DIR")));
+  fs.create_dir_all(root).unwrap();
+  let path = root.child("deep-recursion-plugin.cjs");
+  let source = r#"
+    const depth = n => (n === 0 ? 0 : 1 + depth(n - 1));
+    module.exports = {[Symbol.for('parcel.plugin.v3.transformer')]: {
+      transform({asset}) {
+        let message = 'no error';
+        try {
+          depth(1e7);
+        } catch (err) {
+          message = err.name + ': ' + err.message;
+        }
+        asset.setCode(message);
+      }
+    }};
+  "#;
+  fs.write(path, test_utils::js(source).as_bytes()).unwrap();
+  // A thread with as much stack as Rayon's workers have by default, less than QuickJS may use.
+  let output = std::thread::Builder::new()
+    .stack_size(2 * 1024 * 1024)
+    .spawn(move || {
+      let plugin = JsPlugin::new(path, "test-plugin", "test-plugin", None);
+      let options = ParcelOptions {
+        input_fs: fs.clone(),
+        ..Default::default()
+      };
+      let asset_fs: Arc<dyn FileSystem> = fs.clone();
+      let result = plugin
+        .transform(
+          test_asset(),
+          &parcel_core::PluginContext::new(&options, &asset_fs),
+        )
+        .unwrap();
+      String::from_utf8(result.content.read().unwrap().to_vec()).unwrap()
+    })
+    .unwrap()
+    .join()
+    .unwrap();
+  assert!(output.starts_with("RangeError"), "{output}");
+}
+
+#[test]
 fn test_transform_esm() {
   let input = test_asset();
   let result = run(

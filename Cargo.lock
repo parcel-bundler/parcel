@@ -3275,6 +3275,7 @@ dependencies = [
  "serde_json",
  "sha1",
  "sha2",
+ "stacker",
  "swc_core",
  "url",
 ]
