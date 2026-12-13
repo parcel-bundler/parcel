@@ -25,16 +25,20 @@
 //! all by importing `framework:server-functions`, which the linker generates as a module
 //! requiring every tagged module.
 
+use std::borrow::Cow;
 use std::path::{Component, Path};
 
+use oxc_sourcemap::{SourceMap, Token};
+
 use parcel_plugin::{
-  Asset, AssetRef, BuildMode, BundleGraph, BundleGraphDependencyResolution, Config, Dependency,
-  DependencyOptions, Diagnostic, EntryOptions, Environment, FileKind, GenerateDependency,
-  ImportType, Linked, LinkedCode, Options, Plugin, ResolveResult, Tag, TargetOptions,
-  register_plugin, tag,
+  Asset, AssetFlags, AssetRef, BuildMode, BundleGraph, BundleGraphDependencyResolution, Config,
+  Dependency, DependencyOptions, Diagnostic, EntryOptions, Environment, FileKind,
+  GenerateDependency, ImportType, Linked, LinkedCode, Options, OutputFormat, Plugin, ResolveResult,
+  Tag, TargetOptions, register_plugin, tag,
 };
 use solidjs_compiler::{
-  CompileOptions, Generate, TransformDirectivesOptions, compile, transform_directives,
+  CompileOptions, Generate, TransformDirectivesOptions, TransformRefreshOptions, compile,
+  transform_directives, transform_refresh,
 };
 
 /// The specifier the framework's entries import the routes as.
@@ -47,6 +51,8 @@ const ROUTE_FLAGS_SPECIFIER: &str = "filesystem-routing/flags";
 const CLIENT_MANIFEST_SPECIFIER: &str = "framework:client-manifest";
 /// The specifier the browser's entry imports the framework's client runtime from.
 const CLIENT_SPECIFIER: &str = "framework:client";
+/// The specifier the platform's server entry imports the app's request handler as.
+const SERVER_SPECIFIER: &str = "framework:server";
 /// The specifier for the app root, used in both the server and client.
 const APP_SPECIFIER: &str = "framework:app";
 /// The name of the module the resolver generates for `framework:routes`.
@@ -76,9 +82,9 @@ impl Plugin for SolidTransformer {
     Ok(SolidTransformer)
   }
 
-  /// Resolves the app's directory to its server entry: the app's `server.tsx`, or the
-  /// framework's default, generated in its place. Parcel tracks whether it exists, so adding or
-  /// removing it resolves the entry again.
+  /// Resolves the app's directory to the server entry for the platform the app is deployed to: its
+  /// preset, `SOLID_START_LITE_PRESET` (`node` by default, or `cloudflare`). Each serves the
+  /// browser's files, and passes other requests to the app's handler, `framework:server`.
   fn resolve_entry(
     &self,
     path: &Path,
@@ -87,39 +93,73 @@ impl Plugin for SolidTransformer {
     if path != options.project_root() {
       return Ok(None);
     }
-    let server = path.join("server.tsx");
-    let mut entry = EntryOptions::file(&server)
-      .target(TargetOptions::new(Environment::Node).include_node_modules(true));
-    if !options.file_kind(&server).contains(FileKind::FILE) {
-      entry = entry.code(include_str!("../runtime/server.tsx"));
-    }
+    let preset = options.env("SOLID_START_LITE_PRESET");
+    let dist = options.dist_dir().unwrap_or_else(|| path.join("dist"));
+    let entry = match preset.as_deref().unwrap_or("node") {
+      // `dist/server.js`, with the browser's files in `dist/client`.
+      "node" => EntryOptions::file(path.join("framework-node.ts"))
+        .code(include_str!("../runtime/node.ts"))
+        .dist_entry(dist.join("server.js"))
+        .target(TargetOptions::new(Environment::Node).include_node_modules(true)),
+      // `dist/worker.js`, with the browser's files in `dist/client`, which Cloudflare serves from
+      // the site's root (see `wrangler.jsonc`).
+      "cloudflare" => EntryOptions::file(path.join("framework-cloudflare.ts"))
+        .code(include_str!("../runtime/cloudflare.ts"))
+        .dist_entry(dist.join("worker.js"))
+        .target(
+          TargetOptions::new(Environment::Node)
+            .include_node_modules(true)
+            .output_format(OutputFormat::Esmodule)
+            .environment_target(
+              TargetOptions::new(Environment::Browser)
+                .dist_dir(dist.join("client"))
+                .public_url("/"),
+            ),
+        ),
+      preset => {
+        return Err(Diagnostic::new(format!(
+          "Unknown SOLID_START_LITE_PRESET {preset:?}: expected \"node\" or \"cloudflare\""
+        )));
+      }
+    };
     Ok(Some(vec![entry]))
   }
 
   fn transform(&self, asset: &mut Asset, options: &Options) -> Result<(), Diagnostic> {
-    let mut source = asset.content()?;
     let file_path = asset.file_path();
+    let filename = file_path.to_string_lossy().into_owned();
     let server = is_server(asset.target().environment());
     let dev = options.mode() == BuildMode::Development;
+    let is_jsx = matches!(
+      file_path.extension().and_then(|ext| ext.to_str()),
+      Some("jsx" | "tsx")
+    );
+    let source = asset.content()?;
+    if !is_jsx && !source.contains("use server") {
+      return Ok(());
+    }
+
+    // Each pass runs on the last one's output, with a map to it. The maps are composed when the
+    // passes are done, so the result still maps to the authored code.
+    let mut passes = Passes::new(source);
 
     // Server functions first, on the authored code. Ids hash the path relative to the project
     // root, so the server and browser builds agree on them.
-    let mut has_server_functions = false;
-    if source.contains("use server") {
+    if passes.code.contains("use server") {
       let result = transform_directives(
-        source.clone(),
+        passes.code.clone(),
         Some(TransformDirectivesOptions {
-          filename: Some(file_path.to_string_lossy().into_owned()),
+          filename: Some(filename.clone()),
           root: Some(options.project_root().to_string_lossy().into_owned()),
           mode: Some(if server { "server" } else { "client" }.into()),
           env: Some(if dev { "development" } else { "production" }.into()),
+          source_map: Some(true),
           ..Default::default()
         }),
       )
       .map_err(|error| Diagnostic::new(error.to_string()))?;
       if result.valid {
-        source = result.code;
-        has_server_functions = true;
+        passes.update(result.code, result.map);
         asset.add_tag(SERVER_FUNCTIONS);
         if !server {
           // The server needs the functions browsers call, even when its own code doesn't import
@@ -138,28 +178,18 @@ impl Plugin for SolidTransformer {
       }
     }
 
-    let is_jsx = matches!(
-      file_path.extension().and_then(|ext| ext.to_str()),
-      Some("jsx" | "tsx")
-    );
     if !is_jsx {
-      if has_server_functions {
-        asset.set_content(&source);
-      }
-      return Ok(());
+      return passes.finish(asset);
     }
 
-    let generate = if server { Generate::Ssr } else { Generate::Dom };
     let compiled = compile(
-      &source,
+      &passes.code,
       &CompileOptions {
-        filename: Some(file_path.to_string_lossy().into_owned()),
-        generate,
+        filename: Some(filename.clone()),
+        generate: if server { Generate::Ssr } else { Generate::Dom },
         hydratable: true,
         dev,
-        // A map of the directives pass's output would describe that rather than the authored
-        // code, so modules with server functions have none for now.
-        source_map: !has_server_functions,
+        source_map: true,
         ..Default::default()
       },
     )
@@ -169,12 +199,31 @@ impl Plugin for SolidTransformer {
         file_path.display()
       ))
     })?;
+    passes.update(compiled.code, compiled.source_map);
 
-    match compiled.source_map {
-      Some(map) => asset.set_content_with_map(&compiled.code, map),
-      None => asset.set_content(&compiled.code),
+    // Hot reloading in browsers: components register with Solid's refresh runtime, which patches
+    // the ones on the page when their module is updated. Servers render each request from
+    // scratch, so they only need the new modules (see the server entry).
+    let in_project = asset.flags().contains(AssetFlags::IS_SOURCE);
+    if options.hmr() && !server && in_project {
+      let refreshed = transform_refresh(
+        passes.code.clone(),
+        Some(TransformRefreshOptions {
+          filename: Some(filename),
+          // `module.hot`, which Parcel provides.
+          bundler: Some("standard".into()),
+          import_source: Some("solid-js/refresh".into()),
+          jsx: Some(false),
+          source_map: Some(true),
+          ..Default::default()
+        }),
+      )
+      .map_err(|error| Diagnostic::new(error.to_string()))?;
+      if refreshed.code != passes.code {
+        passes.update(refreshed.code, refreshed.map);
+      }
     }
-    Ok(())
+    passes.finish(asset)
   }
 
   /// Resolves `framework:routes` to the routes in the importer's `routes` directory. Parcel
@@ -214,6 +263,14 @@ impl Plugin for SolidTransformer {
           ResolveResult::file(path)
         } else {
           ResolveResult::file(path).with_code(include_str!("../runtime/entry-client.tsx"))
+        })
+      }
+      SERVER_SPECIFIER => {
+        let path = dir()?.join("server.tsx");
+        Ok(if options.file_kind(&path).contains(FileKind::FILE) {
+          ResolveResult::file(path)
+        } else {
+          ResolveResult::file(path).with_code(include_str!("../runtime/server.tsx"))
         })
       }
       APP_SPECIFIER => {
@@ -272,6 +329,116 @@ impl Plugin for SolidTransformer {
       _ => None,
     })
   }
+}
+
+/// Replaces `asset`'s content, `code`, with the output of a pass over it, and `map` from the output
+/// to it, which Parcel composes with the asset's map.
+/// The code from each of Solid's compiler passes over a module, with the maps from each pass's
+/// output to its input. Solid runs each pass on its own syntax tree, so their maps compose into one
+/// for Parcel, as the Vite plugin does with `@ampproject/remapping`.
+struct Passes {
+  code: String,
+  changed: bool,
+  /// `None` once a pass changed the code without a map, so the earlier maps no longer apply.
+  maps: Option<Vec<String>>,
+}
+
+impl Passes {
+  fn new(code: String) -> Self {
+    Passes {
+      code,
+      changed: false,
+      maps: Some(Vec::new()),
+    }
+  }
+
+  fn update(&mut self, code: String, map: Option<String>) {
+    self.code = code;
+    self.changed = true;
+    match (&mut self.maps, map) {
+      (Some(maps), Some(map)) => maps.push(map),
+      (maps, _) => *maps = None,
+    }
+  }
+
+  /// Sets the asset's content to the last pass's code, with a map to the authored code, composed
+  /// through any map the asset already had.
+  fn finish(self, asset: &mut Asset) -> Result<(), Diagnostic> {
+    if !self.changed {
+      return Ok(());
+    }
+    let Some(maps) = self.maps else {
+      asset.set_content(&self.code);
+      return Ok(());
+    };
+    let map = maps
+      .into_iter()
+      .try_fold(asset.source_map(), |input, map| match input {
+        Some(input) => compose_maps(&map, &input).map(Some),
+        None => Ok(Some(map)),
+      })?;
+    match map {
+      Some(map) => asset.set_content_with_map(&self.code, map),
+      None => asset.set_content(&self.code),
+    }
+    Ok(())
+  }
+}
+
+/// Composes `map`, from some code to the code `input` maps, with `input`: one map from that code to
+/// `input`'s sources, keeping its `sourceRoot`. Every mapping in `map` is taken to point into the
+/// code `input` maps, whatever it calls its source, as each pass names the module's file. Mappings
+/// with no counterpart in `input` are dropped.
+fn compose_maps(map: &str, input: &str) -> Result<String, Diagnostic> {
+  let read = |error: oxc_sourcemap::Error| {
+    Diagnostic::new(format!(
+      "Could not read a source map from Solid's compiler: {error:?}"
+    ))
+  };
+  let map = SourceMap::from_json_string(map).map_err(read)?;
+  let input = SourceMap::from_json_string(input).map_err(read)?;
+  let lookup = input.generate_lookup_table();
+  // `input`'s names come first, so its ids carry over, followed by `map`'s.
+  let names_offset = input.get_names().len() as u32;
+  let tokens = map
+    .get_tokens()
+    .filter_map(|token| {
+      let (line, col) = (token.get_dst_line(), token.get_dst_col());
+      if token.get_source_id().is_none() {
+        return Some(Token::new(line, col, 0, 0, None, None));
+      }
+      let found = input.lookup_token(&lookup, token.get_src_line(), token.get_src_col())?;
+      found.get_source_id()?;
+      let name = found
+        .get_name_id()
+        .or(token.get_name_id().map(|id| id + names_offset));
+      Some(Token::new(
+        line,
+        col,
+        found.get_src_line(),
+        found.get_src_col(),
+        found.get_source_id(),
+        name,
+      ))
+    })
+    .collect();
+  let composed = SourceMap::new(
+    None,
+    input
+      .get_names()
+      .chain(map.get_names())
+      .map(Cow::Borrowed)
+      .collect(),
+    input.get_source_root().map(Cow::Borrowed),
+    input.get_sources().map(Cow::Borrowed).collect(),
+    input
+      .get_source_contents()
+      .map(|content| content.map(Cow::Borrowed))
+      .collect(),
+    tokens,
+    None,
+  );
+  Ok(composed.to_json_string())
 }
 
 /// The module generated for `importer`'s `framework:server-functions`: it requires every module
@@ -500,5 +667,20 @@ mod tests {
       .map(|line| line.split('"').next().unwrap())
       .collect();
     assert_eq!(order, ["/", "/blog", "/blog/new", "/blog/:slug", "/*rest"]);
+  }
+
+  #[test]
+  fn pass_maps_compose_to_the_authored_code() {
+    // The authored code: line 1 calls `foo`, from `src/a.ts`.
+    let input = r#"{"version":3,"sourceRoot":"src/","sources":["a.ts"],"names":["foo"],"mappings":"AAAAA;AACA"}"#;
+    // A pass moves each line down one, naming its input after the module. Its last line maps to a
+    // line the input has no mapping for, so it's dropped.
+    let map = r#"{"version":3,"sources":["/app/a.ts"],"names":[],"mappings":";AAAA;AACA;AAEA"}"#;
+    let composed: serde_json::Value =
+      serde_json::from_str(&compose_maps(map, input).unwrap()).unwrap();
+    assert_eq!(composed["sources"], serde_json::json!(["a.ts"]));
+    assert_eq!(composed["sourceRoot"], "src/");
+    assert_eq!(composed["names"], serde_json::json!(["foo"]));
+    assert_eq!(composed["mappings"], ";AAAAA;AACA");
   }
 }

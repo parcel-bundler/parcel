@@ -214,11 +214,8 @@ impl Parcel {
 
     // Files entry resolvers read are tracked like configuration: changing one, e.g. creating a
     // file a framework generates a default for, resolves the entries again.
-    let resolved_entries = resolve_entries(
-      &expanded_entries,
-      &config.entry_resolvers,
-      &config_options,
-    )?;
+    let resolved_entries =
+      resolve_entries(&expanded_entries, &config.entry_resolvers, &config_options)?;
 
     // The tracker accumulated the files read while loading configuration. Fold them into a map
     // keyed by a single sentinel index. Entry source files are stat'd while resolving entries, but

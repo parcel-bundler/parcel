@@ -237,7 +237,8 @@ impl Content for MockContent {
 // ===========================================================================
 
 /// Links each dependency on an asset with an `@export <text>` line to a module whose code is
-/// `<text>`, so importers' bundles embed content from the asset they depend on.
+/// `<text>`, so importers' bundles embed content from the asset they depend on. With a
+/// `@require <path>` line instead, the module requires the asset at `<path>` by id, wherever it is.
 struct MockLinker;
 
 impl Linker for MockLinker {
@@ -248,15 +249,28 @@ impl Linker for MockLinker {
     _options: &ParcelOptions,
   ) -> Result<Option<LinkedModule>, DiagnosticList> {
     let code = String::from_utf8(dependency.target.content.read()?).map_err(Diagnostic::from)?;
+    let id = format!(
+      "link_{}_{}",
+      bundle_graph.asset_id(dependency.importer_index),
+      dependency.dependency_index
+    );
+    if let Some(path) = code.lines().find_map(|line| line.strip_prefix("@require ")) {
+      let url = SourceUrl::from_path(&PathId::new(Path::new(path)));
+      let Some(index) = (0..bundle_graph.asset_graph.assets.len())
+        .map(|index| AssetIndex(index as u32))
+        .find(|&index| bundle_graph.asset_graph.asset(index).loc.url == url)
+      else {
+        return Ok(None);
+      };
+      let mut code = parcel_core::LinkedCode::default();
+      code.push(LinkCode::Require(index));
+      return Ok(Some(LinkedModule::from_code(id, code, bundle_graph)));
+    }
     let Some(exported) = code.lines().find_map(|line| line.strip_prefix("@export ")) else {
       return Ok(None);
     };
     Ok(Some(LinkedModule {
-      id: format!(
-        "link_{}_{}",
-        bundle_graph.asset_id(dependency.importer_index),
-        dependency.dependency_index
-      ),
+      id,
       imports: Vec::new(),
       code: exported.to_owned().into(),
       ..Default::default()

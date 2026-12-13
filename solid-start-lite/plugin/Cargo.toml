@@ -12,9 +12,14 @@ crate-type = ["cdylib"]
 
 [dependencies]
 parcel-plugin = { path = "../../crates/parcel-plugin" }
+# To compose the source maps of Solid's compiler passes. The version the compiler uses.
+oxc_sourcemap = "8"
 # Solid 2's Oxc compiler. It isn't on crates.io, and its Rust API is unstable, so it's pinned to a
 # revision. Without default features it's just the compiler: no Node-API binding or TSRX frontend.
 # From a fork's `parcel-directives` branch, which exposes the secondary passes ("use server",
 # `lazy()`, refresh, source names) without the `node` feature, which otherwise gates them behind
 # N-API.
 solidjs-compiler = { git = "https://github.com/devongovett/solid", rev = "f4239668d0e685504cb10a73f310c9592eda4230", default-features = false }
+
+[dev-dependencies]
+serde_json = "1"

@@ -41,3 +41,9 @@ declare module 'framework:app' {
   import type {JSX} from 'solid-js';
   export default function (props: { url?: string }): JSX.Element;
 }
+
+// The app's request handler: its `server.tsx`, or the framework's default. Each platform's server
+// entry serves the browser's files, and passes it every other request.
+declare module 'framework:server' {
+  export default function handle(request: Request): Promise<Response>;
+}
