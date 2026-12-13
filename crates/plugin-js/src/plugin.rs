@@ -413,6 +413,7 @@ impl Transformer for JsPlugin {
             options: scope.wrap(options),
           },
         )?;
+        opts.set("fs", request_fs(ctx, Rc::new(scope.wrap_context(context)))?)?;
         let context = scope.wrap_context(context);
         opts.set(
           "resolve",
@@ -431,6 +432,83 @@ impl Transformer for JsPlugin {
       Ok(asset)
     })
   }
+}
+
+/// The methods of Node's `fs` module that only read, which `request_fs` provides.
+const REQUEST_FS_METHODS: &[&str] = &[
+  "existsSync",
+  "readFileSync",
+  "readFile",
+  "statSync",
+  "lstatSync",
+  "stat",
+  "lstat",
+  "realpathSync",
+  "realpath",
+  "readlinkSync",
+  "readlink",
+  "readdirSync",
+  "readdir",
+  "globSync",
+  "glob",
+];
+
+/// The methods of `fs.promises` that only read.
+const REQUEST_FS_PROMISES_METHODS: &[&str] = &[
+  "readFile", "stat", "lstat", "realpath", "readlink", "readdir", "glob",
+];
+
+/// The `fs` handed to a JS transformer: Node's `fs` read methods (and `promises`), reading through
+/// the file system of the plugin call. What a plugin reads through the `fs` module invalidates the
+/// whole build, since the plugin may keep state derived from it (see
+/// `ParcelOptions::plugin_tracker`). Reads through this one only invalidate the call's result, e.g.
+/// the asset a transformer transforms from other files. It can't be used after the call.
+fn request_fs<'js>(ctx: &Ctx<'js>, context: Rc<ScopedContext>) -> rquickjs::Result<Object<'js>> {
+  let result = wrap_fs_methods(ctx, false, REQUEST_FS_METHODS, &context)?;
+  result.set(
+    "promises",
+    wrap_fs_methods(ctx, true, REQUEST_FS_PROMISES_METHODS, &context)?,
+  )?;
+  Ok(result)
+}
+
+/// An object with `names` from the `fs` module (or `fs.promises`), each calling the method while
+/// the module reads through `context`'s file system. Every method reads synchronously, even those
+/// returning promises or taking callbacks, so the file system is only swapped during the call. The
+/// functions capture no JS values, which QuickJS can't trace through Rust closures.
+fn wrap_fs_methods<'js>(
+  ctx: &Ctx<'js>,
+  promises: bool,
+  names: &'static [&'static str],
+  context: &Rc<ScopedContext>,
+) -> rquickjs::Result<Object<'js>> {
+  let result = Object::new(ctx.clone())?;
+  for &name in names {
+    let context = context.clone();
+    result.set(
+      name,
+      Function::new(
+        ctx.clone(),
+        move |ctx: Ctx<'js>, args: rquickjs::function::Rest<rquickjs::Value<'js>>| {
+          let fs = context.with(|context| context.fs.clone())?;
+          let module = if promises {
+            Class::instance(ctx.clone(), crate::fs::FsPromises {})?.into_inner()
+          } else {
+            Class::instance(ctx.clone(), crate::fs::Fs {})?.into_inner()
+          };
+          let method: Function<'js> = module.get(name)?;
+          let outer = ctx.store_userdata(crate::fs::FileSystemData(fs))?;
+          let result: rquickjs::Result<rquickjs::Value<'js>> = method.call((This(module), args));
+          ctx.remove_userdata::<crate::fs::FileSystemData>()?;
+          if let Some(outer) = outer {
+            ctx.store_userdata(*outer)?;
+          }
+          result
+        },
+      )?,
+    )?;
+  }
+  Ok(result)
 }
 
 /// The `resolve(from, specifier, options)` function handed to a JS transformer: resolves with the
