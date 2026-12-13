@@ -1,18 +1,17 @@
 // Resolves the modules TanStack Start's packages and the framework's entries import, which a Vite
 // app gets from aliases and virtual modules.
+//
+// It reads with the `fs` Parcel gives each call, so creating or deleting one of the app's optional
+// files (`src/start.ts`, say) only resolves the modules importing it again.
 import {Resolver} from '@parcel/plugin';
-import fs from 'node:fs';
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {SPECIFIERS, TAGS, routeTreePath, srcDir} from './shared.mjs';
-
-const runtime = name => fs.readFileSync(fileURLToPath(new URL(`../runtime/${name}`, import.meta.url)), 'utf8');
+import {SPECIFIERS, TAGS, routeTreePath, runtime, srcDir} from './shared.mjs';
 
 /**
  * The app's file `name` in `src`, or when it doesn't have one, the framework's default `code`
  * under that name, so its imports resolve from `src` as the app's own would.
  */
-function appFileOr(options, names, code) {
+function appFileOr(fs, options, names, code) {
   for (const name of names) {
     const filePath = path.join(srcDir(options), name);
     if (fs.existsSync(filePath)) {
@@ -23,12 +22,12 @@ function appFileOr(options, names, code) {
 }
 
 export default new Resolver({
-  resolve({dependency, specifier, options}) {
+  resolve({dependency, specifier, options, fs}) {
     switch (specifier) {
       case SPECIFIERS.routerEntry:
         return {filePath: path.join(srcDir(options), 'router.tsx')};
       case SPECIFIERS.startEntry:
-        return appFileOr(options, ['start.ts', 'start.tsx'], 'export const startInstance = undefined;\n');
+        return appFileOr(fs, options, ['start.ts', 'start.tsx'], 'export const startInstance = undefined;\n');
       case SPECIFIERS.serverFnResolver:
       case SPECIFIERS.startManifest:
         // Only the complete bundle graph says what's in them: the linker generates them.
@@ -36,14 +35,14 @@ export default new Resolver({
       case SPECIFIERS.serverEntry:
         return {
           filePath: path.join(srcDir(options), 'tanstack-start-lite-server.ts'),
-          code: runtime('server-entry.ts'),
+          code: runtime(fs, 'server-entry.ts'),
         };
       case 'tanstack-start-lite:app-server-entry':
-        return appFileOr(options, ['server.ts', 'server.tsx'], runtime('default-server.ts'));
+        return appFileOr(fs, options, ['server.ts', 'server.tsx'], runtime(fs, 'default-server.ts'));
       case SPECIFIERS.clientEntry: {
-        let code = runtime('client-entry.ts');
+        let code = runtime(fs, 'client-entry.ts');
         if (options.hmrOptions) {
-          code = runtime('client-hmr.ts') + code;
+          code = runtime(fs, 'client-hmr.ts') + code;
         }
         return {
           filePath: path.join(srcDir(options), 'tanstack-start-lite-client.ts'),
@@ -52,7 +51,7 @@ export default new Resolver({
         };
       }
       case SPECIFIERS.appClientEntry:
-        return appFileOr(options, ['client.tsx', 'client.ts'], runtime('default-client.tsx'));
+        return appFileOr(fs, options, ['client.tsx', 'client.ts'], runtime(fs, 'default-client.tsx'));
     }
 
     // The route tree, which the transformer generates with TanStack's generator. The app imports

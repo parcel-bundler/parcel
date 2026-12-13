@@ -1,6 +1,12 @@
 // What the plugins share: the app's layout, the framework's specifiers, and server function ids.
 import path from 'node:path';
 import crypto from 'node:crypto';
+import {fileURLToPath} from 'node:url';
+
+/** The framework's file `name` in `runtime/`, read with `fs`, the plugin call's. */
+export function runtime(fs, name) {
+  return fs.readFileSync(fileURLToPath(new URL(`../runtime/${name}`, import.meta.url)), 'utf8');
+}
 
 /** The app's source directory, as TanStack Start's `srcDirectory` defaults it. */
 export function srcDir(options) {

@@ -1,14 +1,11 @@
 // Resolves the app's directory, which `parcel build` builds by default, to the server entry for the
 // platform it's deployed to: its preset, `TANSTACK_START_LITE_PRESET` (`node` by default).
 import {EntryResolver} from '@parcel/plugin';
-import fs from 'node:fs';
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
-
-const runtime = name => fs.readFileSync(fileURLToPath(new URL(`../runtime/${name}`, import.meta.url)), 'utf8');
+import {runtime} from './shared.mjs';
 
 export default new EntryResolver({
-  resolve({path: dir, options}) {
+  resolve({path: dir, options, fs}) {
     if (dir !== options.projectRoot) {
       return null;
     }
@@ -20,7 +17,7 @@ export default new EntryResolver({
         return [
           {
             filePath: path.join(dir, 'tanstack-start-lite-node.ts'),
-            code: runtime('node.ts'),
+            code: runtime(fs, 'node.ts'),
             distEntry: path.join(dist, 'server.js'),
             target: {environment: 'node', includeNodeModules: true},
           },
@@ -31,7 +28,7 @@ export default new EntryResolver({
         return [
           {
             filePath: path.join(dir, 'tanstack-start-lite-cloudflare.ts'),
-            code: runtime('cloudflare.ts'),
+            code: runtime(fs, 'cloudflare.ts'),
             distEntry: path.join(dist, 'worker.js'),
             target: {
               environment: 'node',
