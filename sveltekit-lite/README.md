@@ -1,0 +1,208 @@
+# sveltekit-lite
+
+SvelteKit on Parcel 3 instead of Vite: a prototype for trying out what an existing framework needs
+from Parcel. It replaces SvelteKit's Vite plugin and vite-plugin-svelte, and nothing else. The app
+runs on SvelteKit's own server and browser runtime (`@sveltejs/kit` 3.5.2, `svelte` 5.61.0), and
+the modules SvelteKit generates for a build come from its own generators.
+
+- `plugin/`: `sveltekit-lite-plugin`, a JS plugin that runs in Parcel's QuickJS plugin runtime. It
+  is an entry resolver, a resolver, a transformer and a linker in one module (`src/index.js`), with
+  the server entries for each platform in `runtime/`. `build/` bundles the build-time parts of
+  SvelteKit it calls (config, route manifest, code generators) into `lib/kit.js` with Parcel, so
+  they load in QuickJS (see below).
+- `app/`: a SvelteKit app built with it. `parcel build` builds the app's directory, which the plugin
+  resolves to the server entry.
+- `tests/`: Playwright scripts that check hydration, navigation, form actions, hot reloading, the
+  browser's bundles for a server-only secret, and source maps.
+
+## Status
+
+1. ✅ Server rendering with SvelteKit's `Server`, and hydration with its browser runtime.
+2. ✅ File routes from `src/routes`: pages, nested layouts, a dynamic `[slug]` route, error pages,
+   and `+server.ts` endpoints. Each route node is a bundle of its own in both environments.
+3. ✅ Data loading: universal (`+page.ts`) and server (`+page.server.ts`, `+layout.server.ts`)
+   `load` functions, with client-side navigation fetching `__data.json`.
+4. ✅ Form actions, with `use:enhance` and without JavaScript, and `fail()`.
+5. ✅ `hooks.server.ts` (`handle`), `$app/state`, `$app/forms`, `$app/navigation`, and `#lib`
+   imports.
+6. ✅ Component styles: compiled by Svelte, bundled by Parcel as CSS, and linked for each route.
+7. ✅ Hot reloading under `parcel run`, in browsers and the server (see below).
+8. ✅ Presets: the same app deploys to Node or Cloudflare Workers (see below).
+9. ✅ Source maps from the bundles to the code as written, for components, their styles, and
+   TypeScript, in development and production builds.
+
+## How it works
+
+### Generated modules
+
+SvelteKit's runtime imports modules that its Vite plugin generates, from `<sveltekit:generated>/...`:
+the app's config (`server.js`), the browser's route table (`client-optimized/app.js`), a module for
+each route node (`client-optimized/nodes/N.js`), environment variables, and so on. The plugin calls
+SvelteKit's own generators (`create_manifest_data`, `write_server`, `write_client_manifest`, ...),
+with `node:fs` replaced so that what they write is kept in memory, and its resolver serves the
+results as virtual modules.
+
+SvelteKit's `Server` also needs the server's manifest, which SvelteKit's build writes after Vite has
+bundled the app, from Vite's manifests. Here the resolver generates it as a module
+(`sveltekit-lite:manifest`) that imports each route's modules lazily. Each node's browser assets
+(its scripts to preload and its stylesheets) come from `sveltekit-lite:client-manifest`, which the
+resolver marks as *linked*: once the bundle graph is complete, the plugin's linker generates it
+from the browser bundles of the route nodes.
+
+### Build-time constants
+
+SvelteKit's runtime reads about 25 constants that Vite defines (`__SVELTEKIT_DEV__`,
+`__SVELTEKIT_PAYLOAD__`, ...). Parcel has no `define`, so the transformer replaces them in
+SvelteKit's runtime files. Each is replaced on its own line, so source maps stay right.
+
+### Booting the browser
+
+SvelteKit's page boots its runtime with `import(start).then(app => app.start(...))`, a native import
+of a module exporting `start`, as Vite's chunks do. Parcel's bundles don't export their modules. So
+the server serves `start` itself: a small module that imports the browser's bundles (from the
+server's `type: 'assets'` import of the browser entry), and calls the `start` that the browser entry
+leaves on `globalThis` (`runtime/server.js`, `runtime/client.js`).
+
+### Svelte
+
+The transformer compiles `.svelte` components, and runes in `.svelte.js` modules, with the app's
+copy of Svelte's compiler, in QuickJS. Svelte strips the types from `<script lang="ts">` itself.
+Each component's CSS becomes an asset of its own: the transformer adds a dependency whose `code` is
+the CSS and its source map (a core addition, see below). Parcel then bundles it with the route's
+other styles.
+
+### SvelteKit in QuickJS
+
+SvelteKit's build-time code is plain Node.js, but a few of its imports don't load in QuickJS:
+`util.styleText`, `node:async_hooks`, `vite` (for static analysis of page options), and a default
+import of `node:process`. `build/` bundles the parts the plugin calls into `lib/kit.js`, with those
+imports shimmed (`build/resolver.js`). Page options aren't analysed statically: they're only used
+for prerendering, and the runtime reads them from the modules. Not reading every route module also
+matters, because Parcel rebuilds from scratch when a file a JS plugin read changes.
+
+## Presets
+
+`SVELTEKIT_LITE_PRESET` picks the platform:
+
+- `node` (the default): `dist/server.js`, an HTTP server (`plugin/runtime/node.js`), with the
+  server's other bundles in `dist/server`, and the browser's in `dist/client`, which it serves at
+  `/client/`. `npm start` runs it, on `PORT`.
+- `cloudflare`: `dist/worker.js`, a Cloudflare Worker (`plugin/runtime/cloudflare.js`). Cloudflare
+  serves the browser's files in `dist/client` from the site's root, before the worker runs (see
+  `app/wrangler.jsonc`). It's built for Node, and runs with `nodejs_compat`.
+  `npm run build:cloudflare` builds it, and `npm run preview:cloudflare` runs it in workerd.
+
+## Hot reloading
+
+`npm run dev` builds in watch mode and runs the server with `parcel run`.
+
+- **Components.** The transformer compiles components with Svelte's hot reloading. Svelte's code is
+  written for Vite's `import.meta.hot`, whose `accept` callback runs in the old version of a module
+  and receives the new one. Parcel's `module.hot` runs the new version and then calls the new
+  version's callbacks. A small adapter appended to each component bridges the two. Svelte 5
+  remounts the component that changed, so its own state resets, as it does under Vite. State
+  outside it is kept: the counter's count is the page's, bound to the component.
+- **Server code.** The server process gets the same updates, and accepts them in its entry, so it
+  keeps running with the new modules. When code only the server runs changes (a server `load`, a
+  module in `#lib/server`), browsers get `parcelhmrreload`. The browser entry calls
+  `invalidateAll()` instead of reloading, so the page reruns its `load` functions against the new
+  code and keeps its state.
+- **Universal `load` functions** (`+page.ts`) run in both environments. Nothing accepts their update
+  in the browser, so the page reloads, as under Vite.
+- **New routes.** The plugin globs the routes directory, so a new route file rebuilds from scratch,
+  and the page reloads.
+
+## Deferred
+
+Found along the way and left for later.
+
+### Parcel
+
+- **ES module exports for split bundles.** SvelteKit boots by importing a module and calling its
+  `start` export, as Vite's chunks allow. The server serves a shim module instead (see above).
+- **`define`.** Replacing SvelteKit's build-time constants is done with a regex in the transformer.
+  A Parcel option, or a transformer helper, for replacing identifiers would be safer.
+- **`import.meta.dirname` and `import.meta.url`.** Parcel's output has neither
+  `import.meta.dirname` nor `import.meta.filename`. `build/transformer.js` replaces the one
+  SvelteKit uses. `import.meta.url` in a browser bundle is the source file's `file:` URL rather
+  than the URL the browser loaded. SvelteKit compares it with stack traces to tell its own
+  `history.pushState` calls from an app's, so the transformer patches that.
+- **A Vite-compatible `import.meta.hot`.** Svelte's (and other Vite-first libraries') hot reloading
+  is written against Vite's API. Parcel could offer it, at least `accept(cb)` and `data`, so they
+  work unchanged.
+- **Files a JS plugin reads count as configuration.** Any change to them rebuilds everything from
+  scratch, because the plugin's runtime may cache what it read. Checking whether a file exists
+  counted as reading it, which made every edit to a resolved file a full rebuild (fixed, see
+  below). SvelteKit's route scan still reads directories, so new route files are found with a glob.
+  Per-request invalidations for JS plugins would avoid both.
+- **Tree shaking a namespace import from a `sideEffects: false` package.** In an optimized build,
+  `import * as dep from 'dep'; export function f(x) { return dep.uneval(x); }`, re-exported from
+  the entry (`export {f} from './a.js'`), where `dep`'s index only re-exports
+  (`export {uneval} from './uneval.js'`) and its package.json has `"sideEffects": false`, compiles
+  `dep` to `{}`. SvelteKit's `import * as devalue from 'devalue'` hits this, so `build/` builds
+  `lib/kit.js` without optimizing. Unoptimized library builds also include the HMR runtime.
+- **`"..."` continues with the next matching glob,** not the defaults. A plugin listed in two
+  overlapping globs runs twice on files that both match: the transformer skips Svelte's compile the
+  second time.
+- **QuickJS's Node APIs:** no `util.styleText` or `node:async_hooks`. `node:process` has no default
+  export, and its named exports are undefined: they're copied from the `process` object's own keys,
+  but its members are getters.
+- **Package imports without extensions.** SvelteKit's docs import `#lib/server/auth`; Vite tries
+  extensions for package.json `imports`, but Node and Parcel's resolver don't. The plugin resolves
+  them for the app.
+- **`@parcel/plugin` isn't built in the repository,** so the plugin imports the linker helpers from
+  `packages-v3/plugin/src/link.ts` and sets its plugin kinds by symbol.
+
+### SvelteKit
+
+- **Its configuration moved into the Vite plugin.** SvelteKit 3 reads its options from
+  `sveltekit({...})` in `vite.config.js`, and `svelte.config.js` is no longer supported. The plugin
+  reads `app/svelte.config.js` instead, in the same shape.
+- **Not done:**
+  - environment variables from `src/env.ts` (`$app/env/*`)
+  - the `static` directory
+  - preprocessors other than Svelte's own TypeScript stripping
+  - remote functions
+  - prerendering
+  - service workers
+  - `$types` generation (type-only imports of `./$types` are erased, so builds work)
+  - version polling
+- **Untested:** `hooks.client.ts`, universal hooks, param matchers, and the `paths` options.
+
+## Core changes
+
+- **JS transformers can emit assets.** A dependency added with `code` (and `map`) refers to an asset
+  with that content rather than a file it resolves, typed by the specifier's extension. Native
+  transformers could already do this. A JS plugin had no way to return more than one asset, which
+  a component's stylesheet needs.
+- **ES modules that declare `module`, `exports` or `require`** are renamed in unoptimized output,
+  which wraps each module in a function with those parameters. SvelteKit's runtime declares
+  `const module`.
+- **`existsSync` in JS plugins is tracked as existence**, not content, so editing a file a plugin
+  only checked for doesn't rebuild everything.
+
+## Running it
+
+```sh
+cargo build                # Parcel, from the repository root
+cd sveltekit-lite/plugin
+npm install --ignore-scripts --legacy-peer-deps
+cd ../app
+npm install --ignore-scripts --legacy-peer-deps
+npm run build              # builds the plugin's lib/kit.js, then the app
+PORT=3300 npm start
+```
+
+Or `npm run dev` to hot reload, and `npm run build:cloudflare && npm run preview:cloudflare` for
+Workers. `--legacy-peer-deps` skips Vite, which SvelteKit lists as a peer dependency.
+
+The tests take the server's origin, with playwright-core from `PLAYWRIGHT_DIR`:
+
+```sh
+node tests/hydrate-test.mjs http://localhost:3300/
+node tests/navigate-test.mjs http://localhost:3300
+node tests/mutation-test.mjs http://localhost:3300
+node tests/secret-test.mjs app/dist http://localhost:3300
+node tests/hmr-test.mjs http://localhost:3300/ app    # under npm run dev; reverts its edits
+node tests/sourcemap-test.mjs app                     # after building into an empty dist
+```

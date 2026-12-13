@@ -1,0 +1,25 @@
+{
+  "name": "sveltekit-lite-app",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "imports": {
+    "#lib/*": "./src/lib/*"
+  },
+  "scripts": {
+    "build:plugin": "npm --prefix ../plugin run build",
+    "build": "npm run build:plugin && ../../target/debug/parcel build",
+    "build:dev": "npm run build:plugin && ../../target/debug/parcel build --no-optimize",
+    "start": "node dist/server.js",
+    "dev": "npm run build:plugin && ../../target/debug/parcel run",
+    "build:cloudflare": "npm run build:plugin && SVELTEKIT_LITE_PRESET=cloudflare ../../target/debug/parcel build",
+    "preview:cloudflare": "npx wrangler dev"
+  },
+  "dependencies": {
+    "@sveltejs/kit": "3.5.2",
+    "svelte": "5.61.0"
+  },
+  "devDependencies": {
+    "sveltekit-lite-plugin": "file:../plugin"
+  }
+}

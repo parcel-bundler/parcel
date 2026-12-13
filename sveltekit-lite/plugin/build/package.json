@@ -1,0 +1,16 @@
+{
+  "name": "sveltekit-lite-plugin-build",
+  "private": true,
+  "type": "module",
+  "source": "kit.js",
+  "targets": {
+    "kit": {
+      "context": "node",
+      "outputFormat": "esmodule",
+      "isLibrary": true,
+      "includeNodeModules": true,
+      "optimize": false,
+      "distDir": "../lib"
+    }
+  }
+}
