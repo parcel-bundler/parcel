@@ -4,10 +4,10 @@ import {Resolver} from '@parcel/plugin';
 import path from 'path';
 
 const shims = {
-  // Kit reads every route module and parses it with Vite's (Oxc's) parser for its page options, such
-  // as `prerender`. They're only used for prerendering, and `null` means "can't be analysed", which
-  // the runtime handles by reading them from the modules. Not reading the files matters too: Parcel
-  // rebuilds from scratch when a file a plugin read changes.
+  // Kit reads every route module and parses it with Vite's parser (Oxc, a native module, which
+  // QuickJS can't load) for its page options, such as `prerender`. They're only used for
+  // prerendering, and `null` means "can't be analysed", which the runtime handles by reading them
+  // from the modules.
   '../../../exports/vite/static_analysis/index.js': `export function get_page_options() { return null; }
 export function create_node_analyser() { return {get_page_options: () => null}; }
 `,
@@ -21,12 +21,16 @@ export function promisify(fn) {
   // code never runs a request.
   'node:async_hooks': `export class AsyncLocalStorage { getStore() {} run(_store, fn, ...args) { return fn(...args); } }\n`,
   // Kit writes the modules it generates to `.svelte-kit/generated`. The plugin serves them from
-  // memory instead (see `generated` in `src/index.js`): writes go to `files`, and reads of a file
+  // memory instead (see `generate` in `src/resolver.js`): writes go to `files`, and reads of a file
   // the plugin didn't write there fail as if it didn't exist, so kit always "writes" every module.
-  'node:fs': `import realFs from 'fs';
+  // Other reads go through the \`fs\` the plugin sets for the call running kit's code, so they only
+  // invalidate that call's result.
+  'node:fs': `import nodeFs from 'fs';
 export const files = new Map();
 export let generatedDir = null;
 export function setGeneratedDir(dir) { generatedDir = dir; files.clear(); }
+let realFs = nodeFs;
+export function setFs(fs) { realFs = fs ?? nodeFs; }
 const enoent = (file) => Object.assign(new Error('ENOENT: no such file or directory, open ' + file), {code: 'ENOENT'});
 const isGenerated = (file) => generatedDir != null && String(file).startsWith(generatedDir);
 export function writeFileSync(file, code) {

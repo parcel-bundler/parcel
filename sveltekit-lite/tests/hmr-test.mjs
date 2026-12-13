@@ -92,7 +92,8 @@ try {
   // Every update so far applied to the running server.
   results.samePid = (await server('/')).pid === pid;
 
-  // 7. A new route. Parcel rebuilds from scratch, and reloads the page.
+  // 7. A new route. Parcel generates kit's modules again, and the new route's bundles reload the page
+  // and restart the server.
   t = Date.now();
   const dir = join(appDir, 'src/routes/added');
   mkdirSync(dir);
@@ -100,7 +101,8 @@ try {
   writeFileSync(join(dir, '+page.svelte'), '<h1>Added route</h1>\n');
   let added;
   for (let i = 0; i < 50; i++) {
-    added = await server('/added');
+    // Refused while the server restarts.
+    added = await server('/added').catch(() => ({status: 0, html: ''}));
     if (added.status === 200) break;
     await new Promise(r => setTimeout(r, 200));
   }
