@@ -19,6 +19,15 @@ pub struct Reachability {
 
 impl Reachability {
   pub fn from_bundle_roots(asset_graph: &AssetGraph, bundle_roots: &BundleRoots) -> Reachability {
+    Self::visit_acyclic(asset_graph, bundle_roots, |_, _| {})
+  }
+
+  /// Report acyclic assets in importer-first order once all reaching roots are known.
+  pub(super) fn visit_acyclic(
+    asset_graph: &AssetGraph,
+    bundle_roots: &BundleRoots,
+    mut visit: impl FnMut(AssetIndex, &BitRow),
+  ) -> Reachability {
     let asset_count = asset_graph.assets.len();
     // Asset -> completed SCC, or u32::MAX until assigned (also used for dead assets).
     let mut asset_components = vec![u32::MAX; asset_count];
@@ -122,9 +131,15 @@ impl Reachability {
     // edges to propagate through the implicit condensation DAG.
     let mut seen = vec![u32::MAX; component_count];
     for component in (0..component_count).rev() {
-      for &member in &members[offsets[component] as usize..offsets[component + 1] as usize] {
+      let component_members =
+        &members[offsets[component] as usize..offsets[component + 1] as usize];
+      for &member in component_members {
         let d = discovery[member as usize] as usize;
-        for &target in &edge_targets[edge_offsets[d] as usize..edge_offsets[d + 1] as usize] {
+        let edges = &edge_targets[edge_offsets[d] as usize..edge_offsets[d + 1] as usize];
+        if component_members.len() == 1 && !edges.contains(&member) {
+          visit(AssetIndex(member), &reachable_roots[component]);
+        }
+        for &target in edges {
           let target_component = asset_components[target as usize] as usize;
           if target_component != component && seen[target_component] != component as u32 {
             debug_assert!(target_component < component);

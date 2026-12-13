@@ -471,6 +471,14 @@ impl<'a> TreeShake<'a> {
       .get(specifier.value.to_string_lossy().as_ref())
     {
       Some(Resolution::EsmAsset(_)) => Required::Flagged,
+      // The object assembled from individual symbols already exposes the interop-adjusted
+      // default through its getter. Wrapping it again would return the entire object.
+      Some(Resolution::Symbols(symbols))
+        if symbols.iter().any(|(name, ..)| *name == "default")
+          && !symbols.iter().any(|(name, ..)| *name == "*") =>
+      {
+        Required::Flagged
+      }
       Some(Resolution::Excluded) => Required::Excluded,
       _ => return,
     };

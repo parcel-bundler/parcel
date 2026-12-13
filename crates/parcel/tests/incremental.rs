@@ -2832,3 +2832,57 @@ fn private_module_becomes_referenced_by_another_bundle() {
   );
   t.change(&[("/project/lazy.js", "export const value = 'lazy';")], &[]);
 }
+
+#[test]
+fn split_exports_follow_edits_and_rejoin() {
+  let initial =
+    "export function a() { return 'first-only' } export function b() { return 'second-only' }";
+  let mut test = IncrementalTest::new_production(&[
+    (
+      "/project/index.js",
+      "import {a} from './route'; output = [a(), import('./page')];",
+    ),
+    (
+      "/project/page.js",
+      "import {b} from './route'; export default b();",
+    ),
+    ("/project/route.js", initial),
+  ]);
+  let entry = test.output("/project/dist/index.js");
+  assert!(entry.contains("first-only") && !entry.contains("second-only"));
+  assert!(
+    test
+      .output(&test.find_output("page-"))
+      .contains("second-only")
+  );
+  test.change(
+    &[(
+      "/project/route.js",
+      &initial.replace("second-only", "edited-only"),
+    )],
+    &[],
+  );
+  // A local reference, initializer, or observed namespace needs the original module.
+  let connected = "export function a() { return 'first-only' } export function b() { return a() + 'second-only' }";
+  for atomic in [connected, &format!("sideEffect('once'); {initial}")] {
+    test.change(&[("/project/route.js", atomic)], &[]);
+    assert!(
+      test
+        .output("/project/dist/index.js")
+        .contains("second-only")
+    );
+  }
+  test.change(&[("/project/route.js", initial)], &[]);
+  test.change(
+    &[(
+      "/project/index.js",
+      "import * as route from './route'; output = [route, import('./page')];",
+    )],
+    &[],
+  );
+  assert!(
+    test
+      .output("/project/dist/index.js")
+      .contains("second-only")
+  );
+}

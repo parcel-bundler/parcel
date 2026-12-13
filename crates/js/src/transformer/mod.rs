@@ -26,6 +26,7 @@ use std::{
   sync::Arc,
 };
 
+pub(crate) use collect::FunctionGroups;
 use collect::{Collect, import_namespace};
 pub use dependency_collector::{DependencyKind, dependency_collector};
 use env_replacer::*;
@@ -340,6 +341,7 @@ pub struct TransformAstResult {
   pub dependencies: Vec<Dependency>,
   /// The symbols the module imports and exports, referring to `dependencies` by index.
   pub symbols: AssetSymbols,
+  pub(crate) function_groups: Option<Box<FunctionGroups>>,
   /// How the module exports its symbols, if they could be statically analyzed.
   pub flags: AssetFlags,
   /// The index of the dependency on the React Server Components runtime, if any.
@@ -927,8 +929,12 @@ pub fn transform_to_ast(
             result.dependencies.push(dependency);
           }
 
-          (result.symbols, result.flags) =
-            asset_symbols(collect, &result.dependencies, &runtime_dependencies);
+          (result.symbols, result.flags, result.function_groups) = asset_symbols(
+            collect,
+            &result.dependencies,
+            &runtime_dependencies,
+            &module.body[result.esm_prologue_len..],
+          );
 
           result.ast.program = module;
           result.ast.comments = comments;
@@ -947,8 +953,9 @@ fn asset_symbols(
   collect: Collect,
   dependencies: &[Dependency],
   runtime_dependencies: &[u32],
-) -> (AssetSymbols, AssetFlags) {
-  let (mut symbols, flags) = if collect.is_static() {
+  body: &[ModuleItem],
+) -> (AssetSymbols, AssetFlags, Option<Box<FunctionGroups>>) {
+  let (mut symbols, flags, groups) = if collect.is_static() {
     let flags = collect.asset_flags();
     let indices: HashMap<&str, u32> = dependencies
       .iter()
@@ -958,10 +965,9 @@ fn asset_symbols(
         (key, index as u32)
       })
       .collect();
-    (
-      collect.into_symbols(|source| indices[source.as_str()]),
-      flags,
-    )
+    let (symbols, groups) =
+      collect.into_symbols_and_groups(|source| indices[source.as_str()], body);
+    (symbols, flags, groups)
   } else {
     // Could not statically analyze symbols. Assume everything is imported.
     let mut symbols = AssetSymbols::default();
@@ -973,7 +979,7 @@ fn asset_symbols(
         import_namespace(&mut symbols, index as u32);
       }
     }
-    (symbols, AssetFlags::empty())
+    (symbols, AssetFlags::empty(), None)
   };
 
   for &dep_index in runtime_dependencies {
@@ -982,7 +988,7 @@ fn asset_symbols(
   symbols.imports.sort_by_key(|symbol| symbol.dep_index);
   symbols.indirect.sort_by_key(|symbol| symbol.dep_index);
   symbols.star.sort_by_key(|symbol| symbol.dep_index);
-  (symbols, flags)
+  (symbols, flags, groups)
 }
 
 pub type ParseResult<T> = Result<T, Vec<Error>>;

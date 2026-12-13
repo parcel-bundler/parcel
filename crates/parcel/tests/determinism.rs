@@ -80,3 +80,8 @@ fn rsc_module_ids_are_deterministic() {
   assert_deterministic("react-server/client-server-references", "index.jsx");
   assert_deterministic("react-server/shared-react", "index.jsx");
 }
+
+#[test]
+fn split_module_ids_are_deterministic() {
+  assert_deterministic("bundler/export-splitting", "index.js");
+}

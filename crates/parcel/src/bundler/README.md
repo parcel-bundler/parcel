@@ -37,6 +37,28 @@ ASTs, packaging, minifying, or compressing content. These are estimates, not fin
 retain their existing packaging behavior and count toward request limits when
 eagerly loaded. Their constant byte costs do not affect JS merge comparisons.
 
+## Splitting JavaScript exports
+
+Optimized production applications can split a shared ES module containing
+only function declarations and simple function-valued bindings. For example,
+two lazy routes can import different functions from the same file. Each route
+gets the functions it uses, while a function needed by both can be shared.
+The normal consolidation rules still apply.
+
+The transformer groups functions connected by local references, including
+references to private helpers. The bundler visits shared acyclic modules in
+importer-first order and unions the reaching roots of the imports of each
+group. Groups with identical root sets form one synthetic module per source.
+Imports resolve directly to these modules, including through static re-exports.
+A second reachability pass places their dependencies before availability and
+internalization run.
+
+This prototype keeps loading roots, manual bundles, modules with observable
+namespace objects, and modules with top-level effects intact. Imports in a
+split module must be static, tracked by export, and marked side-effect-free.
+Splitting is an optimization. A framework that needs to prohibit client access
+to server code must enforce that separately.
+
 ## Policy
 
 - Consider small shared payloads and payloads loaded by an over-budget context.

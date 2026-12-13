@@ -343,6 +343,11 @@ bitflags! {
     const AUTOMATIC_JSX_RUNTIME = 1 << 13;
     /// The module contains top-level await, so it evaluates asynchronously.
     const HAS_TOP_LEVEL_AWAIT = 1 << 14;
+    /// The bundler replaced this module with independent parts. Its original dependency
+    /// edges still describe the source graph, but only resolved symbols load code.
+    const SPLIT = 1 << 15;
+    /// Some imports resolve to synthetic parts with no source dependency of their own.
+    const HAS_SPLIT_IMPORTS = 1 << 16;
   }
 }
 
