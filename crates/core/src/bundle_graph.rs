@@ -7,7 +7,8 @@ use fixedbitset::FixedBitSet;
 
 use crate::{
   AssetFlags, AssetIndex, AssetTag, AssetType, BundleBehavior, BundleFlags, DependencyResolution,
-  Entry, Environment, PathId, asset_graph::AssetGraph, bundle::Bundle, linker::LinkTable,
+  Entry, Environment, GeneratedModule, PathId, asset_graph::AssetGraph, bundle::Bundle,
+  linker::LinkTable,
 };
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
@@ -486,20 +487,25 @@ impl<'a> BundleGraph<'a> {
     closure
   }
 
+  /// The generated modules in `bundle`: those that run before its entries, and those its assets'
+  /// dependencies are linked to.
+  pub(crate) fn linked_modules<'b>(
+    &'b self,
+    bundle: &'b Bundle,
+  ) -> impl Iterator<Item = &'b GeneratedModule> + 'b {
+    let entries = self.links.for_bundle(bundle.id).iter();
+    let dependencies = bundle.assets.iter().flat_map(|asset| {
+      let modules = self.links.for_asset(*asset).iter();
+      modules.map(|(_, module)| module)
+    });
+    entries.chain(dependencies).map(|module| &**module)
+  }
+
   /// The bundles that generated modules in `bundle` load before they run (see
   /// `GeneratedModule::requires_bundles`).
   fn linked_bundles<'b>(&'b self, bundle: &'b Bundle) -> impl Iterator<Item = usize> + 'b {
     self
-      .links
-      .for_bundle(bundle.id)
-      .iter()
-      .chain(bundle.assets.iter().flat_map(|asset| {
-        self
-          .links
-          .for_asset(*asset)
-          .iter()
-          .map(|(_, module)| module)
-      }))
+      .linked_modules(bundle)
       .flat_map(|module| module.requires_bundles.iter().copied())
   }
 

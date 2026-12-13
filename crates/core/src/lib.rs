@@ -531,6 +531,7 @@ fn bundle_and_package<'a>(
   prev_inline_bundles: &mut HashMap<u64, Vec<AssetIndex>>,
 ) -> Result<(BundleGraph<'a>, bool), DiagnosticList> {
   // Group assets into bundles.
+  let source_count = asset_graph.assets.len();
   let mut bundle_graph = bundle(asset_graph, config, options)?;
   // Decide what importers see for dependencies that need generated modules.
   let links = linker::link(&bundle_graph, &config.linkers, options)?;
@@ -555,6 +556,27 @@ fn bundle_and_package<'a>(
   let mut sorted_assets = Vec::with_capacity(bundles.len());
 
   for (bundle_index, bundle) in bundles.iter().enumerate() {
+    // Synthetic indices and retargeted imports are local to this bundling pass. Until
+    // we track their identities across builds, don't reuse these bundles in either
+    // direction (including the rebuild that rejoins a previously split module).
+    if bundle_graph.asset_graph.assets.len() > source_count
+      && (bundle.assets.iter().any(|&i| {
+        i.index() >= source_count
+          || bundle_graph
+            .asset_graph
+            .asset(i)
+            .flags
+            .contains(AssetFlags::HAS_SPLIT_IMPORTS)
+      }) || (bundle_graph.linked_modules(bundle)).any(|module| {
+        module
+          .referenced_assets()
+          .any(|i| i.index() >= source_count)
+      }))
+    {
+      dirty[bundle_index] = true;
+      sorted_assets.push((None, 0));
+      continue;
+    }
     let mut assets = bundle.assets.clone();
     assets.sort_unstable();
 
@@ -564,7 +586,7 @@ fn bundle_and_package<'a>(
       (prev_inline_bundles.get(&bundle.id), links)
     } else {
       match prev_bundles.get(&bundle.dist_path.unwrap()) {
-        Some(prev) => (Some(&prev.assets), prev.links),
+        Some(prev) => (prev.assets.as_ref(), prev.links),
         None => (None, links),
       }
     };
@@ -588,7 +610,7 @@ fn bundle_and_package<'a>(
     if bundle.bundle_behavior == BundleBehavior::Inline {
       new_prev_inline.insert(bundle.id, assets.clone());
     }
-    sorted_assets.push((assets, links));
+    sorted_assets.push((Some(assets), links));
   }
 
   // An inline bundle's content is embedded in the bundles referencing it rather than written

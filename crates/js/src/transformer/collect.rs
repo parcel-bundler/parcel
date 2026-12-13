@@ -186,9 +186,18 @@ impl Collect {
     flags
   }
 
-  /// The symbols the module imports and exports. `dep_index` returns the index of the dependency
-  /// an import source refers to.
+  #[cfg(test)]
   pub fn into_symbols(self, dep_index: impl Fn(&JsWord) -> u32) -> AssetSymbols {
+    self.into_symbols_and_groups(dep_index, &[]).0
+  }
+
+  /// The module's symbols, and which of its lowered statements must stay together.
+  /// `dep_index` returns the index of the dependency an import source refers to.
+  pub fn into_symbols_and_groups(
+    self,
+    dep_index: impl Fn(&JsWord) -> u32,
+    body: &[ModuleItem],
+  ) -> (AssetSymbols, Option<Box<FunctionGroups>>) {
     // Exports are only removed from static ES modules.
     let find_import_owners =
       self.find_import_owners && self.is_esm && !self.has_cjs_exports && self.is_static();
@@ -318,7 +327,17 @@ impl Collect {
     // Tree shaking removes the functions of unrequested exports, and then the minifier removes the
     // functions only those referenced, so an import only such functions use is only needed if one
     // of their exports is. One only unreferenced functions use isn't needed at all.
+    let mut groups = None;
     if find_import_owners {
+      if symbols.exports.len() > 1 && symbols.indirect.is_empty() && exports_all.is_empty() {
+        groups = function_groups(
+          body,
+          &owned,
+          &functions,
+          &function_exports,
+          symbols.exports.len(),
+        );
+      }
       let owners = function_owners(&owned, &functions, function_exports);
       let mut needed = Vec::with_capacity(symbols.imports.len());
       for (import, local) in symbols.imports.iter_mut().zip(import_locals) {
@@ -386,7 +405,7 @@ impl Collect {
       import_namespace(&mut symbols, dep_index(&source));
     }
 
-    symbols
+    (symbols, groups)
   }
 }
 
@@ -1412,6 +1431,72 @@ impl Collect {
       bailouts.push(Bailout { span: span, reason })
     }
   }
+}
+
+/// Connected components of top-level functions. Local references never cross a component,
+/// so a component can move without introducing any new imports or duplicating a binding.
+pub(crate) struct FunctionGroups {
+  pub declarations: Vec<u32>,
+  pub exports: Vec<u32>,
+}
+
+fn function_groups(
+  body: &[ModuleItem],
+  owned: &HashMap<Id, Owned>,
+  functions: &[Id],
+  function_exports: &[Vec<u32>],
+  export_count: usize,
+) -> Option<Box<FunctionGroups>> {
+  // Check the actual statements left after ESM lowering. Only declarations that create
+  // functions are safe to move. Also verify the correspondence with Collect's numbering.
+  if body.len() != functions.len() || functions.len() < 2 {
+    return None;
+  }
+  let mut parent: Vec<_> = (0..functions.len() as u32).collect();
+  fn root(parent: &mut [u32], mut i: u32) -> u32 {
+    while parent[i as usize] != i {
+      parent[i as usize] = parent[parent[i as usize] as usize];
+      i = parent[i as usize];
+    }
+    i
+  }
+  for (i, (item, id)) in body.iter().zip(functions).enumerate() {
+    let binding = match item {
+      ModuleItem::Stmt(Stmt::Decl(Decl::Fn(f))) if f.function.decorators.is_empty() => id!(f.ident),
+      ModuleItem::Stmt(Stmt::Decl(Decl::Var(v))) if v.decls.len() == 1 => {
+        function_binding(&v.decls[0])?
+      }
+      _ => return None,
+    };
+    if &binding != id {
+      return None;
+    }
+    let References::Functions(users) = &owned[id].references else {
+      return None;
+    };
+    let group = root(&mut parent, i as u32);
+    for &user in users {
+      let other = root(&mut parent, user);
+      parent[other as usize] = group;
+    }
+  }
+
+  let mut exports = vec![u32::MAX; export_count];
+  for (i, names) in function_exports.iter().enumerate() {
+    for &name in names {
+      exports[name as usize] = root(&mut parent, i as u32);
+    }
+  }
+  if exports.contains(&u32::MAX) || exports.iter().all(|&group| group == exports[0]) {
+    return None;
+  }
+  for i in 0..parent.len() {
+    parent[i] = root(&mut parent, i as u32);
+  }
+  Some(Box::new(FunctionGroups {
+    declarations: parent,
+    exports,
+  }))
 }
 
 /// The exports that keep each top-level function: its own, and those of the functions that
