@@ -391,21 +391,25 @@ impl<'a> BundleGraph<'a> {
   fn compute_context_closure(&self, root: &Bundle) -> Vec<usize> {
     let mut closure = Vec::new();
     let mut visited = vec![false; self.bundles.len()];
-    let mut stack: Vec<usize> = self
+    // Each bundle to visit, and whether a generated module loads it into this context (see
+    // `linked_bundles`), even if it's a root of its own.
+    let mut stack: Vec<(usize, bool)> = self
       .bundle_dependency_targets(root)
       .chain(root.referenced_bundles.iter().copied())
-      .chain(self.linked_bundles(root))
+      .map(|index| (index, false))
+      .chain(self.linked_bundles(root).map(|index| (index, true)))
       .collect();
-    while let Some(index) = stack.pop() {
+    while let Some((index, linked)) = stack.pop() {
       if std::mem::replace(&mut visited[index], true) || self.bundles[index].id == root.id {
         continue;
       }
       let bundle = &self.bundles[index];
       // Inline content runs in this context, but has no name of its own. Server rendering runs
-      // client code in the same process as the server, sharing its runtime.
+      // client code in the same process as the server, sharing its runtime. A root a generated
+      // module requires from runs here too, with everything it loads.
       let enters = bundle.bundle_behavior == BundleBehavior::Inline
         || (bundle.ty == AssetType::Js
-          && !bundle.is_context_root()
+          && (!bundle.is_context_root() || linked)
           && (bundle.target.environment == root.target.environment
             || (root.target.environment == Environment::ReactServer
               && bundle.target.environment == Environment::ReactClient)));
@@ -413,9 +417,13 @@ impl<'a> BundleGraph<'a> {
         closure.push(index);
       }
       if enters {
-        stack.extend(self.bundle_dependency_targets(bundle));
-        stack.extend(&bundle.referenced_bundles);
-        stack.extend(self.linked_bundles(bundle));
+        stack.extend(
+          self
+            .bundle_dependency_targets(bundle)
+            .chain(bundle.referenced_bundles.iter().copied())
+            .map(|index| (index, false)),
+        );
+        stack.extend(self.linked_bundles(bundle).map(|index| (index, true)));
       }
     }
     closure.sort_unstable();
