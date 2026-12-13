@@ -17,5 +17,5 @@ export {write_app_manifest} from '../node_modules/@sveltejs/kit/src/core/sync/wr
 export {create_env_modules} from '../node_modules/@sveltejs/kit/src/core/env.js';
 export {get_global_name, get_mime_lookup} from '../node_modules/@sveltejs/kit/src/core/utils.js';
 export {s} from '../node_modules/@sveltejs/kit/src/utils/misc.js';
-// The modules kit "wrote", by path (see `resolver.js`).
-export {files, setGeneratedDir} from 'node:fs';
+// The modules kit "wrote", by path, and the file system it reads (see `resolver.js`).
+export {files, setGeneratedDir, setFs} from 'node:fs';

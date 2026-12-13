@@ -22,7 +22,7 @@
 // `@parcel/plugin`'s linked code helpers, from this repository: the package isn't built in it, and
 // Parcel's QuickJS runtime transpiles TypeScript.
 import {code, join, bundleUrl} from '../../../packages-v3/plugin/src/link.ts';
-import fs from 'fs';
+import nodeFs from 'fs';
 import path from 'path';
 import * as kit from '../lib/kit.js';
 
@@ -31,11 +31,17 @@ const RUNTIME_SPECIFIER = '<sveltekit:generated>';
 /** The browser's assets for each route node, which the linker generates. */
 const CLIENT_MANIFEST = 'sveltekit-lite:client-manifest';
 
-const runtimeFile = name => path.join(import.meta.dirname, '..', 'runtime', name);
-const readRuntime = name => fs.readFileSync(runtimeFile(name), 'utf8');
+// Functions that read files take the `fs` to read them with: the `fs` Parcel gives each plugin
+// call, so a change to the file only invalidates that call's result, or the `fs` module, whose
+// reads rebuild everything, for what's kept between calls.
+
+/** The framework's runtime file `name` (see `runtime/`). */
+function readRuntime(fs, name) {
+  return fs.readFileSync(path.join(import.meta.dirname, '..', 'runtime', name), 'utf8');
+}
 
 /** Finds the directory of the package `name` from `dir`, as Node would. */
-function findPackage(dir, name) {
+function findPackage(fs, dir, name) {
   for (let d = dir; ; d = path.dirname(d)) {
     let candidate = path.join(d, 'node_modules', name);
     if (fs.existsSync(path.join(candidate, 'package.json'))) {
@@ -50,9 +56,10 @@ function findPackage(dir, name) {
 /**
  * The app's SvelteKit config, validated and resolved by SvelteKit, and what the plugin derives
  * from it. SvelteKit 3 reads its config from the options of its Vite plugin; without Vite, it's the
- * default export of `svelte.config.js`.
+ * default export of `svelte.config.js`. That's loaded with `import()`, whose module Parcel's
+ * runtime keeps, so an edit to it rebuilds everything, as it does under Vite.
  */
-async function loadProject(options) {
+async function loadProject(options, fs) {
   let root = options.projectRoot;
   let dev = options.mode !== 'production';
   let file = path.join(root, 'svelte.config.js');
@@ -62,7 +69,7 @@ async function loadProject(options) {
   // workers, and between the server and browser builds, which must agree on the global it names.
   svelte_config.version = {name: 'sveltekit-lite', ...svelte_config.version};
   let config = kit.process_config(kit.validate_config(svelte_config), root);
-  let kitDir = findPackage(root, '@sveltejs/kit');
+  let kitDir = findPackage(fs, root, '@sveltejs/kit');
   if (!fs.existsSync(config.files.errorTemplate)) {
     // Kit finds its default next to its own config code, which the plugin bundles (see
     // `build/kit.js`), so it's given explicitly.
@@ -92,27 +99,33 @@ function isServer(target) {
 
 /**
  * Runs SvelteKit's generators for the modules its Vite plugin writes to `.svelte-kit/generated`,
- * and returns them by path. They read `src/routes`, `src/app.html` and the hooks through `fs`,
- * which Parcel tracks, so adding a route or changing the template generates them again.
+ * and returns them by path. They read `src/routes`, `src/app.html` and the hooks with `fs`.
  */
-function generate(project) {
+function generate(project, fs) {
   let {config, root, generated, dev} = project;
   kit.setGeneratedDir(generated);
-  let manifestData = kit.create_manifest_data(config, root, path.join(project.runtime, 'components'));
-  // Kit finds routes by reading directories, which Parcel tracks as reads of the directories, but a
-  // new route file is a new path in them. Globbing for them makes Parcel rebuild when one is added.
-  fs.globSync('**/+*', {cwd: path.resolve(root, config.files.routes)});
-  fs.globSync('*', {cwd: path.resolve(root, config.files.params)});
-  kit.write_server(config, generated, root);
-  kit.write_app_manifest(generated, manifestData, false);
-  kit.write_client_manifest(config, manifestData, path.join(generated, 'client-optimized'), root);
-  let env = kit.create_env_modules(config, null, {}, path.join(generated, 'env'), null, dev);
-  for (let [file, code] of Object.entries(env)) {
-    kit.files.set(path.join(generated, 'env', file), code);
+  kit.setFs(fs);
+  try {
+    let manifestData = kit.create_manifest_data(config, root, path.join(project.runtime, 'components'));
+    // Kit finds routes by reading directories, which Parcel tracks as reads of the directories, but a
+    // new route file is a new path in them. Globbing for them makes Parcel resolve again when one is
+    // added.
+    fs.globSync('**/+*', {cwd: path.resolve(root, config.files.routes)});
+    fs.globSync('*', {cwd: path.resolve(root, config.files.params)});
+    kit.write_server(config, generated, root);
+    kit.write_app_manifest(generated, manifestData, false);
+    kit.write_client_manifest(config, manifestData, path.join(generated, 'client-optimized'), root);
+    let env = kit.create_env_modules(config, null, {}, path.join(generated, 'env'), null, dev);
+    for (let [file, code] of Object.entries(env)) {
+      kit.files.set(path.join(generated, 'env', file), code);
+    }
+    let files = new Map(kit.files);
+    files.set(path.join(generated, 'server', 'manifest.js'), serverManifest(project, manifestData));
+    return files;
+  } finally {
+    // `fs` can't be used once the call returns.
+    kit.setFs(null);
   }
-  let files = new Map(kit.files);
-  files.set(path.join(generated, 'server', 'manifest.js'), serverManifest(project, manifestData));
-  return files;
 }
 
 /**
@@ -246,9 +259,12 @@ function constants(project, target) {
 // ---------------------------------------------------------------------------------------------
 
 let compilerPromise;
-/** Svelte's compiler, the app's own copy. */
+/**
+ * Svelte's compiler, the app's own copy. It's kept between calls, so it's found with the `fs`
+ * module, whose reads rebuild everything when they change.
+ */
 function compiler(project) {
-  compilerPromise ??= import(path.join(findPackage(project.root, 'svelte'), 'compiler/index.js'));
+  compilerPromise ??= import(path.join(findPackage(nodeFs, project.root, 'svelte'), 'compiler/index.js'));
   return compilerPromise;
 }
 
@@ -310,7 +326,7 @@ plugin[Symbol.for('parcel.plugin.v3.entryResolver')] = {
    * Resolves the app's directory to the server entry for the platform it's deployed to: its preset,
    * `SVELTEKIT_LITE_PRESET` (`node` by default, or `cloudflare`).
    */
-  resolve({path: dir, options}) {
+  resolve({path: dir, options, fs}) {
     if (dir !== options.projectRoot) {
       return null;
     }
@@ -322,7 +338,7 @@ plugin[Symbol.for('parcel.plugin.v3.entryResolver')] = {
         return [
           {
             filePath: path.join(dir, 'sveltekit-lite-node.js'),
-            code: readRuntime('node.js'),
+            code: readRuntime(fs, 'node.js'),
             distEntry: path.join(dist, 'server.js'),
             target: {
               environment: 'node',
@@ -338,7 +354,7 @@ plugin[Symbol.for('parcel.plugin.v3.entryResolver')] = {
         return [
           {
             filePath: path.join(dir, 'sveltekit-lite-cloudflare.js'),
-            code: readRuntime('cloudflare.js'),
+            code: readRuntime(fs, 'cloudflare.js'),
             distEntry: path.join(dist, 'worker.js'),
             target: {
               environment: 'node',
@@ -357,7 +373,7 @@ plugin[Symbol.for('parcel.plugin.v3.entryResolver')] = {
 };
 
 plugin[Symbol.for('parcel.plugin.v3.resolver')] = {
-  async resolve({dependency, specifier, options}) {
+  async resolve({dependency, specifier, options, fs}) {
     let from = dependency.resolveFrom;
     if (
       !specifier.startsWith('$') &&
@@ -368,23 +384,23 @@ plugin[Symbol.for('parcel.plugin.v3.resolver')] = {
     ) {
       return null;
     }
-    let project = await loadProject(options);
+    let project = await loadProject(options, fs);
     let {root, runtime, generated} = project;
 
     switch (specifier) {
       // The app's request handler, which the platform's server entry imports.
       case 'sveltekit-lite:server':
-        return {filePath: path.join(root, 'sveltekit-lite-server.js'), code: readRuntime('server.js')};
+        return {filePath: path.join(root, 'sveltekit-lite-server.js'), code: readRuntime(fs, 'server.js')};
       // The browser's entry, which the request handler imports with `type: 'assets'`.
       case 'sveltekit-lite:client':
-        return {filePath: path.join(root, 'sveltekit-lite-client.js'), code: readRuntime('client.js')};
+        return {filePath: path.join(root, 'sveltekit-lite-client.js'), code: readRuntime(fs, 'client.js')};
       // SvelteKit's server runtime, and its browser runtime with the app (the `single` strategy).
       case 'sveltekit-lite:kit-server':
         return {filePath: path.join(runtime, 'server/index.js')};
       case 'sveltekit-lite:kit-client':
         return {filePath: path.join(runtime, 'client/bundle.js')};
       case 'sveltekit-lite:manifest':
-        return generatedModule(project, path.join(generated, 'server', 'manifest.js'));
+        return generatedModule(project, fs, path.join(generated, 'server', 'manifest.js'));
       case CLIENT_MANIFEST:
         return {isLinked: true};
     }
@@ -406,7 +422,7 @@ plugin[Symbol.for('parcel.plugin.v3.resolver')] = {
       let name = key.replace(/\/\*$/, '');
       if (specifier === name || specifier.startsWith(`${name}/`)) {
         let target = path.resolve(root, value.replace(/\/\*$/, '')) + specifier.slice(name.length);
-        let resolved = resolveFile(target);
+        let resolved = resolveFile(fs, target);
         return resolved ? {filePath: resolved} : null;
       }
     }
@@ -417,20 +433,20 @@ plugin[Symbol.for('parcel.plugin.v3.resolver')] = {
       if (!from || !from.startsWith(root + path.sep) || from.includes(`${path.sep}node_modules${path.sep}`)) {
         return null;
       }
-      let target = packageImport(root, specifier);
-      let resolved = target && !fs.existsSync(target) ? resolveFile(target) : null;
+      let target = packageImport(fs, root, specifier);
+      let resolved = target && !fs.existsSync(target) ? resolveFile(fs, target) : null;
       return resolved ? {filePath: resolved} : null;
     }
 
     if (specifier.startsWith(`${RUNTIME_SPECIFIER}/`)) {
-      return generatedModule(project, path.join(generated, specifier.slice(RUNTIME_SPECIFIER.length + 1)));
+      return generatedModule(project, fs, path.join(generated, specifier.slice(RUNTIME_SPECIFIER.length + 1)));
     }
 
     // A relative import between generated modules.
     if (from && specifier.startsWith('.')) {
       let target = path.resolve(path.dirname(from), specifier);
       if (target.startsWith(generated + path.sep)) {
-        return generatedModule(project, target);
+        return generatedModule(project, fs, target);
       }
     }
     return null;
@@ -438,7 +454,7 @@ plugin[Symbol.for('parcel.plugin.v3.resolver')] = {
 };
 
 /** The path a package.json `imports` entry of the app maps `specifier` to, if any. */
-function packageImport(root, specifier) {
+function packageImport(fs, root, specifier) {
   let imports;
   try {
     imports = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).imports;
@@ -465,12 +481,8 @@ function packageImport(root, specifier) {
   return null;
 }
 
-/**
- * Resolves `file`, a path without an extension or with one, to a file that exists. It only checks
- * whether files exist, which Parcel tracks without depending on what's in them, so edits to the
- * file don't rebuild everything (see `fs.statSync`).
- */
-function resolveFile(file) {
+/** Resolves `file`, a path without an extension or with one, to a file that exists. */
+function resolveFile(fs, file) {
   let candidates = [`${file}.js`, `${file}.ts`, path.join(file, 'index.js'), path.join(file, 'index.ts')];
   if (path.extname(file)) {
     candidates.unshift(file);
@@ -479,9 +491,9 @@ function resolveFile(file) {
 }
 
 /** One of the modules kit generates (see `generate`), by its path in `.svelte-kit/generated`. */
-function generatedModule(project, file) {
+function generatedModule(project, fs, file) {
   let start = Date.now();
-  let files = generate(project);
+  let files = generate(project, fs);
   if (project.timings) {
     console.log(`kit: generated ${path.relative(project.root, file)} in ${Date.now() - start}ms`);
   }
@@ -494,8 +506,8 @@ function generatedModule(project, file) {
 }
 
 plugin[Symbol.for('parcel.plugin.v3.transformer')] = {
-  async transform({asset, options}) {
-    let project = await loadProject(options);
+  async transform({asset, options, fs}) {
+    let project = await loadProject(options, fs);
     let filePath = asset.filePath;
     let server = isServer(asset.target);
 

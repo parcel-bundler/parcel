@@ -42,6 +42,9 @@ SvelteKit's own generators (`create_manifest_data`, `write_server`, `write_clien
 with `node:fs` replaced so that what they write is kept in memory, and its resolver serves the
 results as virtual modules.
 
+What the generators read (the routes directory, `src/app.html`, the hooks) goes through the `fs`
+Parcel gives the resolver's call (see Files the plugin reads).
+
 SvelteKit's `Server` also needs the server's manifest, which SvelteKit's build writes after Vite has
 bundled the app, from Vite's manifests. Here the resolver generates it as a module
 (`sveltekit-lite:manifest`) that imports each route's modules lazily. Each node's browser assets
@@ -76,9 +79,24 @@ other styles.
 SvelteKit's build-time code is plain Node.js, but a few of its imports don't load in QuickJS:
 `util.styleText`, `node:async_hooks`, `vite` (for static analysis of page options), and a default
 import of `node:process`. `build/` bundles the parts the plugin calls into `lib/kit.js`, with those
-imports shimmed (`build/resolver.js`). Page options aren't analysed statically: they're only used
-for prerendering, and the runtime reads them from the modules. Not reading every route module also
-matters, because Parcel rebuilds from scratch when a file a JS plugin read changes.
+imports shimmed (`build/resolver.js`). Page options aren't analysed statically: Vite's parser is
+Oxc, a native module, which QuickJS can't load. They're only used for prerendering, and the runtime
+reads them from the modules.
+
+### Files the plugin reads
+
+Parcel tracks what a JS plugin reads through the `fs` module like configuration: a change rebuilds
+everything from scratch, since the plugin may keep what it read. Each plugin call also gets an
+`fs` of its own, whose reads only invalidate that call's result. The plugin reads through it, and
+`build/resolver.js` points kit's `node:fs` at it while the generators run, so:
+
+- a change to the page template, the hooks or the routes generates kit's modules again, in the
+  resolver's calls, and the modules importing them are built again;
+- a new route file is found by a glob of the routes directory through the same `fs`: Parcel
+  tracks a directory that's read, but not the files created in it.
+
+`svelte.config.js` is loaded with `import()`, and Parcel's runtime keeps the module, so an edit to
+it still rebuilds from scratch, as it restarts Vite's server.
 
 ## Presets
 
@@ -109,8 +127,8 @@ matters, because Parcel rebuilds from scratch when a file a JS plugin read chang
   code and keeps its state.
 - **Universal `load` functions** (`+page.ts`) run in both environments. Nothing accepts their update
   in the browser, so the page reloads, as under Vite.
-- **New routes.** The plugin globs the routes directory, so a new route file rebuilds from scratch,
-  and the page reloads.
+- **New routes.** The plugin globs the routes directory, so a new route file generates kit's modules
+  again. Its bundles are new, so the page reloads, and the server restarts.
 
 ## Deferred
 
@@ -130,11 +148,8 @@ Found along the way and left for later.
 - **A Vite-compatible `import.meta.hot`.** Svelte's (and other Vite-first libraries') hot reloading
   is written against Vite's API. Parcel could offer it, at least `accept(cb)` and `data`, so they
   work unchanged.
-- **Files a JS plugin reads count as configuration.** Any change to them rebuilds everything from
-  scratch, because the plugin's runtime may cache what it read. Checking whether a file exists
-  counted as reading it, which made every edit to a resolved file a full rebuild (fixed, see
-  below). SvelteKit's route scan still reads directories, so new route files are found with a glob.
-  Per-request invalidations for JS plugins would avoid both.
+- **Reading a directory doesn't track the files created in it.** Kit's route scan reads
+  directories, so the plugin also globs for new route files.
 - **Tree shaking a namespace import from a `sideEffects: false` package.** In an optimized build,
   `import * as dep from 'dep'; export function f(x) { return dep.uneval(x); }`, re-exported from
   the entry (`export {f} from './a.js'`), where `dep`'s index only re-exports
@@ -180,6 +195,8 @@ Found along the way and left for later.
   `const module`.
 - **`existsSync` in JS plugins is tracked as existence**, not content, so editing a file a plugin
   only checked for doesn't rebuild everything.
+- **Every JS plugin call gets an `fs` whose reads only invalidate its result**, not only
+  transformers': a resolver's reads build the asset with the dependency again.
 
 ## Running it
 
