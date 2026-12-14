@@ -88,6 +88,46 @@ fn shared_client_reference_follows_its_payload_through_merges() {
 }
 
 #[test]
+fn minimum_size_alone_cannot_justify_a_costly_copy_of_a_large_bundle() {
+  // Both routes use bundle 2. Only route 0 uses the undersized bundle 3.
+  // Copying 2 into 3 would save one request but reduce cache reuse.
+  for (source_size, request_limit, should_copy) in [
+    (80_000, 3, false),
+    (30_000, 3, false),
+    (29_999, 3, true),
+    (80_000, 2, true),
+  ] {
+    check(
+      &[&[0], &[1], &[2], &[3]],
+      &[&[2, 3], &[2], &[], &[]],
+      2,
+      &[100, 100, source_size, 1_000],
+      DefaultBundler {
+        min_bundle_size: 30_000,
+        max_parallel_requests: request_limit,
+        ..Default::default()
+      },
+      |model, initial| {
+        // Keep the entries from absorbing either payload directly.
+        model.hosts.set(0, false);
+        model.hosts.set(1, false);
+        let before = model.state(&initial);
+        let (result, after) = model.run(initial, before.clone());
+        assert_eq!(result.duplicated(AssetIndex(2)), should_copy);
+        assert_eq!(after.excess, 0);
+        if should_copy {
+          assert!(after.cost > before.cost);
+          assert_eq!(after.requests, [2, 2]);
+        } else {
+          assert_eq!(after.small, 1);
+          assert_eq!(after.requests, [3, 2]);
+        }
+      },
+    );
+  }
+}
+
+#[test]
 fn selective_request_relief_retains_the_shared_file_for_other_consumers() {
   check(
     &[&[0], &[1], &[2], &[3], &[4]],
@@ -714,6 +754,9 @@ pub(super) fn assert_candidate(
   let full = model.state(&layout);
   let improved = full.small + full.excess < before.small + before.excess
     || full.cost < before.cost - COST_EPSILON;
+  let cost_allowed = full.cost <= before.cost + COST_EPSILON
+    || full.excess < before.excess
+    || model.undersized(source, before.sizes[source]);
   let valid = full
     .consumers
     .iter()
@@ -728,6 +771,7 @@ pub(super) fn assert_candidate(
     && full.requests.iter().sum::<usize>() < before.requests.iter().sum::<usize>()
     && full.small <= before.small
     && full.excess <= before.excess
+    && cost_allowed
     && improved;
   assert_eq!(
     assessment.accepted.is_some(),
