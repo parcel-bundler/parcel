@@ -72,6 +72,16 @@ type Resolver interface {
 	Resolve(dependency *Dependency, specifier, pipeline string, options *Options) (ResolveResult, error)
 }
 
+// Loader generates the contents of the virtual modules a Resolver resolves with
+// Virtual, when each is transformed, before its transformers: set them with
+// asset.SetContent and friends. It's called once for a module, however many
+// dependencies resolve to it. Files read through options invalidate only the
+// module: a change to one loads and transforms it again, without resolving the
+// dependencies on it again.
+type Loader interface {
+	Load(asset *Asset, options *Options) error
+}
+
 // Namer names bundles. Return a path relative to the bundle target's dist
 // directory, or "" to let the next namer try.
 type Namer interface {
@@ -303,7 +313,26 @@ func parcel_plugin_resolve(dep C.Dependency, specifier *C.uint8_t, specifierLen 
 		writeDiagnostic(diag, err)
 		return
 	}
-	writeResolveResult(result, resolution)
+	if err := writeResolveResult(result, resolution); err != nil {
+		writeDiagnostic(diag, err)
+	}
+}
+
+//export parcel_plugin_load
+func parcel_plugin_load(args *C.LoadArgs, state unsafe.Pointer, diag *C.DiagnosticOptions) {
+	defer recoverDiagnostic("load", diag)
+	plugin, err := pluginAs[Loader](state, "Load")
+	if err != nil {
+		writeDiagnostic(diag, err)
+		return
+	}
+	// Every field read here is in the first layout, which any Parcel calling
+	// parcel_plugin_load fills in.
+	a := &Asset{ptr: args.asset, options: args.options}
+	opts := &Options{ptr: args.options}
+	if err := plugin.Load(a, opts); err != nil {
+		writeDiagnostic(diag, err)
+	}
 }
 
 //export parcel_plugin_name
@@ -1033,6 +1062,7 @@ type ResolveResult struct {
 	kind     resolveResultKind
 	filePath string
 	pipeline string
+	load     bool
 }
 
 // Resolved returns a result for an absolute file path and optional transformer
@@ -1042,6 +1072,21 @@ func Resolved(filePath, pipeline string) ResolveResult {
 		kind:     resolveResultFilePath,
 		filePath: filePath,
 		pipeline: pipeline,
+	}
+}
+
+// Virtual returns a result for a virtual module at an absolute file path, whose
+// contents the plugin generates with its Loader when the module is transformed.
+// The path only names it: Parcel takes its type from the extension and resolves
+// relative imports in it from its directory, but never reads it, so the file
+// need not exist. The contents are generated once however many dependencies
+// resolve to the module, and what Load reads invalidates only the module.
+func Virtual(filePath, pipeline string) ResolveResult {
+	return ResolveResult{
+		kind:     resolveResultFilePath,
+		filePath: filePath,
+		pipeline: pipeline,
+		load:     true,
 	}
 }
 
@@ -1066,6 +1111,12 @@ func (r ResolveResult) Pipeline() string {
 	return r.pipeline
 }
 
+// IsVirtual reports whether the result is a virtual module, which the plugin's
+// Loader generates.
+func (r ResolveResult) IsVirtual() bool {
+	return r.load
+}
+
 // IsExternal reports whether the dependency is external (not bundled).
 func (r ResolveResult) IsExternal() bool {
 	return r.kind == resolveResultExternal
@@ -1076,14 +1127,17 @@ func (r ResolveResult) IsExcluded() bool {
 	return r.kind == resolveResultExcluded
 }
 
-func writeResolveResult(raw *C.ResolveResult, result ResolveResult) {
+func writeResolveResult(raw *C.ResolveResult, result ResolveResult) error {
 	if raw == nil {
-		return
+		return nil
 	}
 
 	// Parcel allocated raw and set its size, so it is written field by field,
-	// leaving size alone. Every field here is in the first layout; a field added later must
-	// check raw.size before writing it.
+	// leaving size alone. Every field here is in the first layout but load, which
+	// is checked against raw.size first, so an error leaves nothing written.
+	if result.load && uintptr(raw.size) < unsafe.Offsetof(raw.load)+unsafe.Sizeof(raw.load) {
+		return errors.New("this version of Parcel does not support resolvers that load virtual modules")
+	}
 	raw.resolution_type = C.ResolutionType(result.kind)
 	writeBuffer := func(buf *C.Buffer, value string) {
 		if len(value) == 0 {
@@ -1096,7 +1150,11 @@ func writeResolveResult(raw *C.ResolveResult, result ResolveResult) {
 	if result.kind == resolveResultFilePath {
 		writeBuffer(&raw.file_path, result.filePath)
 		writeBuffer(&raw.pipeline, result.pipeline)
+		if result.load {
+			raw.load = true
+		}
 	}
+	return nil
 }
 
 // ── Target ─────────────────────────────────────────────────────────────────

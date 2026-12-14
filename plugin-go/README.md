@@ -14,7 +14,9 @@ A plugin is any value implementing one or more of `parcel.Transformer`, `parcel.
 `parcel.Namer` and `parcel.Optimizer`, returned by the factory passed to `parcel.RegisterPlugin`.
 Parcel calls the method for the role the `.parcelrc` gives the plugin. A reporter implements one
 interface per kind of event it handles: any of `parcel.BuildStartReporter`,
-`parcel.BuildSuccessReporter`, `parcel.BuildFailureReporter` and `parcel.LogReporter`.
+`parcel.BuildSuccessReporter`, `parcel.BuildFailureReporter` and `parcel.LogReporter`. A resolver
+that returns `parcel.Virtual` results also implements `parcel.Loader`, whose `Load` generates each
+virtual module's contents when it's transformed.
 
 ```go
 package main

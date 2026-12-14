@@ -64,6 +64,16 @@ public enum ResolveResult: Hashable, Sendable {
   public static func file(_ path: String, pipeline: String? = nil) -> Self {
     .file(ResolvedFile(path: path, pipeline: pipeline))
   }
+
+  /// A virtual module at the absolute `path`, whose contents the plugin generates
+  /// with ``Loader/load(_:options:)`` when it's transformed. The path only names
+  /// it: Parcel takes its type from the extension and resolves relative imports
+  /// in it from its directory, but never reads it, so the file need not exist.
+  /// The contents are generated once however many dependencies resolve to the
+  /// module, and what `load` reads invalidates only the module.
+  public static func virtual(_ path: String, pipeline: String? = nil) -> Self {
+    .file(ResolvedFile(path: path, pipeline: pipeline, isVirtual: true))
+  }
 }
 
 /// The file a dependency resolved to.
@@ -75,10 +85,14 @@ public struct ResolvedFile: Hashable, Sendable {
   public var path: String
   /// The named pipeline to transform the file with, if any.
   public var pipeline: String?
+  /// Whether the plugin's ``Loader`` generates the file's contents, rather than
+  /// Parcel reading it: a virtual module.
+  public var isVirtual: Bool
 
-  public init(path: String, pipeline: String? = nil) {
+  public init(path: String, pipeline: String? = nil, isVirtual: Bool = false) {
     self.path = path
     self.pipeline = pipeline
+    self.isVirtual = isVirtual
   }
 }
 
