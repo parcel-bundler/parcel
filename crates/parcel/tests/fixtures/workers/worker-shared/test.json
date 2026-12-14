@@ -6,8 +6,10 @@
   },
   "bundles": [
     {
-      "assets": ["index.js", "index.js"],
-      "references": []
+      "name": "index.js",
+      "context": "node",
+      "assets": ["index.js"],
+      "references": [["index.js"]]
     },
     {
       "assets": ["worker-a.js"],

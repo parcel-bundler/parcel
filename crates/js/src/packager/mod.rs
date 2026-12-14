@@ -127,17 +127,21 @@ impl JsContent {
         bundle.target.environment,
         Environment::ReactServer | Environment::ReactClient
       );
+    let context = dependencies::DependencyContext {
+      local_modules: &local_modules,
+      skips_interop,
+      project_root: &options.project_root,
+      client_bundles: rsc::ClientBundles::new(Some(bundle)),
+    };
     let script_dependencies = match script {
-      Some(asset_index) => asset_dependencies(
+      Some(asset_index) => dependencies::asset_dependencies_with_context(
         asset_index,
         bundle_graph.asset_graph.asset(asset_index),
         bundle_graph,
         Some(bundle),
         &mut synthetic_assets,
         None,
-        &local_modules,
-        skips_interop,
-        &options.project_root,
+        &context,
       )?,
       None => IndexMap::new(),
     };
@@ -150,16 +154,14 @@ impl JsContent {
     let render = |asset_index: AssetIndex| -> Result<_, DiagnosticList> {
       let asset = bundle_graph.asset_graph.asset(asset_index);
       let mut synthetic = IndexSet::new();
-      let dependencies = asset_dependencies(
+      let dependencies = dependencies::asset_dependencies_with_context(
         asset_index,
         asset,
         bundle_graph,
         Some(bundle),
         &mut synthetic,
         None,
-        &local_modules,
-        skips_interop,
-        &options.project_root,
+        &context,
       )?;
       let module = render_asset_module(
         asset,
