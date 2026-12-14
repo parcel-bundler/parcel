@@ -5,6 +5,7 @@
   "options": {"mode": "production", "contentHash": true},
   "bundles": [
     {"assets": ["index.jsx"], "context": "react-server"},
+    {"assets": [], "context": "react-server"},
     {
       "assets": ["home.jsx"],
       "context": "react-server",

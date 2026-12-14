@@ -153,8 +153,7 @@ pub(super) fn resolve_dependency(
   }
 
   if importer.target.environment == Environment::ReactServer
-    && resolved.target.environment == Environment::ReactClient
-    && directives.iter().any(|directive| directive == "use client")
+    && crate::bundling::is_client_component(resolved)
   {
     // React requires client components synchronously once their bundles load.
     if bundle_graph.is_async_asset(resolved_index) {
@@ -520,7 +519,6 @@ fn client_reference_bundles(
     })
   };
   let asset_graph = &bundle_graph.asset_graph;
-  let environment = asset_graph.asset(client_component).target.environment;
   let mut modules = FixedBitSet::with_capacity(asset_graph.assets.len());
   let mut stack = vec![client_component];
   let mut bundles = Vec::new();
@@ -549,18 +547,10 @@ fn client_reference_bundles(
       bundles.push(bundle_index);
     }
 
-    let asset = asset_graph.asset(asset_index);
-    for (dep_index, resolved) in asset_graph.resolved_dependencies_with_indices(asset) {
-      let dep = &asset.dependencies[dep_index];
-      let resolved_asset = asset_graph.asset(resolved);
-      if dep.priority == Priority::Sync
-        && dep.bundle_behavior == BundleBehavior::None
-        && resolved_asset.bundle_behavior == BundleBehavior::None
-        && resolved_asset.target.environment == environment
-      {
-        stack.push(resolved);
-      }
-    }
+    stack.extend(crate::bundling::client_dependencies(
+      asset_graph,
+      asset_graph.asset(asset_index),
+    ));
   }
   Ok(bundles)
 }

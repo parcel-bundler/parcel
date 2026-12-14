@@ -1,8 +1,8 @@
 # Parcel v3 bundle consolidation
 
-The default bundler first groups assets by their required loading roots. After
-dependency wiring, it consolidates shared JavaScript payloads to reduce small
-files and excessive requests. The same policy runs in development and production.
+The default bundler first groups assets by their required loading roots. In
+production, after wiring dependencies, it consolidates shared JavaScript
+payloads to reduce small files and excessive requests.
 
 Configure it in the project's `.parcelrc`:
 
@@ -25,7 +25,7 @@ Configure it in the project's `.parcelrc`:
 | Option                  | Meaning                                                                                                                                                                                                                                                                                                                                                    |
 | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `minBundleSize`         | Minimum estimated bytes for eligible shared JS payloads. `0` disables this constraint.                                                                                                                                                                                                                                                                     |
-| `maxParallelRequests`   | Maximum physical requests in each eager loading closure, including its root and parallel dependencies. `0` disables this constraint.                                                                                                                                                                                                                       |
+| `maxParallelRequests`   | Maximum requests in each eager loading closure, excluding server and inline files. `0` disables this constraint.                                                                                                                                                                                                                                           |
 | `firstPageLoadPriority` | A number from `0` to `1`: probability of one activation rather than two. Higher values prioritize cold loads; lower values give more weight to reuse between activations.                                                                                                                                                                                  |
 | `dependencyChangeRate`  | A number from `0` to `1`: relative edit frequency for assets without `AssetFlags::IS_SOURCE`. Source assets have weight `1`. Zero ignores dependency edits.                                                                                                                                                                                                |
 | `manualSharedBundles`   | Ordered grouping rules with `assets` glob patterns and optional `types`. These outputs neither donate nor receive assets during consolidation.                                                                                                                                                                                                             |
@@ -36,6 +36,20 @@ or the retained parser input size for JS/CSS ASTs. Estimation avoids printing
 ASTs, packaging, minifying, or compressing content. These are estimates, not final transfer sizes. Non-JS outputs
 retain their existing packaging behavior and count toward request limits when
 eagerly loaded. Their constant byte costs do not affect JS merge comparisons.
+
+## Server bundles and React client references
+
+Node and React Server bundles load from disk. They keep their initial asset
+placements and contribute no requests, transfer bytes or cache invalidation
+weight to consolidation. Server roots still determine which client files a
+page loads together.
+
+A shared server module emits one file list for each React client reference.
+For each client component and its synchronous dependencies, the optimizer
+preserves a common copy where one exists. If a move removes a file from any
+route using that reference, one replacement must cover all those routes.
+The constraint follows the payload through later merges. Other routes can
+still use their own copies, and lazy imports keep their own loading groups.
 
 ## Splitting JavaScript exports
 

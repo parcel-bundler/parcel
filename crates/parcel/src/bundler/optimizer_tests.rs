@@ -1,6 +1,12 @@
 use super::*;
 use crate::bundler::tests::placement_bundles;
 
+impl Model<'_> {
+  fn run(&self, layout: Layout, state: State) -> (Layout, State) {
+    Search::new(self, layout, state).run()
+  }
+}
+
 fn check(
   contents: &[&[u32]],
   references: &[&[usize]],
@@ -50,6 +56,34 @@ fn loaded_assets(model: &Model, layout: &Layout, root: usize) -> Vec<AssetIndex>
     }
   }
   assets.into_iter().collect()
+}
+
+#[test]
+fn shared_client_reference_follows_its_payload_through_merges() {
+  // Server layout 3 is shared by routes 0 and 1. Its client dependency 5
+  // can move to bundle 4 with a separate copy for route 2. Neither the
+  // original nor the merged bundle can split the first two routes.
+  check(
+    &[&[0], &[1], &[2], &[3], &[4], &[5]],
+    &[&[3, 4, 5], &[3, 4, 5], &[5], &[], &[], &[]],
+    3,
+    &[100, 100, 100, 0, 10, 10],
+    DefaultBundler::default(),
+    |model, initial| {
+      let state = model.state(&initial);
+      let mut search = Search::new(model, initial, state);
+      search.client_parents.insert(5, vec![3]);
+      search.refresh();
+      assert!(search.assess(5, &[0]).is_none());
+      assert!(search.assess(5, &[0, 1, 2]).is_none());
+      assert!(search.assess(5, &[2]).unwrap().accepted.is_some());
+      let assessment = search.assess(5, &[4, 2]).unwrap();
+      assert!(assessment.accepted.is_some());
+      search.commit(5, &[4, 2], &assessment);
+      assert!(search.assess(4, &[0, 1]).is_none());
+      assert!(search.assess(4, &[1]).is_none());
+    },
+  );
 }
 
 #[test]
