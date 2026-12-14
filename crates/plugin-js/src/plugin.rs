@@ -12,9 +12,9 @@ use parcel_core::{
   Bundle, BundleBehavior, BundleFlags, BundleGraph, BundleGraphDependencyResolution, Content,
   ContentWithSourceMap, DependencyFlags, DependencyResolution, Entry, EntryResolver, Environment,
   EnvironmentFlags, ExportsCondition, FileContent, FileSystem, GenerateDependency, ImportType,
-  LinkCode, LinkDependency, LinkedCode, LinkedModule, Linker, LogMessage, Namer, Optimizer,
-  OutputFormat, PathId, PluginContext, Priority, Reporter, ReporterEvent, Resolver, SourceLocation,
-  SourceType, SourceUrl, SpecifierType, Target, TargetOptions, Transformer,
+  LinkCode, LinkDependency, LinkedCode, LinkedModule, Linker, LoadContent, LogMessage, Namer,
+  Optimizer, OutputFormat, PathId, PluginContext, Priority, Reporter, ReporterEvent, Resolver,
+  SourceLocation, SourceType, SourceUrl, SpecifierType, Target, TargetOptions, Transformer,
 };
 use rquickjs::{
   Class, Coerced, Ctx, FromJs, Function, IntoJs, JsLifetime, Object, Symbol, TypedArray,
@@ -609,10 +609,10 @@ impl Resolver for JsPlugin {
     dep: &parcel_core::Dependency,
     specifier: &str,
     pipeline: Option<&str>,
-    ctx: &parcel_core::PluginContext,
+    ctx_plugin: &parcel_core::PluginContext,
   ) -> Result<parcel_core::DependencyResolution, parcel_core::DiagnosticList> {
-    let options = ctx.options;
-    let fs = ctx.fs;
+    let options = ctx_plugin.options;
+    let fs = ctx_plugin.fs;
     with_call_scope(|scope| {
       self.with_env(options, |ctx| {
         let config = self.plugin_config(ctx, "resolver")?;
@@ -633,7 +633,7 @@ impl Resolver for JsPlugin {
         )?;
         opts.set("fs", plugin_fs(ctx, scope.wrap(fs))?)?;
 
-        let res: rquickjs::Value = resolve.call((This(config), opts))?;
+        let res: rquickjs::Value = resolve.call((This(config.clone()), opts))?;
         let res = await_promise(ctx, res)?;
         if res.is_null() || res.is_undefined() {
           return Ok(DependencyResolution::None);
@@ -672,6 +672,19 @@ impl Resolver for JsPlugin {
             };
             let side_effects: Option<bool> = res.get("sideEffects")?;
             let code: Option<String> = res.get("code")?;
+            let load = res.get::<_, Option<bool>>("load")? == Some(true);
+            if load && code.is_some() {
+              return Err(rquickjs::Exception::throw_type(
+                ctx,
+                "A resolver can't return both `code` and `load: true`",
+              ));
+            }
+            if load && config.get::<_, Option<Function>>("load")?.is_none() {
+              return Err(rquickjs::Exception::throw_type(
+                ctx,
+                "A resolver that returns `load: true` must have a `load` method",
+              ));
+            }
             let tags = resolved_tags(ctx, res.get("tags")?, &self.tag_owner)?;
             let result_pipeline: rquickjs::Value = res.get("pipeline")?;
             let path = PathId::new(Path::new(&file_path));
@@ -684,6 +697,11 @@ impl Resolver for JsPlugin {
               },
               content: if let Some(code) = code {
                 Arc::new(BufferContent::new_string(code))
+              } else if load {
+                Arc::new(
+                  LoadContent::new(ctx_plugin)
+                    .map_err(|err| rquickjs::Exception::throw_message(ctx, &err.message))?,
+                )
               } else {
                 Arc::new(FileContent::new(path, options.input_fs.clone()))
               },
@@ -704,6 +722,52 @@ impl Resolver for JsPlugin {
         }
 
         Ok(DependencyResolution::None)
+      })
+    })
+  }
+
+  /// Calls the resolver's `load({asset, config, options, fs})`, which returns the asset's code, or
+  /// `{code, map}`, or sets them on the asset itself.
+  fn load(
+    &self,
+    asset: Asset,
+    context: &PluginContext,
+  ) -> Result<Asset, parcel_core::DiagnosticList> {
+    let options = context.options;
+    with_call_scope(|scope| {
+      self.with_env(options, |ctx| {
+        let config = self.plugin_config(ctx, "resolver")?;
+        let load: Function = config.get("load")?;
+        let value = JsAsset::owned(asset).into_js(&ctx)?;
+        let opts = Object::new(ctx.clone())?;
+        opts.set("asset", value.clone())?;
+        opts.set("config", self.config_to_js(ctx)?)?;
+        opts.set(
+          "options",
+          JsOptions {
+            options: scope.wrap(options),
+          },
+        )?;
+        opts.set("fs", plugin_fs(ctx, scope.wrap(context.fs))?)?;
+        let res: rquickjs::Value = load.call((This(config), opts))?;
+        let res = await_promise(ctx, res)?;
+        let obj = Class::<JsAsset>::from_js(&ctx, value)?;
+        let mut asset = obj.borrow_mut().take_owned().expect("Asset already taken");
+        if let Some(code) = res.as_string() {
+          asset.content = Arc::new(BufferContent::new_string(code.to_string()?));
+        } else if let Some(res) = res.as_object() {
+          let code: String = res.get("code")?;
+          asset.content = match source_map_to_bytes(&ctx, res.get("map")?)? {
+            Some(map) => Arc::new(ContentWithSourceMap::new_string(code, map)),
+            None => Arc::new(BufferContent::new_string(code)),
+          };
+        } else if !res.is_undefined() && !res.is_null() {
+          return Err(rquickjs::Exception::throw_type(
+            ctx,
+            "`load` must return a string, an object with `code`, or nothing",
+          ));
+        }
+        Ok(asset)
       })
     })
   }

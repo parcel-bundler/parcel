@@ -951,8 +951,19 @@ export type ResolveResult = {
   /** Corresponds to Asset's <code>sideEffects</code>. */
   readonly sideEffects?: boolean | null;
 
-  /** The code of the resolved asset. If provided, this is used rather than reading the file from disk. */
+  /**
+   * The code of the resolved asset. If provided, this is used rather than reading the file from disk.
+   * It's generated for every dependency that resolves to the asset, and what it reads invalidates
+   * the assets with those dependencies, so for a module the resolver generates, prefer `load`.
+   */
   readonly code?: string | null;
+
+  /**
+   * Whether this resolver's `load` generates the asset's code when the asset is transformed, rather
+   * than reading `filePath`, which need not exist: a virtual module. It's loaded once however many
+   * dependencies resolve to it, and what `load` reads through its `fs` invalidates only the asset.
+   */
+  readonly load?: boolean | null;
 
   /**
    * Tags for the resolved asset, in this plugin's package's namespace, e.g. to mark a module the
@@ -983,6 +994,22 @@ export type Resolver<ConfigType> = {
      */
     fs: PluginFileSystem;
   }): Async<ResolveResult | null | undefined>;
+
+  /**
+   * Generate the code of an asset this resolver resolved with `load: true`, before it's transformed.
+   * Return the code, or `{code, map}`.
+   */
+  load?(args: {
+    /** The asset to load: its `filePath`, `query`, `env` and tags are those it was resolved with. */
+    asset: Asset;
+    config: ConfigType;
+    options: PluginOptions;
+    /**
+     * For reading the files the code is generated from. A change to one loads and transforms the
+     * asset again, without resolving the dependencies on it again. See `PluginFileSystem`.
+     */
+    fs: PluginFileSystem;
+  }): Async<string | {code: string; map?: SourceMapInput | null}>;
 };
 
 /**

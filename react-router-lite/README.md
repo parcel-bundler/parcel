@@ -38,8 +38,9 @@ manifest browsers get, with each route's script, the scripts it imports, its sty
 exports it has. Vite's plugin writes it as a virtual module, and the manifest as a file after the
 browser build.
 
-Here the plugin's JS resolver resolves `framework:server-build` to a module it generates in the app
-directory. It evaluates `app/routes.ts` (and `react-router.config.ts`, if there is one) and imports
+Here the plugin's JS resolver resolves `framework:server-build` to a virtual module in the app
+directory, with `load: true`, and its `load` generates it when it's transformed (see core
+changes). It evaluates `app/routes.ts` (and `react-router.config.ts`, if there is one) and imports
 each route module twice:
 
 ```js
@@ -151,6 +152,12 @@ React Router's defaults, copied into `plugin/runtime/`.
   test `file_replaced_by_rename_invalidates_its_readers`). Editors that save atomically rename a new
   file over the old one, which watchers report as a creation, and creations only matched create
   invalidations, so saving `routes.ts` that way didn't rebuild.
+- **Resolvers can resolve to virtual modules**: `{filePath, load: true}`, and the resolver's
+  `load({asset, fs})` generates the code when the asset is transformed, before its transformers
+  (`LoadContent` in `crates/core/src/resolver.rs`, test
+  `resolver_load_reads_invalidate_only_the_loaded_asset`). Unlike returning `code`, it's generated
+  once however many dependencies resolve to it, and what it reads invalidates only the module, not
+  the modules importing it.
 
 ## Deferred
 

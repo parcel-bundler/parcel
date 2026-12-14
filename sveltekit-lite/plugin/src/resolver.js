@@ -4,9 +4,11 @@
 // (`sveltekit-lite:manifest`) is generated here, and the browser's assets for each route
 // (`sveltekit-lite:client-manifest`) by the linker.
 //
-// Everything it reads, including what kit's generators read, goes through the `fs` Parcel gives
-// each call, so a change to a route, the page template or the hooks generates the modules again,
-// rather than rebuilding everything.
+// The generated modules and the framework's runtime modules are virtual: the resolver resolves
+// each to a path, and `load` generates its code when it's transformed. Everything `load` reads,
+// including what kit's generators read, goes through the `fs` Parcel gives each call, so a change
+// to a route, the page template or the hooks generates the modules again, rather than rebuilding
+// everything, or resolving the modules that import them again.
 import {Resolver} from '@parcel/plugin';
 import path from 'path';
 import {CLIENT_MANIFEST, RUNTIME_SPECIFIER, kit, loadProject, readRuntime} from './shared.js';
@@ -29,17 +31,17 @@ export default new Resolver({
     switch (specifier) {
       // The app's request handler, which the platform's server entry imports.
       case 'sveltekit-lite:server':
-        return {filePath: path.join(root, 'sveltekit-lite-server.js'), code: readRuntime(fs, 'server.js')};
+        return {filePath: path.join(root, RUNTIME_MODULES.server), load: true};
       // The browser's entry, which the request handler imports with `type: 'assets'`.
       case 'sveltekit-lite:client':
-        return {filePath: path.join(root, 'sveltekit-lite-client.js'), code: readRuntime(fs, 'client.js')};
+        return {filePath: path.join(root, RUNTIME_MODULES.client), load: true};
       // SvelteKit's server runtime, and its browser runtime with the app (the `single` strategy).
       case 'sveltekit-lite:kit-server':
         return {filePath: path.join(runtime, 'server/index.js')};
       case 'sveltekit-lite:kit-client':
         return {filePath: path.join(runtime, 'client/bundle.js')};
       case 'sveltekit-lite:manifest':
-        return generatedModule(project, fs, path.join(generated, 'server', 'manifest.js'));
+        return generatedModule(path.join(generated, 'server', 'manifest.js'));
       case CLIENT_MANIFEST:
         return {isLinked: true};
     }
@@ -78,19 +80,46 @@ export default new Resolver({
     }
 
     if (specifier.startsWith(`${RUNTIME_SPECIFIER}/`)) {
-      return generatedModule(project, fs, path.join(generated, specifier.slice(RUNTIME_SPECIFIER.length + 1)));
+      return generatedModule(path.join(generated, specifier.slice(RUNTIME_SPECIFIER.length + 1)));
     }
 
     // A relative import between generated modules.
     if (from && specifier.startsWith('.')) {
       let target = path.resolve(path.dirname(from), specifier);
       if (target.startsWith(generated + path.sep)) {
-        return generatedModule(project, fs, target);
+        return generatedModule(target);
       }
     }
     return null;
   },
+
+  /** The code of a module resolved with `load: true`, from its path alone. */
+  async load({asset, options, fs}) {
+    let project = await loadProject(options, fs);
+    let name = path.relative(project.root, asset.filePath);
+    if (name === RUNTIME_MODULES.server) {
+      return readRuntime(fs, 'server.js');
+    }
+    if (name === RUNTIME_MODULES.client) {
+      return readRuntime(fs, 'client.js');
+    }
+    let start = Date.now();
+    let files = generate(project, fs);
+    if (project.timings) {
+      console.log(`kit: generated ${path.relative(project.root, asset.filePath)} in ${Date.now() - start}ms`);
+    }
+    if (!files.has(asset.filePath)) {
+      throw new Error(`sveltekit-lite: SvelteKit generates no module ${asset.filePath}`);
+    }
+    return files.get(asset.filePath);
+  },
 });
+
+/** The framework's runtime modules, by their names in the app's root, where their imports resolve. */
+const RUNTIME_MODULES = {
+  server: 'sveltekit-lite-server.js',
+  client: 'sveltekit-lite-client.js',
+};
 
 /** The path a package.json `imports` entry of the app maps `specifier` to, if any. */
 function packageImport(fs, root, specifier) {
@@ -129,19 +158,12 @@ function resolveFile(fs, file) {
   return candidates.find(candidate => fs.existsSync(candidate)) ?? null;
 }
 
-/** One of the modules kit generates (see `generate`), by its path in `.svelte-kit/generated`. */
-function generatedModule(project, fs, file) {
-  let start = Date.now();
-  let files = generate(project, fs);
-  if (project.timings) {
-    console.log(`kit: generated ${path.relative(project.root, file)} in ${Date.now() - start}ms`);
-  }
-  for (let candidate of [file, `${file}.js`]) {
-    if (files.has(candidate)) {
-      return {filePath: candidate, code: files.get(candidate)};
-    }
-  }
-  throw new Error(`sveltekit-lite: SvelteKit generates no module ${file}`);
+/**
+ * One of the modules kit generates (see `generate`), by its path in `.svelte-kit/generated`, with or
+ * without `.js`, as they import each other. `load` generates it.
+ */
+function generatedModule(file) {
+  return {filePath: path.extname(file) ? file : `${file}.js`, load: true};
 }
 
 /**

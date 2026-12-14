@@ -4,15 +4,20 @@
 // It's a JS plugin because the route config is the app's own TypeScript, which can do anything
 // (`@react-router/fs-routes` reads the file system, say), so it has to run, not be read.
 //
+// The server build is a virtual module: the resolver resolves it to a path in the app directory,
+// and `load` generates it when it's transformed, once, however many modules import it.
+//
 // The config files are evaluated with `import()`, whose modules Parcel's runtime keeps, so it tracks
 // the files they read like configuration: editing the route config, or a file it imports or reads
 // itself (a route file `@react-router/fs-routes` globs, say), rebuilds from scratch. What the
 // resolver itself reads, such as which config files and root route exist, goes through the `fs`
-// Parcel gives each call, so a change to it only resolves the server build again.
+// Parcel gives each call, so a change to it only loads the server build again.
 import {Resolver} from '@parcel/plugin';
 import path from 'path';
 
 const SERVER_BUILD = 'framework:server-build';
+/** The server build's file name, in the app directory. */
+const SERVER_BUILD_FILE = 'react-router-server-build.js';
 /** Route modules, which the server build imports by this prefix, so they're tagged `route`. */
 const ROUTE_PREFIX = 'framework:route:';
 const CONFIG_EXTENSIONS = ['.ts', '.tsx', '.mts', '.js', '.jsx', '.mjs'];
@@ -146,19 +151,21 @@ async function serverBuild(fs, root, preset) {
 export default new Resolver({
   async resolve({dependency, specifier, options, fs}) {
     if (specifier === SERVER_BUILD) {
-      const {appDirectory, code} = await serverBuild(
-        fs,
-        options.projectRoot,
-        options.env.REACT_ROUTER_LITE_PRESET ?? 'node',
-      );
-      // In the app directory, where the route modules' paths are relative to. Parcel never reads
-      // it, so the file need not exist.
-      return {filePath: path.join(appDirectory, 'react-router-server-build.js'), code};
+      const {appDirectory} = await loadConfig(fs, options.projectRoot);
+      // In the app directory, where the route modules' paths are relative to. `load` generates it,
+      // so the file need not exist.
+      return {filePath: path.join(appDirectory, SERVER_BUILD_FILE), load: true};
     }
     if (specifier.startsWith(ROUTE_PREFIX)) {
       const from = path.dirname(dependency.resolveFrom);
       return {filePath: path.resolve(from, specifier.slice(ROUTE_PREFIX.length)), tags: ['route']};
     }
     return null;
+  },
+
+  /** The server build, the only module this resolves with `load: true`. */
+  async load({options, fs}) {
+    const {code} = await serverBuild(fs, options.projectRoot, options.env.REACT_ROUTER_LITE_PRESET ?? 'node');
+    return code;
   },
 });

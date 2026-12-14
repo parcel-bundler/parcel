@@ -40,10 +40,13 @@ the app's config (`server.js`), the browser's route table (`client-optimized/app
 each route node (`client-optimized/nodes/N.js`), environment variables, and so on. The plugin calls
 SvelteKit's own generators (`create_manifest_data`, `write_server`, `write_client_manifest`, ...),
 with `node:fs` replaced so that what they write is kept in memory, and its resolver serves the
-results as virtual modules.
+results as virtual modules: it resolves each to its path in `.svelte-kit/generated`, with `load:
+true`, and its `load` runs the generators when the module is transformed, once however many modules
+import it (see core changes).
 
 What the generators read (the routes directory, `src/app.html`, the hooks) goes through the `fs`
-Parcel gives the resolver's call (see Files the plugin reads).
+Parcel gives the `load` call (see Files the plugin reads), so a change to one loads the generated
+modules again, without resolving the modules that import them again.
 
 SvelteKit's `Server` also needs the server's manifest, which SvelteKit's build writes after Vite has
 bundled the app, from Vite's manifests. Here the resolver generates it as a module
@@ -191,6 +194,12 @@ Found along the way and left for later.
   only checked for doesn't rebuild everything.
 - **Every JS plugin call gets an `fs` whose reads only invalidate its result**, not only
   transformers': a resolver's reads build the asset with the dependency again.
+- **Resolvers can resolve to virtual modules**: `{filePath, load: true}`, and the resolver's
+  `load({asset, fs})` generates the code when the asset is transformed, before its transformers
+  (`LoadContent` in `crates/core/src/resolver.rs`, test
+  `resolver_load_reads_invalidate_only_the_loaded_asset`). Unlike returning `code`, it's generated
+  once however many dependencies resolve to it, and what it reads invalidates only the module, not
+  the modules importing it.
 
 ## Running it
 

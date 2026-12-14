@@ -3,8 +3,8 @@ use std::{borrow::Cow, sync::Arc};
 use crate::{
   Asset, AssetFlags, AssetNodeIndex, AssetRequest, AssetSymbols, AssetType, DependencyFlags,
   DependencyResolution, Diagnostic, DiagnosticList, FileContent, FileSystem, Invalidations,
-  ParcelOptions, PathId, Pipeline, PluginContext, SourceUrl, Target, TrackingFileSystem,
-  config::ParcelConfig,
+  LoadContent, ParcelOptions, PathId, Pipeline, PluginContext, SourceUrl, Target,
+  TrackingFileSystem, config::ParcelConfig,
 };
 use path_slash::PathBufExt;
 
@@ -112,6 +112,12 @@ impl TransformRequest {
     let result = (|| {
       let ctx = PluginContext::new(&self.options, &fs)
         .with_resolvers(&self.config.resolvers, &self.config.transformers);
+      // A virtual module's resolver generates its content first, tracked like the transformers'
+      // reads, so they invalidate only this asset.
+      let asset = match req.content.downcast_ref::<LoadContent>() {
+        Some(content) => content.load(asset, &ctx)?,
+        None => asset,
+      };
       let mut asset = transform(asset, transformer_pipeline, &ctx)?;
       asset.target = Target::normalize(&asset.target, &asset.ty);
 
