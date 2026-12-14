@@ -377,6 +377,34 @@ fn counts_as_request(bundle: &Bundle) -> bool {
   bundle.bundle_behavior != BundleBehavior::Inline && !bundle.target.environment.is_server()
 }
 
+/// Probability of downloading a file at least once, indexed by how many
+/// activation roots load it. Sample distinct roots uniformly without replacement.
+/// After the second activation, continuing with probability 3/4 gives sessions
+/// that go beyond the first root a mean length of five before truncation.
+fn session_probabilities(roots: usize, first_page_load_priority: f64) -> Vec<f64> {
+  const CONTINUE: f64 = 0.75;
+  const MAX_VISITS: usize = 20;
+  let mut probabilities = vec![0.0; roots + 1];
+  for (consumers, probability) in probabilities.iter_mut().enumerate().skip(1) {
+    // Until the first hit, all consuming roots remain in the sample pool.
+    let mut uncached = 1.0;
+    for visited in 0..roots.min(MAX_VISITS) {
+      let hit = uncached * consumers as f64 / (roots - visited) as f64;
+      *probability += hit;
+      if roots - visited == consumers {
+        break;
+      }
+      let continuation = if visited == 0 {
+        1.0 - first_page_load_priority
+      } else {
+        CONTINUE
+      };
+      uncached = (uncached - hit) * continuation;
+    }
+  }
+  probabilities
+}
+
 struct Model<'a> {
   /// Check every candidate against full recomputation; disabled for timing tests.
   #[cfg(test)]
@@ -387,6 +415,8 @@ struct Model<'a> {
   bundles: &'a [Bundle],
   /// Loading-boundary bundle indices; positions in this vector are root indices.
   roots: Vec<usize>,
+  /// Precomputed once so scoring a bundle takes constant time.
+  session_probabilities: Vec<f64>,
   /// Bundles whose payload must stay intact and live. They may still receive
   /// assets as hosts, and may donate copies to relieve request pressure.
   protected: FixedBitSet,
@@ -545,6 +575,7 @@ pub(super) fn optimize(
     check_deltas: true,
     config,
     bundles,
+    session_probabilities: session_probabilities(roots.len(), config.first_page_load_priority),
     roots,
     protected,
     hosts,
@@ -644,23 +675,13 @@ impl Model<'_> {
     if consumers == 0 {
       return 0.0;
     }
-    let n = self.roots.len();
-    // Assume a uniformly chosen first root and optionally a different second
-    // root. `second` counts a cache miss only on that second visit; invalidation
-    // adds the expected download after one edit, weighted by asset change rates.
-    let probability = consumers as f64 / n as f64;
-    let second = if n > 1 {
-      ((n - consumers) * consumers) as f64 / (n * (n - 1)) as f64
-    } else {
-      0.0
-    };
+    // Keep the expected reload after one edit independent of session length.
     let invalidation = if self.total_rate > 0.0 {
-      probability * rate / self.total_rate
+      consumers as f64 / self.roots.len() as f64 * rate / self.total_rate
     } else {
       0.0
     };
-    self.wire.size(size)
-      * (probability + (1.0 - self.config.first_page_load_priority) * second + invalidation)
+    self.wire.size(size) * (self.session_probabilities[consumers] + invalidation)
   }
 
   fn request_excess(&self, requests: usize) -> usize {

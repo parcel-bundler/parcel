@@ -26,7 +26,7 @@ Configure it in the project's `.parcelrc`:
 | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `minBundleSize`         | Minimum estimated bytes for eligible shared JS payloads. `0` disables this constraint.                                                                                                                                                                                                                                                                     |
 | `maxParallelRequests`   | Maximum requests in each eager loading closure, excluding server and inline files. `0` disables this constraint.                                                                                                                                                                                                                                           |
-| `firstPageLoadPriority` | A number from `0` to `1`: probability of one activation rather than two. Higher values prioritize cold loads; lower values give more weight to reuse between activations.                                                                                                                                                                                  |
+| `firstPageLoadPriority` | Probability of ending a session after the first activation, from `0` to `1`. Higher values prioritize cold loads.                                                                                                                                                                                                                                          |
 | `dependencyChangeRate`  | A number from `0` to `1`: relative edit frequency for assets without `AssetFlags::IS_SOURCE`. Source assets have weight `1`. Zero ignores dependency edits.                                                                                                                                                                                                |
 | `manualSharedBundles`   | Ordered grouping rules with `assets` glob patterns and optional `types`. These outputs neither donate nor receive assets during consolidation.                                                                                                                                                                                                             |
 | `compression`           | `"brotli"` (default), `"gzip"`, or `"none"`: the transfer compression bundles are served with. Selects the wire-size curve applied to sizes in cost estimates; non-`none` values also reward consolidating disjoint payloads (about 1KB of transfer per file removed). Consolidation is fully disabled only when this is `"none"` and both limits are `0`. |
@@ -155,10 +155,23 @@ lazy imports, and JS URL targets such as workers. Inline and isolated outputs,
 parallel siblings, and URL assets always load inside another context and are
 not sampled; on a storybook build they outnumbered real activations about 6:1,
 which made two activations look ~6× less likely to share a payload and drove
-widespread duplication into lazy roots. A second activation, when present,
-samples a different root. HTTP cache reuse follows
-physical file identity, so identical modules in two files still cost two
-downloads. Edit probability is proportional to source/dependency weights, and
+widespread duplication into lazy roots.
+
+A session ends after the first activation with probability
+`firstPageLoadPriority` (0.67 by default). From the second activation on, it
+continues with probability 0.75 until it reaches 20 distinct roots or runs
+out of roots. This models about five distinct roots on average for sessions
+that continue past the first, assuming enough roots. The continuation rate
+and cap are heuristics.
+
+The optimizer samples roots without replacement. A file needed by `k` of
+`n` roots has probability `k / (n - i)` of being needed on the next visit
+if none of the first `i` roots used it. Summing the probabilities of first use
+counts a cached file once. Copies in separate files can each be downloaded.
+The optimizer precomputes this probability for every consumer count once per
+build, keeping each bundle cost lookup constant time.
+
+Edit probability is proportional to source/dependency weights, and
 an edit invalidates each complete file containing that asset. Transfer applies
 the configured compression's two-piece wire-size curve to estimated sizes: the
 first bytes of each file compress at a worse ratio, so each extra file costs
