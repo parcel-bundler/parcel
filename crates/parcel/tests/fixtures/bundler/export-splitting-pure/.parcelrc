@@ -1,0 +1,7 @@
+{
+  "extends": "@parcel/config-default",
+  "bundler": {
+    "plugin": "@parcel/bundler-default",
+    "config": {"minBundleSize": 0, "maxParallelRequests": 0, "compression": "none"}
+  }
+}

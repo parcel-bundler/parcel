@@ -2807,7 +2807,10 @@ fn private_module_becomes_referenced_by_another_bundle() {
       "/project/index.js",
       "import {helper} from './helper.js';\noutput(helper());\nimport('./lazy.js').then(l => output(l.value));",
     ),
-    ("/project/helper.js", "export function helper() { return 'helper'; }"),
+    (
+      "/project/helper.js",
+      "export function helper() { return 'helper'; }",
+    ),
     ("/project/lazy.js", "export const value = 'lazy';"),
   ]);
 
@@ -2831,4 +2834,122 @@ fn private_module_becomes_referenced_by_another_bundle() {
     &[],
   );
   t.change(&[("/project/lazy.js", "export const value = 'lazy';")], &[]);
+}
+
+#[test]
+fn split_exports_follow_edits_and_rejoin() {
+  let initial =
+    "export function a() { return 'first-only' } export function b() { return 'second-only' }";
+  let mut test = IncrementalTest::new_production(&[
+    (
+      "/project/index.js",
+      "import {a} from './route'; output = [a(), import('./page')];",
+    ),
+    (
+      "/project/page.js",
+      "import {b} from './route'; export default b();",
+    ),
+    ("/project/route.js", initial),
+  ]);
+  let entry = test.output("/project/dist/index.js");
+  assert!(entry.contains("first-only") && !entry.contains("second-only"));
+  assert!(
+    test
+      .output(&test.find_output("page-"))
+      .contains("second-only")
+  );
+  test.change(
+    &[(
+      "/project/route.js",
+      &initial.replace("second-only", "edited-only"),
+    )],
+    &[],
+  );
+  // A public declaration can also serve as a dependency of a lazy part.
+  let connected = "export function a() { return 'first-only' } export function b() { return a() + 'second-only' }";
+  test.change(&[("/project/route.js", connected)], &[]);
+  assert!(
+    !test
+      .output("/project/dist/index.js")
+      .contains("second-only")
+  );
+  let shared = "const prefix = 'shared-prefix'; export function a() { return prefix + 'first-only' } export function b() { return prefix + 'second-only' }";
+  for prefix in ["shared-prefix", "new-prefix"] {
+    let source = shared.replace("shared-prefix", prefix);
+    test.change(&[("/project/route.js", &source)], &[]);
+    let main = test.output("/project/dist/index.js");
+    assert!(main.contains(prefix) && !main.contains("second-only"));
+    let page = test.output(&test.find_output("page-"));
+    assert!(page.contains("second-only") && !page.contains("prefix"));
+  }
+
+  // Effects stay in the entry even when they do not provide a binding.
+  for effect in [
+    "sideEffect('once');",
+    "const x = sideEffect('once');",
+    "const x = {[sideEffect('once')]: true};",
+    "const x = /*#__PURE__*/ make(sideEffect('once'));",
+    "const x = /*@__PURE__*/ make(...sideEffect('once'));",
+    "class X { static { sideEffect('once') } }",
+  ] {
+    test.change(
+      &[("/project/route.js", &format!("{effect} {initial}"))],
+      &[],
+    );
+    let entry = test.output("/project/dist/index.js");
+    assert!(
+      entry.contains("once") && !entry.contains("second-only"),
+      "{effect}: {entry}"
+    );
+    let page = test.output(&test.find_output("page-"));
+    assert!(page.contains("second-only") && !page.contains("once"));
+  }
+  // Adding or removing the annotation changes when the factory must execute.
+  for annotation in ["", "/*#__PURE__*/", "/*@__PURE__*/", ""] {
+    let code = format!(
+      "export function a() {{ return 'first-only' }} export const b = {annotation} make('second-only');"
+    );
+    test.change(&[("/project/route.js", &code)], &[]);
+    assert_eq!(
+      test
+        .output("/project/dist/index.js")
+        .contains("second-only"),
+      annotation.is_empty()
+    );
+    assert_eq!(
+      test
+        .output(&test.find_output("page-"))
+        .contains("second-only"),
+      !annotation.is_empty()
+    );
+  }
+
+  // A PURE comment cannot make a call chain, getter or TDZ read safe to move.
+  // Mutable bindings and mutually recursive functions must also stay together.
+  for atomic in [
+    "export function a() {} export const b = /*#__PURE__*/ make().handler('second-only');",
+    "export function a() {} export const b = /*#__PURE__*/ object.method('second-only');",
+    "export function a() {} export const b = /*#__PURE__*/ make('second-only'); const make = value => () => value;",
+    "const n = 0; export function a() { return n++ } export function b() { return n + 'second-only' }",
+    "function f() {} export function a() { f = () => {} } export function b() { return f() + 'second-only' }",
+    "let n = 0; export function a() { return n++ } export function b() { return n + 'second-only' }",
+    "export function a() { return b() } export function b() { return 'second-only' + a() }",
+  ] {
+    test.change(&[("/project/route.js", atomic)], &[]);
+    let entry = test.output("/project/dist/index.js");
+    assert!(entry.contains("second-only"), "{atomic}: {entry}");
+  }
+  test.change(&[("/project/route.js", initial)], &[]);
+  test.change(
+    &[(
+      "/project/index.js",
+      "import * as route from './route'; output = [route, import('./page')];",
+    )],
+    &[],
+  );
+  assert!(
+    test
+      .output("/project/dist/index.js")
+      .contains("second-only")
+  );
 }

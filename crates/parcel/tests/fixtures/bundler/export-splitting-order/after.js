@@ -1,0 +1,1 @@
+globalThis.events.push('after');

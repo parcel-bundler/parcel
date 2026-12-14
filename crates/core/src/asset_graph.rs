@@ -1584,6 +1584,15 @@ impl<'a> AssetGraph<'a> {
 
           visited.insert(index.index());
           let asset = &self.assets[index.index()];
+          // Parts have no source URL of their own. Visit them in import order alongside
+          // the original dependency graph (including any intervening re-exports).
+          if asset.flags.contains(AssetFlags::HAS_SPLIT_IMPORTS) {
+            for import in asset.symbols.imports.iter().rev() {
+              if let Some(target) = import.resolved.asset_index() {
+                stack.push(target);
+              }
+            }
+          }
           for dep in asset.dependencies.iter().rev() {
             // An asset transformed for an earlier build that this one doesn't load isn't part of
             // it, so it must not affect e.g. the order of assets.
@@ -1853,7 +1862,8 @@ impl Iterator for ResolvedDependencies<'_> {
       if !self.dep_visited && dep_index < dependencies.len() {
         self.dep_visited = true;
         if self.is_dependency_used(dep_index)
-          && let Some((asset, _)) = self.graph.resolved_asset(&dependencies[dep_index])
+          && let Some((asset, target)) = self.graph.resolved_asset(&dependencies[dep_index])
+          && !target.flags.contains(AssetFlags::SPLIT)
         {
           return Some((dep_index, asset));
         }

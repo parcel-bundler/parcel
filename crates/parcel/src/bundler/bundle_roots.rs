@@ -272,7 +272,8 @@ impl BundleRoots {
   }
 
   pub fn root_index(&self, asset: AssetIndex) -> Option<usize> {
-    let root = self.root_indices[asset.index()];
+    // Synthetic parts appended after root discovery are never loading boundaries.
+    let &root = self.root_indices.get(asset.index())?;
     (root != u32::MAX).then_some(root as usize)
   }
 
@@ -283,7 +284,7 @@ impl BundleRoots {
   }
 
   pub fn is_original_root(&self, id: AssetIndex) -> bool {
-    self.root_indices[id.index()] != u32::MAX
+    self.root_index(id).is_some()
   }
 
   pub fn is_entry(&self, id: AssetIndex) -> bool {

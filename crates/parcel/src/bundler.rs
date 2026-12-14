@@ -19,6 +19,7 @@ use reachability::Reachability;
 mod availability;
 mod bit_matrix;
 mod bundle_roots;
+mod export_splitting;
 mod internalization;
 mod optimizer;
 mod reachability;
@@ -172,7 +173,7 @@ impl<'a> BundleKey<'a> {
 impl Bundler for DefaultBundler {
   fn bundle<'a>(
     &self,
-    asset_graph: AssetGraph<'a>,
+    mut asset_graph: AssetGraph<'a>,
     options: &ParcelOptions,
   ) -> Result<BundleGraph<'a>, DiagnosticList> {
     self.validate()?;
@@ -203,7 +204,11 @@ impl Bundler for DefaultBundler {
     // internalization only deactivates loading contexts. Keep the initial class
     // partition (a valid finer partition after roots disappear) and reuse all
     // topology and solver allocations across rounds.
-    let reachability = Reachability::from_bundle_roots(&asset_graph, &bundle_roots);
+    let reachability = if options.mode == BuildMode::Production && bundle_roots.len() > 1 {
+      export_splitting::reachability(&mut asset_graph, &bundle_roots, options.project_root)
+    } else {
+      Reachability::from_bundle_roots(&asset_graph, &bundle_roots)
+    };
     let availability =
       AvailabilityGraph::from_asset_graph(&asset_graph, &bundle_roots, &reachability);
     let mut availability_state = AvailabilityState::new(&availability);
