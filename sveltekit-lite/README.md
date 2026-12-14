@@ -148,12 +148,6 @@ Found along the way and left for later.
   work unchanged.
 - **Reading a directory doesn't track the files created in it.** Kit's route scan reads
   directories, so the plugin also globs for new route files.
-- **Tree shaking a namespace import from a `sideEffects: false` package.** In an optimized build,
-  `import * as dep from 'dep'; export function f(x) { return dep.uneval(x); }`, re-exported from
-  the entry (`export {f} from './a.js'`), where `dep`'s index only re-exports
-  (`export {uneval} from './uneval.js'`) and its package.json has `"sideEffects": false`, compiles
-  `dep` to `{}`. SvelteKit's `import * as devalue from 'devalue'` hits this, so `build/` builds
-  `lib/kit.js` without optimizing. Unoptimized library builds also include the HMR runtime.
 - **`"..."` continues with the next matching glob,** not the defaults. A plugin listed in two
   overlapping globs runs twice on files that both match: the transformer skips Svelte's compile the
   second time.
@@ -187,8 +181,12 @@ Found along the way and left for later.
   transformers could already do this. A JS plugin had no way to return more than one asset, which
   a component's stylesheet needs.
 - **ES modules that declare `module`, `exports` or `require`** are renamed in unoptimized output,
-  which wraps each module in a function with those parameters. SvelteKit's runtime declares
-  `const module`.
+  which wraps each module in a function with those parameters: hygiene treats them as globals the
+  module refers to. SvelteKit's runtime declares `const module`.
+- **Entries whose bundles export their exports request their whole namespace**, as libraries did.
+  An exported function's imports through a re-export from a `sideEffects: false` package were
+  dropped otherwise: SvelteKit's `import * as devalue from 'devalue'` compiled to `{}`, so
+  `lib/kit.js` was built without optimizing.
 - **`existsSync` in JS plugins is tracked as existence**, not content, so editing a file a plugin
   only checked for doesn't rebuild everything.
 - **Every JS plugin call gets an `fs` whose reads only invalidate its result**, not only
