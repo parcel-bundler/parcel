@@ -315,11 +315,12 @@ pub fn module_parts(
       target: asset.target.clone(),
       pipeline: asset.pipeline.clone(),
       bundle_behavior: asset.bundle_behavior,
-      flags: if partition.initializes {
-        asset.flags | AssetFlags::HAS_SPLIT_IMPORTS
-      } else {
-        asset.flags - AssetFlags::SIDE_EFFECTS
-      },
+      flags: AssetFlags::SPLIT_PART
+        | if partition.initializes {
+          asset.flags | AssetFlags::HAS_SPLIT_IMPORTS
+        } else {
+          asset.flags - AssetFlags::SIDE_EFFECTS
+        },
       unique_key: if partition.initializes {
         asset.unique_key.clone()
       } else {

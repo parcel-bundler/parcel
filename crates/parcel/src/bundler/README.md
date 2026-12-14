@@ -58,6 +58,11 @@ to a direct call or constructor invocation. Parcel checks the arguments
 separately. A single annotation on a method chain doesn't establish that
 evaluating the receiver and reading the method are safe.
 
+A call can have no side effects and still read mutable state. When a local
+callee captures another top-level binding or reads a global, Parcel keeps
+the call in its original initialization order. For imported factories, the
+splitter assumes an annotated call can safely run later.
+
 The transformer records references between top-level statements and the
 imports each statement reads. During reachability analysis, the bundler
 propagates each export's roots to the declarations it uses, including private
@@ -68,12 +73,22 @@ The initialization part keeps the original module's identity. It evaluates
 effectful imports and top-level statements in source order, including class
 static blocks and unannotated calls. Every other part depends on it, so bare
 imports and named imports share one initialization. Functions, simple classes
-and immutable values can move independently when safe.
+and immutable values can move independently when safe. When a static import
+references multiple synchronous parts, the packager reads their immutable
+exports at import time so initialization precedes the next static import.
 
 Loading roots, manual bundles, modules in dependency cycles, observed
 namespaces, and unsupported syntax stay intact. Splitting works within each
 environment, including ordinary modules in React Server Component builds.
 Frameworks still handle RPC transforms and enforce client/server access rules.
+
+### Differential testing
+
+Run `JS_ORACLE_SEEDS=1000 cargo test -p parcel --test js_oracle -- --nocapture`
+to compare generated ESM graphs with both production builds in QuickJS.
+Only the optimization setting changes between builds. On failure the test
+saves the inputs and emitted bundles, and prints a command to replay the
+seed. Set `JS_ORACLE_SEED` to run one seed or to choose the start of a range.
 
 ## Policy
 
