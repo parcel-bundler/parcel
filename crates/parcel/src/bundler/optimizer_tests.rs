@@ -81,6 +81,36 @@ fn selective_request_relief_retains_the_shared_file_for_other_consumers() {
 }
 
 #[test]
+fn moving_a_leaf_keeps_its_remaining_transitive_consumers() {
+  // Root 0 loads the leaf via 2. Root 1 loads it via a cycle with an
+  // asset-carried edge (5 -> 3). Only the first path is removed.
+  check(
+    &[&[0], &[1], &[2], &[3], &[4], &[5]],
+    &[&[2], &[5], &[4], &[4, 5], &[], &[]],
+    2,
+    &[100, 100, 100, 100, 10, 100],
+    DefaultBundler {
+      min_bundle_size: 0,
+      max_parallel_requests: 2,
+      ..Default::default()
+    },
+    |model, initial| {
+      model.asset_requests[5].push(3);
+      model.protected.insert(3);
+      let state = model.state(&initial);
+      let mut search = Search::new(model, initial, state);
+      search.refresh();
+      let assessment = search.assess(4, &[2]).unwrap();
+      assert!(assessment.accepted.is_some() && assessment.alive);
+      search.commit(4, &[2], &assessment);
+      assert_eq!(search.state.reach, model.state(&search.layout).reach);
+      assert_eq!(search.state.requests, [2, 4]);
+      assert_eq!(search.state.ref_parents[4], [3]);
+    },
+  );
+}
+
+#[test]
 fn overlapping_parallel_consumers_cannot_pay_for_request_relief_with_duplicate_bytes() {
   check(
     &[&[0], &[1], &[2], &[3]],

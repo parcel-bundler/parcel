@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use super::reachability::is_sync_dep;
 use indexmap::IndexMap;
 use parcel_core::{
-  Asset, AssetFlags, AssetGraph, AssetIndex, AssetNode, AssetType, EnvironmentFlags, PathId,
-  SymbolResolution,
+  Asset, AssetFlags, AssetGraph, AssetIndex, AssetNode, AssetType, DependencyFlags,
+  EnvironmentFlags, PathId, SymbolResolution,
 };
 use parcel_js::bundling::{Part, declaration_graph, module_parts};
 
@@ -23,6 +23,11 @@ pub(super) fn reachability(
     let index = AssetIndex::from_index(i);
     if asset.symbols.exports.len() > 1
       && declaration_graph(asset).is_some()
+      && asset.dependencies.iter().all(|dep| {
+        graph
+          .resolved_asset(dep)
+          .is_none_or(|(_, target)| target.target.environment == asset.target.environment)
+      })
       && !bundle_roots.is_original_root(index)
       && bundle_roots.manual_shared_bundle(index).is_none()
     {
@@ -81,6 +86,7 @@ pub(super) fn reachability(
   let mut splitter = Splitter {
     requests,
     splits: HashMap::new(),
+    initializers: HashMap::new(),
     parts: Vec::new(),
     nodes: Vec::new(),
   };
@@ -89,6 +95,7 @@ pub(super) fn reachability(
     parts,
     nodes,
     splits,
+    mut initializers,
     ..
   } = splitter;
   if parts.is_empty() {
@@ -97,13 +104,18 @@ pub(super) fn reachability(
 
   // Only links between parts need new dependency nodes. Existing imports
   // continue to refer to the original source node with redirected symbols.
+  let source_nodes = graph.asset_nodes.len();
   if !nodes.is_empty() {
     graph.asset_nodes.to_mut().extend(nodes);
   }
   let assets = graph.assets.to_mut();
   assets.extend(parts);
   for &index in splits.keys() {
-    assets[index.index()].flags.insert(AssetFlags::SPLIT);
+    if let Some(init) = initializers.remove(&index) {
+      assets[index.index()] = init;
+    } else {
+      assets[index.index()].flags.insert(AssetFlags::SPLIT);
+    }
   }
   for asset in assets.iter_mut() {
     for import in &mut asset.symbols.imports {
@@ -113,6 +125,9 @@ pub(super) fn reachability(
         ..
       } = &mut import.resolved
         && let Some(split) = splits.get(asset_index)
+        // A new link to initialization already uses its new export indices.
+        && !matches!(asset.dependencies[import.dep_index as usize].resolution,
+          parcel_core::DependencyResolution::Asset(node) if node.index() >= source_nodes)
         && let Some(&Some((part, new))) = split.get(*export_index as usize)
       {
         *asset_index = part;
@@ -131,6 +146,7 @@ pub(super) struct Splitter {
   // Importer, import index, and target export index.
   requests: HashMap<AssetIndex, Vec<(AssetIndex, usize, usize)>>,
   splits: HashMap<AssetIndex, Vec<Option<(AssetIndex, u32)>>>,
+  initializers: HashMap<AssetIndex, Asset>,
   parts: Vec<Asset>,
   nodes: Vec<AssetNode>,
 }
@@ -161,7 +177,11 @@ impl Splitter {
         queue.push(decl);
         roots.push_empty_row()
       });
-      if let Some(split) = self.splits.get(&source) {
+      if let Some(split) = self.splits.get(&source)
+        && !graph.asset(source).symbols.imports[import]
+          .owners
+          .is_empty()
+      {
         // Import owners include the transitive users of private helpers.
         for &owner in &graph.asset(source).symbols.imports[import].owners {
           if let Some((part, _)) = split[owner as usize] {
@@ -176,6 +196,24 @@ impl Splitter {
       return None;
     }
 
+    // Every consumer, including a bare import, must evaluate the same
+    // initialization statements and their transitive dependencies.
+    let component = components[index.index()] as usize;
+    let initializes = !declarations.initialization.is_empty()
+      || asset
+        .dependencies
+        .iter()
+        .any(|d| d.flags.contains(DependencyFlags::SIDE_EFFECTS));
+    if initializes {
+      for &stmt in &declarations.initialization {
+        let row = *rows[stmt as usize].get_or_insert_with(|| {
+          queue.push(stmt as usize);
+          roots.push_empty_row()
+        });
+        roots[row].union_with(&reachable[component]);
+      }
+    }
+
     // A declaration is needed by every root of every declaration that
     // references it. Recursion converges to one row for the entire cycle.
     while let Some(decl) = queue.pop() {
@@ -188,6 +226,7 @@ impl Splitter {
         }
       }
     }
+    let init_row = initializes.then(|| roots.push_row(&reachable[component]));
     let mut partitions: IndexMap<&BitRow, Part> = IndexMap::new();
     for (i, export) in asset.symbols.exports.iter().enumerate() {
       if export.requested {
@@ -207,31 +246,66 @@ impl Splitter {
           .push(decl);
       }
     }
+    if let Some(row) = init_row {
+      partitions.entry(&roots[row]).or_default().initializes = true;
+    }
     let (demands, partitions): (Vec<_>, Vec<_>) = partitions.into_iter().unzip();
     let first = graph.assets.len() + self.parts.len();
+    // Keep the original index for initialization so side-effect-only imports
+    // still resolve without changing dependency nodes or cloning importers.
+    let mut next = first;
+    let indices: Vec<_> = partitions
+      .iter()
+      .map(|p| {
+        if p.initializes {
+          index
+        } else {
+          let part = AssetIndex::from_index(next);
+          next += 1;
+          part
+        }
+      })
+      .collect();
     let (modules, nodes) = module_parts(
       asset,
       &partitions,
-      first,
+      &indices,
       graph.asset_nodes.len() + self.nodes.len(),
     )?;
     let mut targets = vec![None; declarations.exports.len()];
-    for (i, (module, partition)) in modules.iter().zip(&partitions).enumerate() {
-      let part = AssetIndex::from_index(first + i);
+    if !initializes {
+      reachable[component].clear();
+    }
+    for (i, (module, partition)) in modules.into_iter().zip(&partitions).enumerate() {
+      let part = indices[i];
       for (new, &old) in partition.exports.iter().enumerate() {
         targets[old] = Some((part, new as u32));
       }
-      let row = reachable.push_row(demands[i]);
-      components.push(row as u32);
+      let row = if partition.initializes {
+        for dep in &asset.dependencies {
+          if dep.flags.contains(DependencyFlags::SIDE_EFFECTS)
+            && let Some((target, _)) = graph.resolved_asset(dep)
+            && is_sync_dep(graph, bundle_roots, asset, dep, target)
+          {
+            reachable.union_rows(components[target.index()] as usize, component);
+          }
+        }
+        component
+      } else {
+        let row = reachable.push_row(demands[i]);
+        components.push(row as u32);
+        row
+      };
       // The original module is acyclic. All external dependencies still
       // follow it in component order. Internal edges were propagated above.
       for import in &module.symbols.imports {
         if let Some(target) = import.resolved.asset_index()
           && target.index() < graph.assets.len()
+          && target != index
           && is_sync_dep(
             graph,
             bundle_roots,
-            module,
+            &module,
             &module.dependencies[import.dep_index as usize],
             target,
           )
@@ -239,9 +313,13 @@ impl Splitter {
           reachable.union_rows(components[target.index()] as usize, row);
         }
       }
+      if partition.initializes {
+        self.initializers.insert(index, module);
+      } else {
+        self.parts.push(module);
+      }
     }
     self.nodes.extend(nodes);
-    self.parts.extend(modules);
     self.splits.insert(index, targets);
     Some(())
   }

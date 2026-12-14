@@ -154,7 +154,6 @@ impl Reachability {
             )
             .is_some()
         {
-          reachable_roots[component].clear();
           continue;
         }
         for &target in edges {
