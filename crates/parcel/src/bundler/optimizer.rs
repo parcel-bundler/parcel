@@ -1355,8 +1355,9 @@ impl<'m, 'a> Search<'m, 'a> {
     }
     let dropped = self.dropped.count_ones(..);
     let excess = state.excess - self.dropped.intersection_count(&self.pressured);
+    let source_undersized = model.undersized(source, size);
     let mut small = state.small;
-    if model.undersized(source, size) {
+    if source_undersized {
       small -= dropped;
     }
     let mut change = 0.0;
@@ -1371,8 +1372,11 @@ impl<'m, 'a> Search<'m, 'a> {
     }
     let k = state.consumers[source].count_ones();
     change += model.bundle_cost(size, state.rates[source], k - dropped) - state.costs[source];
-    // Accept a move only when it strictly reduces the remaining violations or
-    // strictly reduces cost; either alone qualifies, and neither can worsen.
+    // Growing a small host alone doesn't justify paying to copy a shared
+    // payload that already meets the minimum.
+    if change > COST_EPSILON && excess == state.excess && !source_undersized {
+      return None;
+    }
     let relief = (state.small + state.excess) - (small + excess);
     if relief == 0 && change >= -COST_EPSILON {
       return None;

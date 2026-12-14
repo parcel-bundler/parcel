@@ -131,8 +131,10 @@ seed. Set `JS_ORACLE_SEED` to run one seed or to choose the start of a range.
   bundle's consumer absorbs a copy while the lazy boundary remains.
 - Rank beneficial moves by total cost reduction. Rank unavoidable increases by
   cost per excess request or undersized bundle/context occurrence removed.
-- Accept a move only if it strictly reduces the remaining violations or
-  strictly reduces the cost, worsening neither. Cost-reducing merges rank ahead
+- A merge may increase estimated cost only if the source bundle is below
+  `minBundleSize` or the move reduces excess requests. Growing an undersized
+  host alone cannot justify an increase. A cost-neutral merge must still
+  reduce the remaining violations. Cost-reducing merges rank ahead
   of cost-increasing relief, so relief decisions see deduplicated sizes. With
   `compression: "none"` the wire curve is linear and only moves that
   deduplicate an asset can reduce cost, so beyond the limits only payloads
