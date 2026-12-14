@@ -1,9 +1,11 @@
 use std::{
+  cmp::Reverse,
   collections::{HashMap, HashSet},
   sync::OnceLock,
 };
 
 use fixedbitset::FixedBitSet;
+use indexmap::{IndexMap, IndexSet};
 
 use crate::{
   AssetFlags, AssetIndex, AssetTag, AssetType, BundleBehavior, BundleFlags, DependencyResolution,
@@ -172,6 +174,8 @@ pub struct BundleGraph<'a> {
   bundle_indices: OnceLock<HashMap<u64, u32>>,
   /// Each bundle's `context_closure`, computed on first use. Indexed by bundle index.
   context_closures: OnceLock<Vec<OnceLock<Box<[usize]>>>>,
+  /// Each React server bundle's `client_bundles`, computed on first use. Indexed by bundle index.
+  client_bundles: OnceLock<Vec<OnceLock<IndexSet<usize>>>>,
   bundle_environments: OnceLock<BundleEnvironments>,
   /// Assets that something outside the one bundle containing them may refer to by id (see
   /// `is_bundle_private`), computed on first use.
@@ -199,6 +203,7 @@ impl<'a> BundleGraph<'a> {
       asset_bundle_targets: OnceLock::new(),
       bundle_indices: OnceLock::new(),
       context_closures: OnceLock::new(),
+      client_bundles: OnceLock::new(),
       bundle_environments: OnceLock::new(),
       externally_referenced: OnceLock::new(),
       links: LinkTable::default(),
@@ -685,6 +690,45 @@ impl<'a> BundleGraph<'a> {
       }
 
       None
+    })
+  }
+
+  /// The React client bundles loaded along with a React server bundle, preferred first. Client
+  /// references in it should use the copies of modules in these bundles.
+  ///
+  /// A shared server bundle may reference no client bundles of its own. Its references are the same
+  /// for everything that loads it, so the client bundles most of those load come first.
+  pub fn client_bundles(&self, bundle_index: usize) -> &IndexSet<usize> {
+    self
+      .client_bundles
+      .get_or_init(|| (0..self.bundles.len()).map(|_| OnceLock::new()).collect())[bundle_index]
+      .get_or_init(|| {
+        let direct: IndexSet<usize> = self.referenced_client_bundles(bundle_index).collect();
+        if !direct.is_empty() || self.bundles[bundle_index].main_entry_asset.is_some() {
+          return direct;
+        }
+        let mut counts = IndexMap::<usize, usize>::new();
+        for (index, bundle) in self.bundles.iter().enumerate() {
+          if bundle.target.environment == Environment::ReactServer
+            && bundle.referenced_bundles.contains(&bundle_index)
+          {
+            for client in self.referenced_client_bundles(index) {
+              *counts.entry(client).or_default() += 1;
+            }
+          }
+        }
+        counts.sort_unstable_by_key(|&index, &count| (Reverse(count), self.bundles[index].id));
+        counts.into_keys().collect()
+      })
+  }
+
+  /// The React client JS bundles in the static closure of a bundle, including itself.
+  pub fn referenced_client_bundles(&self, bundle_index: usize) -> impl Iterator<Item = usize> + '_ {
+    self.referenced_bundles(bundle_index).filter(|&index| {
+      let bundle = &self.bundles[index];
+      bundle.ty == AssetType::Js
+        && bundle.target.environment == Environment::ReactClient
+        && bundle.bundle_behavior != BundleBehavior::Inline
     })
   }
 
