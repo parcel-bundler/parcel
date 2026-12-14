@@ -6,10 +6,12 @@
 use fixedbitset::FixedBitSet;
 use indexmap::IndexMap;
 use parcel_core::*;
+use rustc_hash::FxHashMap;
+use std::sync::OnceLock;
 
 use super::{
   RUNTIME_REQUIRE,
-  dependencies::is_async_bundle_dependency,
+  dependencies::{is_async_bundle_dependency, js_closure},
   runtime_name,
   synthetic::{AsyncRegistration, evaluate_async_expression, js_bundle_load_expression},
 };
@@ -110,6 +112,7 @@ pub(super) fn resolve_dependency(
   resolved_index: AssetIndex,
   bundle_index: Option<u32>,
   bundle_graph: &BundleGraph,
+  client_bundles: &ClientBundles,
 ) -> Result<Option<RscModule>, DiagnosticList> {
   if importer.target.flags.contains(EnvironmentFlags::IS_LIBRARY)
     || !matches!(
@@ -161,7 +164,8 @@ pub(super) fn resolve_dependency(
         dependency.loc.as_ref(),
       ));
     }
-    let bundles = client_reference_bundles(bundle_graph, resolved_index)?;
+    let bundles =
+      client_reference_bundles(bundle_graph, resolved_index, client_bundles, bundle_index)?;
     let is_async = dependency.priority == Priority::Lazy;
     // If this is an async boundary, inject CSS. JS for client components is
     // injected by prepareDestinationForModule in React.
@@ -254,6 +258,7 @@ pub(super) fn sync_boundary_bundles(bundle_graph: &BundleGraph, bundle: &Bundle)
   ) {
     return bundles;
   }
+  let client_bundles = ClientBundles::new(Some(bundle));
   for &asset_index in &bundle.assets {
     let asset = bundle_graph.asset_graph.asset(asset_index);
     for (dep_index, dep) in asset.dependencies.iter().enumerate() {
@@ -276,6 +281,7 @@ pub(super) fn sync_boundary_bundles(bundle_graph: &BundleGraph, bundle: &Bundle)
         resolved,
         Some(bundle_index),
         bundle_graph,
+        &client_bundles,
       ) {
         let target = target as usize;
         if bundle_graph.bundles[target].target.output_format != OutputFormat::Commonjs
@@ -418,6 +424,73 @@ fn runtime_asset(
   }
 }
 
+/// All synchronous client references emitted by one server bundle use the
+/// same placement. Build the asset lookup once, only for bundles that need it.
+pub(super) struct ClientBundles<'a> {
+  importer: Option<&'a Bundle>,
+  owners: OnceLock<FxHashMap<AssetIndex, usize>>,
+}
+
+impl<'a> ClientBundles<'a> {
+  pub(super) fn new(importer: Option<&'a Bundle>) -> Self {
+    Self {
+      importer,
+      owners: OnceLock::new(),
+    }
+  }
+}
+
+fn client_bundle_owners(
+  graph: &BundleGraph,
+  candidates: impl IntoIterator<Item = usize>,
+) -> FxHashMap<AssetIndex, usize> {
+  let mut owners = FxHashMap::default();
+  for i in candidates {
+    let bundle = &graph.bundles[i];
+    if bundle.ty == AssetType::Js
+      && bundle.target.environment == Environment::ReactClient
+      && bundle.bundle_behavior != BundleBehavior::Inline
+    {
+      for &asset in &bundle.assets {
+        owners.entry(asset).or_insert(i);
+      }
+    }
+  }
+  owners
+}
+
+/// Prefer the copies that the bundler placed in this loading group. A shared server
+/// bundle may have no references of its own. In that case prefer client bundles
+/// common to the groups loading it, since it emits one reference for all of them.
+fn client_bundle_candidates(graph: &BundleGraph, importer: Option<&Bundle>) -> Vec<usize> {
+  let Some(importer) = importer else {
+    return Vec::new();
+  };
+  let direct = js_closure(graph, importer);
+  if importer.main_entry_asset.is_some()
+    || direct
+      .iter()
+      .any(|&i| graph.bundles[i].target.environment == Environment::ReactClient)
+  {
+    return direct;
+  }
+  let mut counts = IndexMap::<usize, usize>::new();
+  for group in &graph.bundles {
+    if group.target.environment == Environment::ReactServer
+      && group
+        .referenced_bundles
+        .iter()
+        .any(|&i| graph.bundles[i].id == importer.id)
+    {
+      for i in js_closure(graph, group) {
+        *counts.entry(i).or_default() += 1;
+      }
+    }
+  }
+  counts.sort_unstable_by_key(|&i, &count| (std::cmp::Reverse(count), graph.bundles[i].id));
+  counts.into_keys().collect()
+}
+
 /// The bundles a client reference loads: the client JS bundles holding the client component and
 /// everything it synchronously imports, and the CSS bundles of the stylesheets they import. React
 /// requires the component as soon as these load, wherever the reference is rendered, e.g. after a
@@ -427,7 +500,25 @@ fn runtime_asset(
 fn client_reference_bundles(
   bundle_graph: &BundleGraph,
   client_component: AssetIndex,
+  client_bundles: &ClientBundles,
+  target: Option<u32>,
 ) -> Result<Vec<usize>, DiagnosticList> {
+  // Dynamic imports have their own group.
+  let dynamic;
+  let owners = if let Some(index) = target {
+    dynamic = client_bundle_owners(
+      bundle_graph,
+      bundle_graph.referenced_bundles(index as usize),
+    );
+    &dynamic
+  } else {
+    client_bundles.owners.get_or_init(|| {
+      client_bundle_owners(
+        bundle_graph,
+        client_bundle_candidates(bundle_graph, client_bundles.importer),
+      )
+    })
+  };
   let asset_graph = &bundle_graph.asset_graph;
   let environment = asset_graph.asset(client_component).target.environment;
   let mut modules = FixedBitSet::with_capacity(asset_graph.assets.len());
@@ -438,7 +529,13 @@ fn client_reference_bundles(
       continue;
     }
 
-    let Some(bundle_index) = bundle_graph.first_bundle_containing(asset_index) else {
+    // CSS and assets outside the group (e.g. available from an ancestor)
+    // still need to be included for independent client-side navigation.
+    let Some(bundle_index) = owners
+      .get(&asset_index)
+      .copied()
+      .or_else(|| bundle_graph.first_bundle_containing(asset_index))
+    else {
       return Err(DiagnosticList::from(Diagnostic::from_message(
         "React client reference asset was not included in a bundle".into(),
       )));
@@ -527,6 +624,7 @@ pub(super) fn client_reference_dependencies(
   bundle: &Bundle,
 ) -> Vec<usize> {
   let mut dependencies = Vec::new();
+  let client_bundles = ClientBundles::new(Some(bundle));
   for &asset_index in &bundle.assets {
     let asset = bundle_graph.asset_graph.asset(asset_index);
     for (dep_index, dep) in asset.dependencies.iter().enumerate() {
@@ -548,6 +646,7 @@ pub(super) fn client_reference_dependencies(
         resolved,
         bundle_index,
         bundle_graph,
+        &client_bundles,
       ) {
         dependencies.extend(import_map_dependencies(
           bundle_graph,
