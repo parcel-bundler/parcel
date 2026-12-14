@@ -86,4 +86,7 @@ fn split_module_ids_are_deterministic() {
   assert_deterministic("bundler/export-splitting", "index.js");
   assert_deterministic("bundler/export-splitting-shared", "index.js");
   assert_deterministic("bundler/export-splitting-locals", "index.js");
+  assert_deterministic("bundler/export-splitting-init", "index.js");
+  assert_deterministic("bundler/export-splitting-pure", "index.js");
+  assert_deterministic("react-server/export-splitting", "index.js");
 }

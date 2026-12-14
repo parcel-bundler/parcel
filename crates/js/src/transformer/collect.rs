@@ -6,7 +6,7 @@ use parcel_core::{
 };
 
 use swc_core::{
-  common::{DUMMY_SP, Mark, Span, SyntaxContext},
+  common::{DUMMY_SP, Mark, Span, SyntaxContext, comments::Comments},
   ecma::{
     ast::*,
     atoms::Atom as JsWord,
@@ -73,7 +73,7 @@ enum References {
   /// Only in the body of these top-level declarations, by index into `Collect::declarations`. Empty if
   /// it isn't referenced.
   Declarations(Vec<u32>),
-  /// Outside of top-level declarations, e.g. at the top level or in a class.
+  /// A write to the binding or a use outside the statements we can partition.
   Elsewhere,
 }
 
@@ -107,13 +107,15 @@ pub struct Collect {
   pub self_references: Vec<(JsWord, Option<JsWord>)>,
   /// Whether to find the exports whose declarations are the only code using each import (see
   /// `ImportedSymbol::owners`), which tree shaking removes when the exports aren't requested.
-  pub find_import_owners: bool,
+  find_import_owners: bool,
   pub bailouts: Option<Vec<Bailout>>,
   /// The static imports and top-level declarations, and where each is referenced (see
   /// `find_import_owners`).
   owned: HashMap<Id, Owned>,
-  /// The top-level declarations in `owned`, in the order they are numbered by `References`.
-  declarations: Vec<Id>,
+  /// Statements in lowered order. Expressions have no binding but still use imports.
+  declarations: Vec<Option<Id>>,
+  /// Statements that must run whenever the module is evaluated.
+  initialization: Vec<u32>,
   /// The top-level declaration being visited (see `owned`).
   declaration: Option<u32>,
   /// The export whose function is being visited (see `self_references`).
@@ -157,6 +159,7 @@ impl Collect {
       find_import_owners: false,
       owned: HashMap::new(),
       declarations: Vec::new(),
+      initialization: Vec::new(),
       declaration: None,
       export_owner: None,
       in_assign_target: false,
@@ -213,6 +216,7 @@ impl Collect {
       self_references,
       owned,
       declarations,
+      initialization,
       has_cjs_exports,
       ..
     } = self;
@@ -285,7 +289,7 @@ impl Collect {
     let declaration_indices: HashMap<&JsWord, usize> = declarations
       .iter()
       .enumerate()
-      .map(|(index, id)| (&id.0, index))
+      .filter_map(|(index, id)| id.as_ref().map(|id| (&id.0, index)))
       .collect();
     let mut declaration_exports: Vec<Vec<u32>> = vec![Vec::new(); declarations.len()];
     for (exported_name, export) in exports {
@@ -328,7 +332,13 @@ impl Collect {
     // an export using one of those declarations is requested.
     let mut graph = None;
     if find_import_owners {
-      if symbols.exports.len() > 1 && symbols.indirect.is_empty() && exports_all.is_empty() {
+      if symbols.exports.len() > 1
+        && symbols.indirect.is_empty()
+        && exports_all.is_empty()
+        && !owned
+          .values()
+          .any(|o| matches!(o.references, References::Elsewhere))
+      {
         graph = declaration_graph(
           body,
           &declarations,
@@ -336,12 +346,11 @@ impl Collect {
           symbols.exports.len(),
         );
       }
-      let (owners, dependencies) = declaration_owners(&owned, &declarations, declaration_exports);
-      if owners.iter().any(Option::is_none) {
-        // Reassignment or a use outside a movable declaration requires a live binding.
-        graph = None;
-      } else if let Some(graph) = &mut graph {
+      let (owners, dependencies) =
+        declaration_owners(&owned, &declarations, declaration_exports, &initialization);
+      if let Some(graph) = &mut graph {
         graph.dependencies = dependencies;
+        graph.initialization = initialization;
       }
       let mut needed = Vec::with_capacity(symbols.imports.len());
       for (import, local) in symbols.imports.iter_mut().zip(import_locals) {
@@ -364,14 +373,14 @@ impl Collect {
           }
           None => false,
         });
+        if (!owned_by_declarations || !import_owners.is_empty())
+          && let Some(graph) = &mut graph
+        {
+          graph.import_users.push(using.clone());
+        }
         if owned_by_declarations {
           import_owners.sort_unstable();
           import_owners.dedup();
-          if !import_owners.is_empty()
-            && let Some(graph) = &mut graph
-          {
-            graph.import_users.push(using.clone());
-          }
           needed.push(!import_owners.is_empty());
           import.owners = import_owners;
         } else {
@@ -449,18 +458,25 @@ impl Visit for Collect {
     self.in_module_this = true;
     self.in_top_level = true;
     self.in_function = false;
-    if self.find_import_owners {
-      self.find_owned(node);
-    }
     // Visit all imports first so that all imports are known when visiting the rest of the module
     for n in &node.body {
       if n.is_module_decl() {
         n.visit_with(self);
       }
     }
+    // Top-level expressions have no binding to look up, so match them in source order.
+    let mut next = 0;
     for n in &node.body {
       if !n.is_module_decl() {
+        if self.find_import_owners && matches!(n, ModuleItem::Stmt(Stmt::Expr(_))) {
+          while self.declarations[next].is_some() {
+            next += 1;
+          }
+          self.declaration = Some(next as u32);
+          next += 1;
+        }
         n.visit_with(self);
+        self.declaration = None;
       }
     }
     self.in_module_this = false;
@@ -734,6 +750,9 @@ impl Visit for Collect {
       DefaultDecl::Fn(function) => self.visit_declaration(&default_function_id(function), |this| {
         node.visit_children_with(this)
       }),
+      DefaultDecl::Class(ClassExpr {
+        ident: Some(name), ..
+      }) => self.visit_declaration(&id!(name), |this| node.visit_children_with(this)),
       _ => node.visit_children_with(self),
     }
   }
@@ -987,6 +1006,10 @@ impl Visit for Collect {
   }
 
   fn visit_fn_decl(&mut self, node: &FnDecl) {
+    self.visit_declaration(&id!(node.ident), |this| node.visit_children_with(this));
+  }
+
+  fn visit_class_decl(&mut self, node: &ClassDecl) {
     self.visit_declaration(&id!(node.ident), |this| node.visit_children_with(this));
   }
 
@@ -1337,7 +1360,8 @@ impl Collect {
 
   /// Records the module's static imports and numbers its top-level declarations, whose references
   /// `add_reference` then records (see `find_import_owners`).
-  fn find_owned(&mut self, module: &Module) {
+  pub fn find_owned(&mut self, module: &Module, comments: &super::ModuleComments) {
+    self.find_import_owners = true;
     for item in &module.body {
       let decl = match item {
         ModuleItem::ModuleDecl(ModuleDecl::Import(import)) => {
@@ -1362,22 +1386,105 @@ impl Collect {
           self.add_declaration(default_function_id(function));
           continue;
         }
+        ModuleItem::ModuleDecl(ModuleDecl::ExportDefaultDecl(ExportDefaultDecl {
+          decl: DefaultDecl::Class(class),
+          ..
+        })) => {
+          if let Some(name) = &class.ident {
+            self.add_class(name, &class.class);
+          }
+          continue;
+        }
+        ModuleItem::Stmt(Stmt::Expr(_)) => {
+          self.initialization.push(self.declarations.len() as u32);
+          self.declarations.push(None);
+          continue;
+        }
         ModuleItem::ModuleDecl(ModuleDecl::ExportDecl(ExportDecl { decl, .. }))
         | ModuleItem::Stmt(Stmt::Decl(decl)) => decl,
         _ => continue,
       };
       match decl {
         Decl::Fn(function) => self.add_declaration(id!(function.ident)),
+        Decl::Class(class) => self.add_class(&class.ident, &class.class),
         Decl::Var(var) => {
           for decl in &var.decls {
-            if let Some(id) = movable_binding(decl, var.kind) {
-              self.add_declaration(id);
+            if let Pat::Ident(name) = &decl.name
+              && let Some(init) = &decl.init
+            {
+              if !matches!(init.unwrap_parens(), Expr::Fn(_) | Expr::Arrow(_)) {
+                if var.kind != VarDeclKind::Const {
+                  continue;
+                }
+                if !self.pure_initializer(init, comments) {
+                  self.initialization.push(self.declarations.len() as u32);
+                }
+              }
+              self.add_declaration(id!(name.id));
             }
           }
         }
         _ => {}
       }
     }
+  }
+
+  /// A PURE annotation applies only to the invocation. Evaluating the callee,
+  /// arguments, spread iterators or computed keys can still run arbitrary code.
+  /// In particular, a single annotation cannot vouch for a whole call chain.
+  fn pure_initializer(&self, expr: &Expr, comments: &super::ModuleComments) -> bool {
+    // A local declared later might still be in the temporal dead zone.
+    let direct = |expr: &Expr| {
+      matches!(expr.unwrap_parens(), Expr::Ident(id)
+    if is_unresolved(id, self.unresolved_mark) || self.owned.contains_key(&id!(id)))
+    };
+    let args = match expr.unwrap_parens() {
+      Expr::Lit(_) | Expr::Fn(_) | Expr::Arrow(_) => return true,
+      Expr::Call(call)
+        if comments.has_flag(call.span.lo, "PURE")
+          && matches!(&call.callee, Callee::Expr(callee) if direct(callee)) =>
+      {
+        &call.args
+      }
+      Expr::New(new) if comments.has_flag(new.span.lo, "PURE") && direct(&new.callee) => {
+        let Some(args) = &new.args else { return true };
+        args
+      }
+      Expr::Array(a) => {
+        return maybe_grow_default(|| {
+          a.elems
+            .iter()
+            .flatten()
+            .all(|e| e.spread.is_none() && self.pure_initializer(&e.expr, comments))
+        });
+      }
+      Expr::Object(o) => {
+        return maybe_grow_default(|| {
+          o.props.iter().all(|p| {
+            let PropOrSpread::Prop(prop) = p else {
+              return false;
+            };
+            let Prop::KeyValue(kv) = &**prop else {
+              return false;
+            };
+            !matches!(kv.key, PropName::Computed(_)) && self.pure_initializer(&kv.value, comments)
+          })
+        });
+      }
+      _ => return false,
+    };
+    maybe_grow_default(|| {
+      args
+        .iter()
+        .all(|arg| arg.spread.is_none() && self.pure_initializer(&arg.expr, comments))
+    })
+  }
+
+  fn add_class(&mut self, name: &Ident, class: &Class) {
+    if !pure_class(class) {
+      self.initialization.push(self.declarations.len() as u32);
+    }
+    self.add_declaration(id!(name));
   }
 
   fn add_declaration(&mut self, id: Id) {
@@ -1388,7 +1495,7 @@ impl Collect {
         references: References::Declarations(Vec::new()),
       },
     );
-    self.declarations.push(id);
+    self.declarations.push(Some(id));
   }
 
   /// Records a reference to a binding: the binding is used, and if it is in `owned`, where.
@@ -1419,19 +1526,13 @@ impl Collect {
     }
   }
 
-  /// Only function initializers can contain references among the movable initializers.
   fn visit_declarator(&mut self, decl: &VarDeclarator, visit: impl FnOnce(&mut Self)) {
-    match &decl.name {
-      Pat::Ident(name)
-        if self.declaration.is_none()
-          && decl
-            .init
-            .as_deref()
-            .is_some_and(|init| matches!(init.unwrap_parens(), Expr::Fn(_) | Expr::Arrow(_))) =>
-      {
-        self.visit_declaration(&id!(name.id), visit)
-      }
-      _ => visit(self),
+    if let Pat::Ident(name) = &decl.name
+      && self.declaration.is_none()
+    {
+      self.visit_declaration(&id!(name.id), visit)
+    } else {
+      visit(self)
     }
   }
 
@@ -1473,12 +1574,13 @@ impl Collect {
 pub struct DeclarationGraph {
   pub exports: Vec<u32>,
   pub dependencies: Vec<Vec<u32>>,
+  pub initialization: Vec<u32>,
   pub(crate) import_users: Vec<Vec<u32>>,
 }
 
 fn declaration_graph(
   body: &[ModuleItem],
-  declarations: &[Id],
+  declarations: &[Option<Id>],
   declaration_exports: &[Vec<u32>],
   export_count: usize,
 ) -> Option<Box<DeclarationGraph>> {
@@ -1487,11 +1589,18 @@ fn declaration_graph(
     return None;
   }
   for (item, id) in body.iter().zip(declarations) {
+    let Some(id) = id else {
+      if !matches!(item, ModuleItem::Stmt(Stmt::Expr(_))) {
+        return None;
+      }
+      continue;
+    };
     let binding = match item {
       ModuleItem::Stmt(Stmt::Decl(Decl::Fn(f))) if f.function.decorators.is_empty() => id!(f.ident),
       ModuleItem::Stmt(Stmt::Decl(Decl::Var(v))) if v.decls.len() == 1 => {
-        movable_binding(&v.decls[0], v.kind)?
+        id!(v.decls[0].name.as_ident()?.id)
       }
+      ModuleItem::Stmt(Stmt::Decl(Decl::Class(c))) => id!(c.ident),
       _ => return None,
     };
     if &binding != id {
@@ -1509,6 +1618,7 @@ fn declaration_graph(
   }
   Some(Box::new(DeclarationGraph {
     dependencies: Vec::new(),
+    initialization: Vec::new(),
     exports,
     import_users: Vec::new(),
   }))
@@ -1518,13 +1628,18 @@ fn declaration_graph(
 /// reference it, transitively. None if something else references it, so it is always kept.
 fn declaration_owners(
   owned: &HashMap<Id, Owned>,
-  declarations: &[Id],
+  declarations: &[Option<Id>],
   declaration_exports: Vec<Vec<u32>>,
+  initialization: &[u32],
 ) -> (Vec<Option<Vec<u32>>>, Vec<Vec<u32>>) {
   // Reverse the use lists to follow references from each declaration.
   let mut referenced: Vec<Vec<u32>> = vec![Vec::new(); declarations.len()];
   let mut owners: Vec<Option<Vec<u32>>> = declaration_exports.into_iter().map(Some).collect();
+  for &stmt in initialization {
+    owners[stmt as usize] = None;
+  }
   for (decl, id) in declarations.iter().enumerate() {
+    let Some(id) = id else { continue };
     match &owned[id].references {
       References::Declarations(referencing) => {
         for &by in referencing {
@@ -1539,6 +1654,9 @@ fn declaration_owners(
 
   let mut queue: Vec<u32> = (0..declarations.len() as u32).collect();
   while let Some(by) = queue.pop() {
+    if referenced[by as usize].is_empty() {
+      continue;
+    }
     let by_owners = owners[by as usize].clone();
     for &decl in &referenced[by as usize] {
       let changed = match (&by_owners, &mut owners[decl as usize]) {
@@ -1563,41 +1681,23 @@ fn declaration_owners(
   (owners, referenced)
 }
 
-/// Function bodies run later. Eager initializers must be safe to evaluate independently,
-/// including when an otherwise unused part is omitted. Exclude reads, computed keys,
-/// spreads and calls, which can throw, observe a TDZ or invoke user code.
-fn movable_binding(decl: &VarDeclarator, kind: VarDeclKind) -> Option<Id> {
-  let Pat::Ident(name) = &decl.name else {
-    return None;
-  };
-  let init = decl.init.as_deref()?.unwrap_parens();
-  (matches!(init, Expr::Fn(_) | Expr::Arrow(_))
-    || (kind == VarDeclKind::Const && literal_initializer(init)))
-  .then(|| id!(name.id))
-}
-
-fn literal_initializer(expr: &Expr) -> bool {
-  match expr.unwrap_parens() {
-    Expr::Lit(_) => true,
-    Expr::Array(a) => maybe_grow_default(|| {
-      a.elems
-        .iter()
-        .flatten()
-        .all(|e| e.spread.is_none() && literal_initializer(&e.expr))
-    }),
-    Expr::Object(o) => maybe_grow_default(|| {
-      o.props.iter().all(|p| {
-        let PropOrSpread::Prop(prop) = p else {
-          return false;
-        };
-        let Prop::KeyValue(kv) = &**prop else {
-          return false;
-        };
-        !matches!(kv.key, PropName::Computed(_)) && literal_initializer(&kv.value)
-      })
-    }),
-    _ => false,
-  }
+/// Methods and instance initializers run later. Extends, decorators, computed
+/// keys, static fields and static blocks can execute during class evaluation.
+fn pure_class(class: &Class) -> bool {
+  class.super_class.is_none()
+    && class.decorators.is_empty()
+    && class.body.iter().all(|member| match member {
+      ClassMember::Constructor(_) | ClassMember::Empty(_) => true,
+      ClassMember::Method(m) => {
+        !matches!(m.key, PropName::Computed(_)) && m.function.decorators.is_empty()
+      }
+      ClassMember::PrivateMethod(m) => m.function.decorators.is_empty(),
+      ClassMember::ClassProp(p) => {
+        !p.is_static && !matches!(p.key, PropName::Computed(_)) && p.decorators.is_empty()
+      }
+      ClassMember::PrivateProp(p) => !p.is_static && p.decorators.is_empty(),
+      _ => false,
+    })
 }
 
 /// The binding of an exported default function, or for `export default function () {}`, which
@@ -1895,7 +1995,7 @@ mod tests {
         false,
         true,
       );
-      collect.find_import_owners = true;
+      collect.find_owned(&module, &Default::default());
       module.visit_with(&mut collect);
       collect.into_symbols(|_| 0)
     });
@@ -1985,12 +2085,26 @@ mod tests {
   }
 
   #[test]
+  fn imports_used_by_class_methods() {
+    assert_eq!(
+      import_owners("import {a} from 'x'; export class C { m() { return a; } }"),
+      expected_owners(&[("a", &["C"])])
+    );
+    assert_eq!(
+      import_owners(
+        "import {a} from 'x'; function f() { return a; } export class C { m() { return f(); } }"
+      ),
+      expected_owners(&[("a", &["C"])])
+    );
+  }
+
+  #[test]
   fn imports_used_otherwise() {
     for code in [
       // Used at the top level, or by something other than a function.
       "import {a} from 'x'; export function f() { return a; } console.log(a);",
       "import {a} from 'x'; export const f = a;",
-      "import {a} from 'x'; export class C { m() { return a; } }",
+      "import {a} from 'x'; export class C { static field = a; }",
       // The function is referenced elsewhere, so it isn't removed with its export.
       "import {a} from 'x'; export function f() { return a; } f.displayName = 'f';",
       "import {a} from 'x'; export let f = () => a; f = null;",
@@ -1999,7 +2113,7 @@ mod tests {
       "import {a} from 'x'; export function f() { return a; } setTimeout(f);",
       // So are the functions it references.
       "import {a} from 'x'; function f() { return a; } export function g() { return f(); } g();",
-      "import {a} from 'x'; function f() { return a; } export class C { m() { return f(); } }",
+      "import {a} from 'x'; function f() { return a; } export class C { static { f() } }",
       // Not JavaScript evaluated by the module.
       "import a from 'x' with {type: 'url'}; export function f() { return a; }",
       // References can't be found statically.
@@ -2033,7 +2147,7 @@ mod tests {
         false,
         true,
       );
-      collect.find_import_owners = true;
+      collect.find_owned(&module, &Default::default());
       module.visit_with(&mut collect);
       collect.into_symbols(|_| 0)
     });

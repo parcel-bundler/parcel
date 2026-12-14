@@ -2883,24 +2883,61 @@ fn split_exports_follow_edits_and_rejoin() {
     assert!(page.contains("second-only") && !page.contains("prefix"));
   }
 
-  // Initializers that can throw or run user code, mutable bindings and
-  // mutually recursive functions must not be separated.
+  // Effects stay in the entry even when they do not provide a binding.
+  for effect in [
+    "sideEffect('once');",
+    "const x = sideEffect('once');",
+    "const x = {[sideEffect('once')]: true};",
+    "const x = /*#__PURE__*/ make(sideEffect('once'));",
+    "const x = /*@__PURE__*/ make(...sideEffect('once'));",
+    "class X { static { sideEffect('once') } }",
+  ] {
+    test.change(
+      &[("/project/route.js", &format!("{effect} {initial}"))],
+      &[],
+    );
+    let entry = test.output("/project/dist/index.js");
+    assert!(
+      entry.contains("once") && !entry.contains("second-only"),
+      "{effect}: {entry}"
+    );
+    let page = test.output(&test.find_output("page-"));
+    assert!(page.contains("second-only") && !page.contains("once"));
+  }
+  // Adding or removing the annotation changes when the factory must execute.
+  for annotation in ["", "/*#__PURE__*/", "/*@__PURE__*/", ""] {
+    let code = format!(
+      "export function a() {{ return 'first-only' }} export const b = {annotation} make('second-only');"
+    );
+    test.change(&[("/project/route.js", &code)], &[]);
+    assert_eq!(
+      test
+        .output("/project/dist/index.js")
+        .contains("second-only"),
+      annotation.is_empty()
+    );
+    assert_eq!(
+      test
+        .output(&test.find_output("page-"))
+        .contains("second-only"),
+      !annotation.is_empty()
+    );
+  }
+
+  // A PURE comment cannot make a call chain, getter or TDZ read safe to move.
+  // Mutable bindings and mutually recursive functions must also stay together.
   for atomic in [
-    &format!("sideEffect('once'); {initial}"),
-    &format!("const x = sideEffect('once'); {initial}"),
-    &format!("const x = {{[sideEffect('key')]: true}}; {initial}"),
-    &format!("const x = y; const y = 1; {initial}"),
+    "export function a() {} export const b = /*#__PURE__*/ make().handler('second-only');",
+    "export function a() {} export const b = /*#__PURE__*/ object.method('second-only');",
+    "export function a() {} export const b = /*#__PURE__*/ make('second-only'); const make = value => () => value;",
     "const n = 0; export function a() { return n++ } export function b() { return n + 'second-only' }",
     "function f() {} export function a() { f = () => {} } export function b() { return f() + 'second-only' }",
     "let n = 0; export function a() { return n++ } export function b() { return n + 'second-only' }",
     "export function a() { return b() } export function b() { return 'second-only' + a() }",
   ] {
     test.change(&[("/project/route.js", atomic)], &[]);
-    assert!(
-      test
-        .output("/project/dist/index.js")
-        .contains("second-only")
-    );
+    let entry = test.output("/project/dist/index.js");
+    assert!(entry.contains("second-only"), "{atomic}: {entry}");
   }
   test.change(&[("/project/route.js", initial)], &[]);
   test.change(

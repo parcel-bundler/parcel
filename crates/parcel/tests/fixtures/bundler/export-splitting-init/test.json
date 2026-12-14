@@ -1,0 +1,19 @@
+{
+  "description": "A bare import and both lazy routes share ordered module initialization",
+  "input": "index.js",
+  "options": {"mode": "production", "config": ".parcelrc"},
+  "bundles": [
+    {
+      "assets": ["factory.js", "index.js", "route.js", "setup.js"],
+      "contains": ["shared state"],
+      "notContains": ["left only", "right only"]
+    },
+    {"assets": ["left.js", "route.js"], "contains": ["left only"], "notContains": ["shared state", "right only"]},
+    {"assets": ["right.js", "route.js"], "contains": ["right only"], "notContains": ["shared state", "left only"]}
+  ],
+  "output": [
+    ["setup", "factory", "start", "shared state", "field", "end"],
+    "left only", "right only", true,
+    ["setup", "factory", "start", "shared state", "field", "end"]
+  ]
+}

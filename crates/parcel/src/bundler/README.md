@@ -39,25 +39,41 @@ eagerly loaded. Their constant byte costs do not affect JS merge comparisons.
 
 ## Splitting JavaScript exports
 
-Optimized production applications can split a shared ES module containing
-only function declarations and simple function-valued bindings. For example,
-two lazy routes can import different functions from the same file. Each route
-gets the functions it uses, while a function needed by both can be shared.
-The normal consolidation rules still apply.
+Optimized applications can split a shared ES module when different loading
+roots use different exports. For example, a framework can emit the following
+code after transforming a route for the client.
 
-The transformer groups functions connected by local references, including
-references to private helpers. The bundler visits shared acyclic modules in
-importer-first order and unions the reaching roots of the imports of each
-group. Groups with identical root sets form one synthetic module per source.
-Imports resolve directly to these modules, including through static re-exports.
-A second reachability pass places their dependencies before availability and
-internalization run.
+```js
+import {createReference} from './rpc';
 
-This prototype keeps loading roots, manual bundles, modules with observable
-namespace objects, and modules with top-level effects intact. Imports in a
-split module must be static, tracked by export, and marked side-effect-free.
-Splitting is an optimization. A framework that needs to prohibit client access
-to server code must enforce that separately.
+registerRoute('profile');
+export const save = /*#__PURE__*/ createReference('save');
+export function View() { return 'Profile'; }
+```
+
+A route that imports only `View` still runs `registerRoute`. The call to
+`createReference` can move with `save`. Its import can move too if evaluating
+`./rpc` has no side effects. Both `/*#__PURE__*/` and `/*@__PURE__*/` apply
+to a direct call or constructor invocation. Parcel checks the arguments
+separately. A single annotation on a method chain doesn't establish that
+evaluating the receiver and reading the method are safe.
+
+The transformer records references between top-level statements and the
+imports each statement reads. During reachability analysis, the bundler
+propagates each export's roots to the declarations it uses, including private
+helpers. Recursive declarations converge on the same roots. Statements with
+identical root sets share a part. The normal consolidation rules still apply.
+
+The initialization part keeps the original module's identity. It evaluates
+effectful imports and top-level statements in source order, including class
+static blocks and unannotated calls. Every other part depends on it, so bare
+imports and named imports share one initialization. Functions, simple classes
+and immutable values can move independently when safe.
+
+Loading roots, manual bundles, modules in dependency cycles, observed
+namespaces, and unsupported syntax stay intact. Splitting works within each
+environment, including ordinary modules in React Server Component builds.
+Frameworks still handle RPC transforms and enforce client/server access rules.
 
 ## Policy
 
@@ -225,10 +241,15 @@ it. Given those roots, request, byte, violation, and cost changes follow from
 the source and hosts alone. Evaluating a candidate touches a few consumer
 bitsets per host and parent, and does not copy the layout.
 
-After each accepted move the state is rebuilt from the layout: a bitset
-reachability matrix over live bundles, computed in one pass by Tarjan's
-algorithm (a component's closure is the union of its members and the
-finished closures of their successors), then parents and per-bundle costs.
+When a leaf bundle moves and redirects add no new edges, only paths ending
+at that leaf can change. A reverse walk from the leaf through its remaining
+parents updates one column of the reachability matrix. This case is common
+when consolidating small parts of split modules.
+
+Other moves rebuild reachability over live bundles in one pass with Tarjan's
+algorithm. Each component's closure is the union of its members and the
+finished closures of their successors. The optimizer then rebuilds parent
+lists and per-bundle costs.
 The move's hosts are re-measured and the source's consumer set is re-read
 from the root rows; nothing else changes (see above), so the full consumer
 transposition and per-root byte totals run only for a from-scratch state and

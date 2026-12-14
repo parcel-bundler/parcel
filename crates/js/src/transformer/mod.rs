@@ -828,7 +828,7 @@ pub fn transform_to_ast(
           // exports' functions. Libraries keep every function. Directives only matter in React
           // environments, where they become client and server references whose exports are looked
           // up by name at runtime.
-          collect.find_import_owners = config.minify()
+          if config.minify()
             && !config.is_library()
             && !(matches!(
               config.environment(),
@@ -838,7 +838,10 @@ pub fn transform_to_ast(
                 directive.as_str(),
                 "use client" | "use server" | "use client-entry" | "use server-entry"
               )
-            }));
+            }))
+          {
+            collect.find_owned(&module, &comments);
+          }
           module.visit_with(&mut collect);
           if let Some(bailouts) = &collect.bailouts {
             result.bailouts.extend(

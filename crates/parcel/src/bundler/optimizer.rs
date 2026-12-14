@@ -8,9 +8,9 @@
 //! (`Search::assess`): hosts only receive payloads their consumers already load
 //! and parents are only redirected to hosts their consumers already load, so
 //! the only closure change a move can make is removing the source from some
-//! roots. The full state is rebuilt from the layout after each accepted move,
-//! and candidates wait in a lazily re-verified priority queue rather than
-//! being re-enumerated every round.
+//! roots. Moving a leaf often changes only its own reachability column.
+//! Candidates wait in a lazily re-verified priority queue rather than being
+//! re-enumerated every round.
 
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
@@ -119,7 +119,7 @@ impl Layout {
   }
 }
 
-/// Everything derived from a layout. Rebuilt in full after each accepted move.
+/// Everything derived from a layout, updated after each accepted move.
 #[derive(Clone)]
 struct State {
   /// Root indices whose eager loading closure includes each bundle.
@@ -211,8 +211,8 @@ impl State {
     self.rates[b] = rate;
   }
 
-  /// Evaluate a layout, reusing this state's storage. Runs once per accepted
-  /// move and, from scratch, is the test oracle for `Search::assess`.
+  /// Evaluate a layout, reusing this state's storage. The from-scratch
+  /// calculation is also the test oracle for `Search::assess`.
   ///
   /// After a move, `changed` names its source and hosts: only the hosts'
   /// contents changed, and only the source's consumer set changed (see
@@ -899,6 +899,13 @@ impl<'m, 'a> Search<'m, 'a> {
   fn commit(&mut self, source: usize, hosts: &[usize], assessment: &Assessment) {
     let old_consumers = self.state.consumers[source].to_owned();
     let old_references = self.layout.references[source].clone();
+    // A leaf adds no outgoing edges to its hosts. When the redirects
+    // introduce no new edges either, only paths ending at source can change.
+    let only_removals = old_references.is_empty()
+      && self.state.loads[source].is_empty()
+      && assessment.redirects.iter().all(|&(parent, target)| {
+        parent == target || self.layout.references[parent].contains(&target)
+      });
     apply(
       &mut self.layout,
       &mut self.members,
@@ -907,12 +914,19 @@ impl<'m, 'a> Search<'m, 'a> {
       &assessment.redirects,
       assessment.alive,
     );
-    self
-      .state
-      .rebuild(self.model, &self.layout, Some((source, hosts)));
+    if only_removals {
+      self.update_leaf(source, hosts, assessment.accepted.as_ref().unwrap());
+    } else {
+      self
+        .state
+        .rebuild(self.model, &self.layout, Some((source, hosts)));
+    }
     #[cfg(debug_assertions)]
     {
       let fresh = self.model.state(&self.layout);
+      debug_assert_eq!(self.state.reach, fresh.reach);
+      debug_assert_eq!(self.state.ref_parents, fresh.ref_parents);
+      debug_assert_eq!(self.state.load_parents, fresh.load_parents);
       debug_assert_eq!(self.state.consumers, fresh.consumers);
       debug_assert_eq!(self.state.requests, fresh.requests);
       debug_assert_eq!(self.state.sizes, fresh.sizes);
@@ -951,6 +965,48 @@ impl<'m, 'a> Search<'m, 'a> {
         self.regenerate(b);
       }
     }
+  }
+
+  /// Refresh the leaf's column by walking its remaining parents backwards.
+  /// A parent whose direct edge was removed may still reach it transitively.
+  fn update_leaf(&mut self, source: usize, hosts: &[usize], verdict: &Verdict) {
+    let state = &mut self.state;
+    state.ref_parents[source].retain(|&p| self.layout.references[p].contains(&source));
+    state.row.clear();
+    state.pending.clear();
+    if self.layout.live.contains(source) {
+      state.row.insert(source);
+      state.pending.push(source);
+    }
+    while let Some(b) = state.pending.pop() {
+      for &p in state.ref_parents[b].iter().chain(&state.load_parents[b]) {
+        if !state.row.put(p) {
+          state.pending.push(p);
+        }
+      }
+    }
+    for b in 0..state.reach.rows() {
+      state.reach.set(b, source, state.row.contains(b));
+    }
+
+    // assess just computed the exact set of roots losing this request.
+    state.consumers[source].difference_with(self.dropped.bits());
+    for r in self.dropped.ones() {
+      state.requests[r] -= 1;
+    }
+    for &host in hosts {
+      state.measure(self.model, &self.layout, host);
+    }
+    for b in std::iter::once(source).chain(hosts.iter().copied()) {
+      state.costs[b] = self.model.bundle_cost(
+        state.sizes[b],
+        state.rates[b],
+        state.consumers[b].count_ones(),
+      );
+    }
+    state.small = verdict.small;
+    state.excess = verdict.excess;
+    state.cost = state.costs.iter().sum();
   }
 
   fn refresh(&mut self) {

@@ -1,0 +1,10 @@
+{
+  "description": "Move an annotated factory call with its export while preserving effects in arguments",
+  "input": "index.js",
+  "options": {"mode": "production", "config": ".parcelrc"},
+  "bundles": [
+    {"assets": ["index.js", "route.js", "route.js"], "contains": ["view only", "argument"], "notContains": ["action only", "token only", "unused factory", "unused import"]},
+    {"assets": ["factory.js", "page.js", "route.js"], "contains": ["action only", "token only"], "notContains": ["view only", "argument", "unused factory", "unused import"]}
+  ],
+  "output": ["view only", ["action only", "token only"], ["argument"]]
+}
