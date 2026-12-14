@@ -116,6 +116,8 @@ pub struct Collect {
   declarations: Vec<Option<Id>>,
   /// Statements that must run whenever the module is evaluated.
   initialization: Vec<u32>,
+  /// Local PURE callees and the initializers that invoke them.
+  pure_calls: HashMap<u32, Vec<u32>>,
   /// The top-level declaration being visited (see `owned`).
   declaration: Option<u32>,
   /// The export whose function is being visited (see `self_references`).
@@ -160,6 +162,7 @@ impl Collect {
       owned: HashMap::new(),
       declarations: Vec::new(),
       initialization: Vec::new(),
+      pure_calls: HashMap::new(),
       declaration: None,
       export_owner: None,
       in_assign_target: false,
@@ -1432,11 +1435,23 @@ impl Collect {
   /// A PURE annotation applies only to the invocation. Evaluating the callee,
   /// arguments, spread iterators or computed keys can still run arbitrary code.
   /// In particular, a single annotation cannot vouch for a whole call chain.
-  fn pure_initializer(&self, expr: &Expr, comments: &super::ModuleComments) -> bool {
+  fn pure_initializer(&mut self, expr: &Expr, comments: &super::ModuleComments) -> bool {
     // A local declared later might still be in the temporal dead zone.
-    let direct = |expr: &Expr| {
-      matches!(expr.unwrap_parens(), Expr::Ident(id)
-    if is_unresolved(id, self.unresolved_mark) || self.owned.contains_key(&id!(id)))
+    let mut direct = |expr: &Expr| {
+      let Expr::Ident(id) = expr.unwrap_parens() else {
+        return false;
+      };
+      let Some(binding) = self.owned.get(&id!(id)) else {
+        return is_unresolved(id, self.unresolved_mark);
+      };
+      if let Some(callee) = binding.declaration {
+        self
+          .pure_calls
+          .entry(callee)
+          .or_default()
+          .push(self.declarations.len() as u32);
+      }
+      true
     };
     let args = match expr.unwrap_parens() {
       Expr::Lit(_) | Expr::Fn(_) | Expr::Arrow(_) => return true,
@@ -1500,7 +1515,20 @@ impl Collect {
 
   /// Records a reference to a binding: the binding is used, and if it is in `owned`, where.
   fn add_reference(&mut self, id: Id) {
-    if let Some(owned) = self.owned.get_mut(&id) {
+    let binding = self.owned.get_mut(&id);
+    // A side-effect-free call can still snapshot mutable state. If its local
+    // callee closes over another binding, keep the call in source order.
+    if !self.pure_calls.is_empty()
+      && let Some(decl) = self.declaration
+      && (binding
+        .as_ref()
+        .is_some_and(|b| b.declaration != Some(decl))
+        || id.1.outer() == self.unresolved_mark)
+      && let Some(calls) = self.pure_calls.remove(&decl)
+    {
+      self.initialization.extend(calls);
+    }
+    if let Some(owned) = binding {
       match (&mut owned.references, self.declaration) {
         (References::Declarations(declarations), Some(decl)) => {
           if !declarations.contains(&decl) {

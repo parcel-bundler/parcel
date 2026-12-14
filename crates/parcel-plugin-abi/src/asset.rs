@@ -53,7 +53,7 @@ assert_flag_values! {
     IS_HTML_TAG => PARCEL_ASSET_IS_HTML_TAG,
     IS_ESM => PARCEL_ASSET_IS_ESM,
   }
-  ignored = [AUTOMATIC_JSX_RUNTIME, HAS_TOP_LEVEL_AWAIT, SPLIT, HAS_SPLIT_IMPORTS];
+  ignored = [AUTOMATIC_JSX_RUNTIME, HAS_TOP_LEVEL_AWAIT, SPLIT, HAS_SPLIT_IMPORTS, SPLIT_PART];
 }
 
 // ── Content ───────────────────────────────────────────────────────────────────

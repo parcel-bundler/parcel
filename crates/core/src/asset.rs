@@ -348,6 +348,8 @@ bitflags! {
     const SPLIT = 1 << 15;
     /// Some imports resolve to synthetic parts with no source dependency of their own.
     const HAS_SPLIT_IMPORTS = 1 << 16;
+    /// An acyclic part of a split module, with immutable export bindings.
+    const SPLIT_PART = 1 << 17;
   }
 }
 

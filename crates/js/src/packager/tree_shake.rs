@@ -71,6 +71,7 @@ fn number_expr(value: u32) -> Expr {
 #[derive(Debug)]
 pub enum ResolvedSymbol<'a> {
   EsmDefault,
+  Split(&'a str),
   Symbol(&'a str),
 }
 
@@ -81,7 +82,7 @@ impl<'a> serde::Serialize for ResolvedSymbol<'a> {
   {
     match self {
       ResolvedSymbol::EsmDefault => "default".serialize(serializer),
-      ResolvedSymbol::Symbol(s) => s.serialize(serializer),
+      ResolvedSymbol::Split(s) | ResolvedSymbol::Symbol(s) => s.serialize(serializer),
     }
   }
 }
@@ -748,48 +749,51 @@ impl<'a> VisitMut for TreeShake<'a> {
                 props: symbols
                   .iter()
                   .map(|(key, id, exp)| {
-                    let prop = if matches!(exp, ResolvedSymbol::Symbol(exp) if *exp == "*") {
+                    let key = || PropName::Str((*key).into());
+                    let value = |expr| {
                       Prop::KeyValue(KeyValueProp {
-                        key: PropName::Str((*key).into()),
-                        value: Box::new(self.require_call(id)),
+                        key: key(),
+                        value: Box::new(expr),
                       })
-                    } else {
+                    };
+                    let getter = |stmts| {
                       Prop::Getter(GetterProp {
                         span: DUMMY_SP,
-                        key: PropName::Str((*key).into()),
+                        key: key(),
                         function: Box::new(Function {
                           body: Some(FunctionBody {
-                            stmts: match exp {
-                              ResolvedSymbol::EsmDefault => {
-                                vec![quote!(
-                                  "return $required.default;" as Stmt,
-                                  required: Expr = self.require_call(id),
-                                )]
-                              }
-                              ResolvedSymbol::Symbol(exp) if *exp == "default" => {
-                                vec![
-                                  quote!(
-                                    "var m = $required;" as Stmt,
-                                    required: Expr = self.require_call(id),
-                                  ),
-                                  quote!("return m.__esModule ? m.default : m;" as Stmt),
-                                ]
-                              }
-                              ResolvedSymbol::Symbol(exp) => {
-                                vec![quote!(
-                                  "return $required[$exp];" as Stmt,
-                                  required: Expr = self.require_call(id),
-                                  exp: Expr = (*exp).into()
-                                )]
-                              }
-                            },
+                            stmts,
                             ..Default::default()
                           }),
                           ..Default::default()
                         }),
                       })
                     };
-
+                    let required = self.require_call(id);
+                    let prop = match exp {
+                      // A getter alone would delay initialization until the first
+                      // read, after subsequent static imports. Synchronous parts
+                      // publish immutable bindings, so read them immediately.
+                      ResolvedSymbol::Split(name) => value(quote!(
+                        "$required[$name]" as Expr,
+                        required: Expr = required,
+                        name: Expr = (*name).into()
+                      )),
+                      ResolvedSymbol::Symbol("*") => value(required),
+                      ResolvedSymbol::EsmDefault => getter(vec![quote!(
+                        "return $required.default;" as Stmt,
+                        required: Expr = required,
+                      )]),
+                      ResolvedSymbol::Symbol("default") => getter(vec![
+                        quote!("var m = $required;" as Stmt, required: Expr = required),
+                        quote!("return m.__esModule ? m.default : m;" as Stmt),
+                      ]),
+                      ResolvedSymbol::Symbol(exp) => getter(vec![quote!(
+                        "return $required[$exp];" as Stmt,
+                        required: Expr = required,
+                        exp: Expr = (*exp).into()
+                      )]),
+                    };
                     PropOrSpread::Prop(Box::new(prop))
                   })
                   .collect(),
