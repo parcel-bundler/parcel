@@ -950,6 +950,15 @@ typedef struct ResolveResult {
    * `parcel_asset_resolve()`. Check `PARCEL_HAS_FIELD(result, tags)` before writing it.
    */
   struct Buffer tags;
+  /**
+   * Whether the resolver generates the asset's contents itself, with `parcel_plugin_load()`,
+   * when the asset is transformed: a virtual module. `file_path` then only names it, as with
+   * `code`, but unlike `code` the contents are generated once however many dependencies resolve
+   * to it, and the files read generating them invalidate only the asset, not the assets with
+   * those dependencies. Can't be combined with `code`. Parcel never sets it in
+   * `parcel_asset_resolve()`. Check `PARCEL_HAS_FIELD(result, load)` before writing it.
+   */
+  bool load;
 } ResolveResult;
 
 /**
@@ -1586,6 +1595,42 @@ typedef void (*ParcelPluginResolveFn)(Dependency dependency,
                                       struct ResolveResult *result,
                                       void *state,
                                       struct DiagnosticOptions *diagnostic);
+
+/**
+ * The arguments of `parcel_plugin_load()`. Parcel allocates it and sets `size` to
+ * `sizeof(LoadArgs)` as Parcel was built. Fields may be appended in later versions: check one
+ * with `PARCEL_HAS_FIELD()` before reading it, unless it is in the first layout (through
+ * `options`). Everything it points to is valid only until `parcel_plugin_load()` returns.
+ */
+typedef struct LoadArgs {
+  /**
+   * `sizeof(LoadArgs)` as Parcel was built. Always the first member.
+   */
+  uintptr_t size;
+  /**
+   * The asset to load, which the resolver resolved with `load` set: mutable, as in
+   * `parcel_plugin_transform()`. Its file path, query, target and tags are those it was
+   * resolved with. Set its contents (and source map) with `parcel_asset_set_content()` and
+   * friends.
+   */
+  Asset asset;
+  /**
+   * The build's options. Files read through it with `parcel_fs_read_file()` and friends
+   * invalidate only this asset: a change to one loads and transforms it again, without
+   * resolving the dependencies on it again.
+   */
+  Options options;
+} LoadArgs;
+
+/**
+ * `parcel_plugin_load()`: generates the contents of an asset this resolver resolved with
+ * `ResolveResult::load` set (a virtual module), when the asset is transformed, before its
+ * transformers. Called once for the asset, however many dependencies resolve to it. Fill in
+ * `diagnostic` to fail; leaving the contents unset fails too.
+ */
+typedef void (*ParcelPluginLoadFn)(const struct LoadArgs *args,
+                                   void *state,
+                                   struct DiagnosticOptions *diagnostic);
 
 /**
  * `parcel_plugin_name()`: writes `bundle`'s name, relative to its target's dist
@@ -2401,6 +2446,8 @@ void parcel_plugin_deinit(void *state);
 void parcel_plugin_transform(Asset asset, Options options, void *state, struct DiagnosticOptions *diagnostic);
 
 void parcel_plugin_resolve(Dependency dependency, const uint8_t *specifier, uintptr_t specifier_len, const uint8_t *pipeline, uintptr_t pipeline_len, Options options, struct ResolveResult *result, void *state, struct DiagnosticOptions *diagnostic);
+
+void parcel_plugin_load(const struct LoadArgs *args, void *state, struct DiagnosticOptions *diagnostic);
 
 void parcel_plugin_name(BundleGraph bundle_graph, Bundle bundle, Options options, struct Buffer *name, void *state, struct DiagnosticOptions *diagnostic);
 

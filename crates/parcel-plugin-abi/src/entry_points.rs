@@ -106,6 +106,37 @@ pub type ParcelPluginTransformFn = extern "C" fn(
   diagnostic: *mut DiagnosticOptions,
 );
 
+/// The arguments of `parcel_plugin_load()`. Parcel allocates it and sets `size` to
+/// `sizeof(LoadArgs)` as Parcel was built. Fields may be appended in later versions: check one
+/// with `PARCEL_HAS_FIELD()` before reading it, unless it is in the first layout (through
+/// `options`). Everything it points to is valid only until `parcel_plugin_load()` returns.
+#[repr(C)]
+pub struct LoadArgs {
+  /// `sizeof(LoadArgs)` as Parcel was built. Always the first member.
+  pub size: usize,
+  /// The asset to load, which the resolver resolved with `load` set: mutable, as in
+  /// `parcel_plugin_transform()`. Its file path, query, target and tags are those it was
+  /// resolved with. Set its contents (and source map) with `parcel_asset_set_content()` and
+  /// friends.
+  pub asset: Asset,
+  /// The build's options. Files read through it with `parcel_fs_read_file()` and friends
+  /// invalidate only this asset: a change to one loads and transforms it again, without
+  /// resolving the dependencies on it again.
+  pub options: Options,
+}
+
+impl_extensible!(
+  LoadArgs,
+  min_size = std::mem::offset_of!(LoadArgs, options) + size_of::<Options>()
+);
+
+/// `parcel_plugin_load()`: generates the contents of an asset this resolver resolved with
+/// `ResolveResult::load` set (a virtual module), when the asset is transformed, before its
+/// transformers. Called once for the asset, however many dependencies resolve to it. Fill in
+/// `diagnostic` to fail; leaving the contents unset fails too.
+pub type ParcelPluginLoadFn =
+  extern "C" fn(args: *const LoadArgs, state: *mut c_void, diagnostic: *mut DiagnosticOptions);
+
 /// `parcel_plugin_resolve_entry()`: resolves an entry the build was given, at `args->path`, to the
 /// entries to build: add each with `parcel_entries_add()` and return true, e.g. to resolve the
 /// project directory to a framework's server and browser entries, generating either when the

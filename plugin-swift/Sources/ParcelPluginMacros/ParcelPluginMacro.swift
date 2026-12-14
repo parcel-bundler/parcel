@@ -71,6 +71,16 @@ public struct ParcelPluginMacro: DeclarationMacro {
       }
       """,
       """
+      @_cdecl("parcel_plugin_load")
+      public func __parcel_plugin_load(
+        _ args: UnsafeRawPointer?,
+        _ state: UnsafeMutableRawPointer?,
+        _ diagnostic: UnsafeMutableRawPointer?
+      ) {
+        \(raw: exports).load(args, state, diagnostic)
+      }
+      """,
+      """
       @_cdecl("parcel_plugin_name")
       public func __parcel_plugin_name(
         _ bundleGraph: UInt64,

@@ -521,3 +521,24 @@ func pluginState(plugin any) (unsafe.Pointer, func()) {
 		C.free(unsafe.Pointer(state))
 	}
 }
+
+// resolveResultWithoutLoad is the size of a ResolveResult from a Parcel that
+// predates its load field.
+const resolveResultWithoutLoad = unsafe.Offsetof(C.ResolveResult{}.load)
+
+// writtenLoad writes result into a zeroed ResolveResult of size bytes, as a
+// Parcel built with that size allocates it, and reports whether load was set.
+func writtenLoad(size uintptr, result ResolveResult) (bool, error) {
+	raw := (*C.ResolveResult)(C.calloc(1, C.sizeof_ResolveResult))
+	defer C.free(unsafe.Pointer(raw))
+	raw.size = C.uintptr_t(size)
+	err := writeResolveResult(raw, result)
+	return bool(raw.load), err
+}
+
+// loadArgs returns zeroed arguments for parcel_plugin_load, with their size set.
+func loadArgs() (*C.LoadArgs, func()) {
+	args := (*C.LoadArgs)(C.calloc(1, C.sizeof_LoadArgs))
+	args.size = C.sizeof_LoadArgs
+	return args, func() { C.free(unsafe.Pointer(args)) }
+}

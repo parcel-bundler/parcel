@@ -25,9 +25,10 @@
 //! register_plugin!(MyPlugin);
 //! ```
 //!
-//! The macro generates all ten ABI symbols: `parcel_plugin_init2` (calls
+//! The macro generates every ABI symbol: `parcel_plugin_init2` (calls
 //! `MyPlugin::new`), `parcel_plugin_deinit` (drops the boxed value),
-//! `parcel_plugin_transform`, `parcel_plugin_resolve`, `parcel_plugin_name`,
+//! `parcel_plugin_transform`, `parcel_plugin_resolve`, `parcel_plugin_load`,
+//! `parcel_plugin_resolve_entry`, `parcel_plugin_name`,
 //! `parcel_plugin_optimize`, `parcel_plugin_report`, `parcel_plugin_link`,
 //! `parcel_plugin_link_entry`, and `parcel_plugin_generate`. Override only the methods you need; the default
 //! implementations return an error so misconfiguration is visible immediately,
@@ -1623,6 +1624,7 @@ impl<'a> Asset<'a> {
           pipeline: pipeline.to_string(),
           code: None,
           tags: Vec::new(),
+          load: false,
         },
         ffi::ResolutionType::External => ResolveResult::External,
         ffi::ResolutionType::Excluded => ResolveResult::Excluded,
@@ -2450,6 +2452,8 @@ pub enum ResolveResult {
     code: Option<Vec<u8>>,
     /// Tags for the asset, set with [`ResolveResult::with_tag`].
     tags: Vec<Tag>,
+    /// Whether [`Plugin::load`] generates the asset's contents, as [`ResolveResult::load`] sets.
+    load: bool,
   },
   /// Treat the dependency as external (not bundled).
   External,
@@ -2468,7 +2472,24 @@ impl ResolveResult {
       pipeline: None,
       code: None,
       tags: Vec::new(),
+      load: false,
     }
+  }
+
+  /// Resolves to a virtual module at the absolute `path`, whose contents this resolver generates
+  /// with [`Plugin::load`] when the asset is transformed. The path only names it, as with
+  /// [`with_code`](Self::with_code): Parcel takes its type from the extension and resolves
+  /// relative imports in it from its directory, but never reads it, so the file need not exist.
+  ///
+  /// Unlike `with_code`, the contents are generated once however many dependencies resolve to the
+  /// module, and the files `load` reads invalidate only the module, rather than the modules that
+  /// import it. Prefer it for a module that's costly to generate or reads files.
+  pub fn load(path: impl Into<PathBuf>) -> Self {
+    let mut result = ResolveResult::file(path);
+    if let ResolveResult::Resolved { load, .. } = &mut result {
+      *load = true;
+    }
+    result
   }
 
   /// Tags the resolved asset with `tag`, e.g. to mark a module the resolver generates for a
@@ -2486,10 +2507,12 @@ impl ResolveResult {
   /// Makes the resolved asset a module the resolver generates, whose contents are `code`. Its
   /// path then only names it: Parcel takes its type from the extension and resolves relative
   /// imports in it from its directory, but never reads it, so the file need not exist. Only
-  /// meaningful for a file; any other result is returned unchanged.
+  /// meaningful for a file; any other result is returned unchanged. Replaces
+  /// [`load`](Self::load).
   pub fn with_code(mut self, contents: impl Into<Vec<u8>>) -> Self {
-    if let ResolveResult::Resolved { code, .. } = &mut self {
+    if let ResolveResult::Resolved { code, load, .. } = &mut self {
       *code = Some(contents.into());
+      *load = false;
     }
     self
   }
@@ -2521,8 +2544,16 @@ impl ResolveResult {
           pipeline,
           code,
           tags,
+          load,
         } => {
           // Checked first, so an error leaves nothing written for Parcel to free.
+          let has_load =
+            (*raw).size >= std::mem::offset_of!(ffi::ResolveResult, load) + size_of::<bool>();
+          if load && !has_load {
+            return Err(Diagnostic::new(
+              "This version of Parcel does not support resolvers that load virtual modules",
+            ));
+          }
           let has_code = (*raw).size
             >= std::mem::offset_of!(ffi::ResolveResult, code) + size_of::<ffi::Buffer>();
           if code.is_some() && !has_code {
@@ -2559,6 +2590,9 @@ impl ResolveResult {
           if !tags.is_empty() {
             let ids: Vec<u8> = tags.iter().flat_map(Tag::id).collect();
             host!(buffer_write)(&mut (*raw).tags, ids.as_ptr(), ids.len());
+          }
+          if load {
+            (*raw).load = true;
           }
         }
         ResolveResult::External => (*raw).resolution_type = ffi::ResolutionType::External,
@@ -2641,6 +2675,18 @@ pub trait Plugin: Sized + Send + Sync {
     _options: &Options,
   ) -> Result<ResolveResult, Diagnostic> {
     Err(Diagnostic::new("resolve not implemented"))
+  }
+
+  /// Generates the contents of a virtual module this resolver resolved with
+  /// [`ResolveResult::load`], when it's transformed, before its transformers: set them with
+  /// [`Asset::set_content`] or [`Asset::set_content_with_map`]. Called once for the module,
+  /// however many dependencies resolve to it. Its path, query, target and tags are those it was
+  /// resolved with.
+  ///
+  /// Files read through `options` invalidate only this module: a change to one loads and
+  /// transforms it again, without resolving the dependencies on it again.
+  fn load(&self, _asset: &mut Asset, _options: &Options) -> Result<(), Diagnostic> {
+    Err(Diagnostic::new("load not implemented"))
   }
 
   /// Resolves an entry the build was given, at the absolute `path` of a file or directory, to the
@@ -2747,9 +2793,9 @@ pub trait Plugin: Sized + Send + Sync {
 
 // ── register_plugin! macro ────────────────────────────────────────────────
 
-/// Generates all eleven ABI exports for a type that implements [`Plugin`]:
+/// Generates all twelve ABI exports for a type that implements [`Plugin`]:
 /// `parcel_plugin_init2`, `parcel_plugin_deinit`, `parcel_plugin_transform`,
-/// `parcel_plugin_resolve`, `parcel_plugin_resolve_entry`, `parcel_plugin_name`, `parcel_plugin_optimize`,
+/// `parcel_plugin_resolve`, `parcel_plugin_load`, `parcel_plugin_resolve_entry`, `parcel_plugin_name`, `parcel_plugin_optimize`,
 /// `parcel_plugin_report`, `parcel_plugin_link`, `parcel_plugin_generate`, and
 /// `parcel_plugin_link_entry`.
 ///
@@ -2759,7 +2805,7 @@ pub trait Plugin: Sized + Send + Sync {
 ///
 /// `parcel_plugin_init2` calls [`Plugin::new`] and boxes the result as the
 /// per-entry state pointer, and `parcel_plugin_deinit` drops the box. The other
-/// nine borrow it as `&MyPlugin` and call the corresponding trait method. Each
+/// ten borrow it as `&MyPlugin` and call the corresponding trait method. Each
 /// catches panics, reporting them as diagnostics rather than unwinding into
 /// Parcel.
 #[macro_export]
@@ -2877,6 +2923,15 @@ macro_rules! register_plugin {
           diagnostic,
         )
       }
+    }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn parcel_plugin_load(
+      args: *const ::core::ffi::c_void,
+      state: *mut ::core::ffi::c_void,
+      diagnostic: *mut ::core::ffi::c_void,
+    ) {
+      unsafe { $crate::__private::load::<$type>(args, state, diagnostic) }
     }
 
     #[unsafe(no_mangle)]
@@ -3091,7 +3146,23 @@ mod tests {
         pipeline: Some("url".into()),
         code: None,
         tags: Vec::new(),
+        load: false,
       }
+    );
+    assert_eq!(
+      ResolveResult::load("/a.js"),
+      ResolveResult::Resolved {
+        file_path: "/a.js".into(),
+        pipeline: None,
+        code: None,
+        tags: Vec::new(),
+        load: true,
+      }
+    );
+    // Code replaces loading.
+    assert_eq!(
+      ResolveResult::load("/a.js").with_code("x"),
+      ResolveResult::file("/a.js").with_code("x")
     );
     // Only a file has a pipeline.
     assert_eq!(

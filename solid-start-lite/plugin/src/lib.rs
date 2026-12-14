@@ -12,8 +12,9 @@
 //! the app's `server.tsx`, or when it doesn't have one, the framework's default
 //! (`runtime/server.tsx`), which it generates there.
 //!
-//! As a resolver, it resolves `framework:routes` to a module it generates from the files in the
-//! `routes` directory next to the importer (see [`routes_module`]), tagged [`ROUTES`].
+//! As a resolver, it resolves `framework:routes` to a virtual module next to the importer, tagged
+//! [`ROUTES`], which it loads from the files in the `routes` directory there when it's transformed
+//! (see [`routes_module`]).
 //! `framework:entry-client` is the app's `entry-client.tsx` next to the importer, or the
 //! framework's default (`runtime/entry-client.tsx`).
 //! `framework:server-functions` and `framework:client-manifest` resolve as linked: modules only
@@ -226,8 +227,8 @@ impl Plugin for SolidTransformer {
     passes.finish(asset)
   }
 
-  /// Resolves `framework:routes` to the routes in the importer's `routes` directory. Parcel
-  /// tracks the glob, so adding or removing a route file resolves it again.
+  /// Resolves `framework:routes` to a virtual module in the importer's directory, which `load`
+  /// generates from the routes there.
   /// `framework:entry-client` is the importer's `entry-client.tsx`, or the framework's default. `framework:client` is
   /// the framework's browser runtime, `runtime/client.js`. `framework:server-functions` and
   /// `framework:client-manifest` are linked (see `generate`).
@@ -288,23 +289,27 @@ impl Plugin for SolidTransformer {
             .with_code(include_str!("../runtime/client.js")),
         )
       }
-      ROUTES_SPECIFIER => {
-        let dir = dir()?;
-        let routes_dir = dir.join("routes");
-        let files = options
-          .glob(routes_dir.join("**/*.{js,jsx,ts,tsx}"))
-          .map_err(|error| Diagnostic::new(format!("Could not list the routes: {error}")))?;
-        let code = routes_module(&routes_dir, &files);
-        // Named after the importer's directory, where its imports resolve from. Parcel never reads
-        // the file, so it need not exist.
-        Ok(
-          ResolveResult::file(dir.join(ROUTES_MODULE_NAME))
-            .with_code(code)
-            .with_tag(ROUTES),
-        )
-      }
+      // In the importer's directory, where its imports resolve from. `load` generates it, so the
+      // file need not exist.
+      ROUTES_SPECIFIER => Ok(ResolveResult::load(dir()?.join(ROUTES_MODULE_NAME)).with_tag(ROUTES)),
       _ => Ok(ResolveResult::None),
     }
+  }
+
+  /// Generates `framework:routes`, the only module `resolve` resolves with [`ResolveResult::load`],
+  /// from the route files in the `routes` directory next to it. Parcel tracks the glob, so adding or
+  /// removing a route file loads it again, without resolving or transforming its importers again.
+  fn load(&self, asset: &mut Asset, options: &Options) -> Result<(), Diagnostic> {
+    let file_path = asset.file_path();
+    let routes_dir = file_path
+      .parent()
+      .ok_or_else(|| Diagnostic::new("The routes module has no directory"))?
+      .join("routes");
+    let files = options
+      .glob(routes_dir.join("**/*.{js,jsx,ts,tsx}"))
+      .map_err(|error| Diagnostic::new(format!("Could not list the routes: {error}")))?;
+    asset.set_content(routes_module(&routes_dir, &files));
+    Ok(())
   }
 
   /// Generates `framework:server-functions` and `framework:client-manifest`.

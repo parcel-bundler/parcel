@@ -683,10 +683,12 @@ pub struct ResolveResult {
   pub code: Buffer,
   #[doc = " Tags for the asset the file path names (see `parcel_asset_has_tag()`): their 16-byte ids,\n one after another. Left unset (NULL) for none. Parcel never sets it in\n `parcel_asset_resolve()`. Check `PARCEL_HAS_FIELD(result, tags)` before writing it."]
   pub tags: Buffer,
+  #[doc = " Whether the resolver generates the asset's contents itself, with `parcel_plugin_load()`,\n when the asset is transformed: a virtual module. `file_path` then only names it, as with\n `code`, but unlike `code` the contents are generated once however many dependencies resolve\n to it, and the files read generating them invalidate only the asset, not the assets with\n those dependencies. Can't be combined with `code`. Parcel never sets it in\n `parcel_asset_resolve()`. Check `PARCEL_HAS_FIELD(result, load)` before writing it."]
+  pub load: bool,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-  ["Size of ResolveResult"][::std::mem::size_of::<ResolveResult>() - 144usize];
+  ["Size of ResolveResult"][::std::mem::size_of::<ResolveResult>() - 152usize];
   ["Alignment of ResolveResult"][::std::mem::align_of::<ResolveResult>() - 8usize];
   ["Offset of field: ResolveResult::size"][::std::mem::offset_of!(ResolveResult, size) - 0usize];
   ["Offset of field: ResolveResult::resolution_type"]
@@ -697,6 +699,7 @@ const _: () = {
     [::std::mem::offset_of!(ResolveResult, pipeline) - 48usize];
   ["Offset of field: ResolveResult::code"][::std::mem::offset_of!(ResolveResult, code) - 80usize];
   ["Offset of field: ResolveResult::tags"][::std::mem::offset_of!(ResolveResult, tags) - 112usize];
+  ["Offset of field: ResolveResult::load"][::std::mem::offset_of!(ResolveResult, load) - 144usize];
 };
 #[doc = " One of a diagnostic's code frames, filled in by\n `parcel_diagnostic_get_code_frame()`.\n\n Set `size` before the call, as `CodeFrameInfo info = {.size = sizeof(CodeFrameInfo)};`;\n Parcel writes only the fields that fit. Free each buffer after."]
 #[repr(C)]
@@ -1631,6 +1634,25 @@ const _: () = {
   ["Offset of field: InitArgs::config_path_len"]
     [::std::mem::offset_of!(InitArgs, config_path_len) - 40usize];
   ["Offset of field: InitArgs::options"][::std::mem::offset_of!(InitArgs, options) - 48usize];
+};
+#[doc = " The arguments of `parcel_plugin_load()`. Parcel allocates it and sets `size` to\n `sizeof(LoadArgs)` as Parcel was built. Fields may be appended in later versions: check one\n with `PARCEL_HAS_FIELD()` before reading it, unless it is in the first layout (through\n `options`). Everything it points to is valid only until `parcel_plugin_load()` returns."]
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct LoadArgs {
+  #[doc = " `sizeof(LoadArgs)` as Parcel was built. Always the first member."]
+  pub size: usize,
+  #[doc = " The asset to load, which the resolver resolved with `load` set: mutable, as in\n `parcel_plugin_transform()`. Its file path, query, target and tags are those it was\n resolved with. Set its contents (and source map) with `parcel_asset_set_content()` and\n friends."]
+  pub asset: Asset,
+  #[doc = " The build's options. Files read through it with `parcel_fs_read_file()` and friends\n invalidate only this asset: a change to one loads and transforms it again, without\n resolving the dependencies on it again."]
+  pub options: Options,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+  ["Size of LoadArgs"][::std::mem::size_of::<LoadArgs>() - 24usize];
+  ["Alignment of LoadArgs"][::std::mem::align_of::<LoadArgs>() - 8usize];
+  ["Offset of field: LoadArgs::size"][::std::mem::offset_of!(LoadArgs, size) - 0usize];
+  ["Offset of field: LoadArgs::asset"][::std::mem::offset_of!(LoadArgs, asset) - 8usize];
+  ["Offset of field: LoadArgs::options"][::std::mem::offset_of!(LoadArgs, options) - 16usize];
 };
 #[doc = " The dependency `parcel_plugin_link()` links, and what it resolved to. Parcel allocates it and\n sets `size`. Check fields after the first layout with `PARCEL_HAS_FIELD()`."]
 #[repr(C)]

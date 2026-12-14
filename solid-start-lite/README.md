@@ -17,10 +17,11 @@ environments.
 2. ✅ Hydration: the server imports `framework:entry-client` `with {env: 'browser'}`, which Parcel
    builds as a browser bundle that runs on load, and its `type: 'assets'` import gives the server
    that bundle's URL, preloads and styles (`client.scripts`, `client.preloads`, `client.styles`).
-3. ✅ File routes: the plugin resolves `framework:routes` to a module it generates from the files in
-   `routes/` (see below), which `app.tsx` passes to `@solidjs/router`. Each route is a bundle of
-   its own in both environments, loaded when it's first shown. Parcel tracks the glob, so adding or
-   removing a route file rebuilds in watch mode.
+3. ✅ File routes: the plugin resolves `framework:routes` to a virtual module, which its `load`
+   generates from the files in `routes/` (see below), and `app.tsx` passes to `@solidjs/router`.
+   Each route is a bundle of its own in both environments, loaded when it's first shown. Parcel
+   tracks the glob, so adding or removing a route file loads the module again in watch mode,
+   without resolving or transforming the modules importing it again.
 4. ✅ Server functions: modules and functions marked `"use server"` run on the server, and browsers
    call them through `/_server` (see below).
 5. ✅ Default entries: the framework provides the server and browser entries, which an app can

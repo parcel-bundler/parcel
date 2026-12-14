@@ -248,3 +248,21 @@ func TestTargetEnginesSetsSizeAndUnpacksVersions(t *testing.T) {
 		}
 	})
 }
+
+func TestVirtualResolveResultsSetLoadWhenParcelHasIt(t *testing.T) {
+	// No path, so nothing is allocated through the host table.
+	result := Virtual("", "")
+	if !result.IsVirtual() {
+		t.Fatal("expected a virtual result")
+	}
+	if load, err := writtenLoad(resolveResultSize, result); err != nil || !load {
+		t.Fatalf("expected load set, got %v, %v", load, err)
+	}
+	if load, err := writtenLoad(resolveResultSize, Resolved("", "")); err != nil || load {
+		t.Fatalf("expected load unset for a file, got %v, %v", load, err)
+	}
+	load, err := writtenLoad(resolveResultWithoutLoad, result)
+	if err == nil || !strings.Contains(err.Error(), "virtual modules") || load {
+		t.Fatalf("expected an error from a Parcel without load, got %v, %v", load, err)
+	}
+}

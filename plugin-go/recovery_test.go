@@ -20,6 +20,10 @@ func (*panickingPlugin) Resolve(*Dependency, string, string, *Options) (ResolveR
 	panic(errors.New("resolve panic"))
 }
 
+func (*panickingPlugin) Load(*Asset, *Options) error {
+	panic("load panic")
+}
+
 func (*panickingPlugin) Name(*BundleGraph, *Bundle, *Options) (string, error) {
 	panic("name panic")
 }
@@ -128,6 +132,9 @@ func TestPluginPanicsDoNotCrossCBoundary(t *testing.T) {
 
 	parcel_plugin_transform(0, 0, state, nil)
 	parcel_plugin_resolve(0, nil, 0, nil, 0, 0, nil, state, nil)
+	args, free := loadArgs()
+	defer free()
+	parcel_plugin_load(args, state, nil)
 	parcel_plugin_name(0, 0, 0, nil, state, nil)
 	parcel_plugin_optimize(0, 0, nil, 0, nil, 0, 0, nil, state, nil)
 }

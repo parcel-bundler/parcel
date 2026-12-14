@@ -229,3 +229,12 @@ import Testing
     #expect(context.resolvePath("/elsewhere/../banner.txt") == "/banner.txt")
   }
 }
+
+@Suite struct ResolveResultTests {
+  @Test func virtualModulesAreFilesTheLoaderGenerates() {
+    #expect(
+      ResolveResult.virtual("/a.js", pipeline: "url")
+        == .file(ResolvedFile(path: "/a.js", pipeline: "url", isVirtual: true)))
+    #expect(ResolveResult.file("/a.js") == .file(ResolvedFile(path: "/a.js", isVirtual: false)))
+  }
+}
