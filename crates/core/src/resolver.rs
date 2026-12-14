@@ -1,8 +1,8 @@
 use std::{path::Path, sync::Arc};
 
 use crate::{
-  CodeFrame, Dependency, DependencyFlags, DependencyResolution, Diagnostic, DiagnosticList,
-  PluginContext, transformer::relative_path,
+  Asset, CodeFrame, Content, ContentType, Dependency, DependencyFlags, DependencyResolution,
+  Diagnostic, DiagnosticList, PluginContext, content_type, transformer::relative_path,
 };
 
 pub trait Resolver: Send + Sync {
@@ -17,6 +17,83 @@ pub trait Resolver: Send + Sync {
     pipeline: Option<&str>,
     ctx: &PluginContext,
   ) -> Result<DependencyResolution, DiagnosticList>;
+
+  /// Loads the content of `asset`, which this resolver resolved with [`LoadContent`], replacing its
+  /// content (it may also set its source map). Called when the asset is transformed, before its
+  /// transformers, once however many dependencies resolve to it.
+  ///
+  /// Files read through `ctx.fs` invalidate only this asset, so changing one loads it again, and
+  /// doesn't resolve the dependencies on it again. `ctx.resolve` resolves with every resolver.
+  #[allow(unused_variables)]
+  fn load(&self, asset: Asset, ctx: &PluginContext) -> Result<Asset, DiagnosticList> {
+    Err(
+      Diagnostic::from_message("This resolver resolved to LoadContent, but doesn't load it".into())
+        .into(),
+    )
+  }
+}
+
+/// The content of an asset that the resolver which resolved it generates, through
+/// [`Resolver::load`], when the asset is transformed: a virtual module. Unlike resolving with
+/// content, the content isn't generated for every dependency that resolves to the asset, and what
+/// generating it reads invalidates only the asset, not the assets that import it.
+///
+/// It is equal to any other `LoadContent` from the same resolver, so resolving to it again doesn't
+/// transform the asset again: an asset is identified by its path (and query).
+pub struct LoadContent {
+  resolver: Arc<dyn Resolver>,
+}
+
+impl LoadContent {
+  /// Content loaded by the resolver `ctx` was given to, through [`Resolver::load`]. Fails outside
+  /// of [`Resolver::resolve`].
+  pub fn new(ctx: &PluginContext) -> Result<LoadContent, Diagnostic> {
+    match ctx.resolver() {
+      Some(resolver) => Ok(LoadContent {
+        resolver: resolver.clone(),
+      }),
+      None => Err(Diagnostic::from_message(
+        "LoadContent can only be created by a resolver, while it resolves".into(),
+      )),
+    }
+  }
+
+  /// Loads `asset`, whose content this is, with its resolver.
+  pub(crate) fn load(&self, asset: Asset, ctx: &PluginContext) -> Result<Asset, DiagnosticList> {
+    let asset = self.resolver.load(asset, ctx)?;
+    if asset.content.downcast_ref::<LoadContent>().is_some() {
+      return Err(
+        Diagnostic::from_message(format!(
+          "The resolver of {} didn't load its content",
+          asset.loc.url
+        ))
+        .into(),
+      );
+    }
+    Ok(asset)
+  }
+}
+
+impl Content for LoadContent {
+  fn read(&self) -> Result<Vec<u8>, Diagnostic> {
+    Err(Diagnostic::from_message(
+      "LoadContent is replaced by its resolver's `load` before it is read".into(),
+    ))
+  }
+
+  fn estimate_size(&self) -> Result<usize, Diagnostic> {
+    Ok(0)
+  }
+
+  fn eq(&self, other: &dyn Content) -> bool {
+    other
+      .downcast_ref::<LoadContent>()
+      .is_some_and(|other| Arc::ptr_eq(&self.resolver, &other.resolver))
+  }
+
+  fn ty(&self) -> ContentType {
+    content_type!("LoadContent")
+  }
 }
 
 /// Runs `dep` through the resolvers in `ctx`, in order, until one resolves it.

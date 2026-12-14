@@ -72,6 +72,12 @@ impl Project {
   /// Writes `contents` to the project's file `path`, and rebuilds.
   #[track_caller]
   fn change(&mut self, path: &str, contents: &str) -> Rebuild {
+    self.change_counting(path, contents).0
+  }
+
+  /// [`change`](Self::change), also returning how many assets were transformed again.
+  #[track_caller]
+  fn change_counting(&mut self, path: &str, contents: &str) -> (Rebuild, usize) {
     let path = PathId::new(&self.root.join(path));
     let existed = self.fs.read(path).is_ok();
     self.fs.write(path, contents.as_bytes()).unwrap();
@@ -84,11 +90,14 @@ impl Project {
     assert!(invalidated.needs_rebuild(), "nothing to rebuild");
     let result = self.parcel.build_with_changes().expect("rebuild failed");
     assert_eq!(invalidated.repackage, result.repackaged);
-    Rebuild {
-      config_changed: invalidated.config_changed,
-      repackaged: result.repackaged,
-      transformed: !invalidated.affected.is_empty(),
-    }
+    (
+      Rebuild {
+        config_changed: invalidated.config_changed,
+        repackaged: result.repackaged,
+        transformed: !invalidated.affected.is_empty(),
+      },
+      invalidated.affected.len(),
+    )
   }
 
   /// The output file `name` in `dist`.
@@ -174,6 +183,61 @@ fn resolver_fs_reads_invalidate_only_the_importer() {
   // A read through the fs module is tracked like configuration.
   assert_eq!(project.change("module.txt", "two"), FROM_SCRATCH);
   assert!(project.output("index.js").contains(r#"fromModule = "two""#));
+}
+
+#[test]
+fn resolver_load_reads_invalidate_only_the_loaded_asset() {
+  let mut project = Project::new(
+    "plugin-fs-resolver-load",
+    "index.js",
+    &[
+      (
+        ".parcelrc",
+        r#"{"extends": "@parcel/config-default", "resolvers": ["./resolver.mjs", "..."]}"#,
+      ),
+      (
+        "index.js",
+        "import {value, loads} from 'virtual:value';\nimport {other} from './other.js';\noutput = [value, loads, other];\n",
+      ),
+      (
+        "other.js",
+        "import {value} from 'virtual:value';\nexport const other = value;\n",
+      ),
+      (
+        "resolver.mjs",
+        r#"
+          import {Resolver} from '@parcel/plugin';
+          import path from 'path';
+
+          let loads = 0;
+
+          export default new Resolver({
+            resolve({specifier, options}) {
+              if (specifier !== 'virtual:value') {
+                return null;
+              }
+              return {filePath: path.join(options.projectRoot, 'value.js'), load: true};
+            },
+            load({asset, fs}) {
+              loads++;
+              let value = fs.readFileSync(path.join(path.dirname(asset.filePath), 'value.txt'), 'utf8');
+              return `export const value = ${JSON.stringify(value)}, loads = ${loads};`;
+            },
+          });
+        "#,
+      ),
+      ("value.txt", "one"),
+    ],
+  );
+
+  // Loaded once, though two assets import it.
+  assert!(project.output("index.js").contains("loads = 1"));
+  // Only the virtual module is loaded and transformed again, not the assets importing it.
+  assert_eq!(
+    project.change_counting("value.txt", "two"),
+    (TRANSFORMED, 1)
+  );
+  assert!(project.output("index.js").contains(r#"value = "two""#));
 }
 
 #[test]

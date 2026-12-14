@@ -72,3 +72,17 @@ export function serverFnId(relativePath, functionName) {
 export function js(value) {
   return JSON.stringify(value).replace(/[\u2028\u2029]/g, c => '\\u' + c.charCodeAt(0).toString(16));
 }
+
+// With `TANSTACK_START_LITE_TIMINGS=1`, logs how long each pass takes, for each asset.
+const now = () => globalThis.performance?.now() ?? Date.now();
+export async function time(options, asset, name, f) {
+  if (!options.env.TANSTACK_START_LITE_TIMINGS) {
+    return f();
+  }
+  const start = now();
+  try {
+    return await f();
+  } finally {
+    console.log(`tss-timing ${name} ${(now() - start).toFixed(2)} ${asset.target.isServer() ? 'server' : 'browser'} ${asset.url}`);
+  }
+}
