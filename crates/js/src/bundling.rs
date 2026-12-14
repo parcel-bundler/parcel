@@ -1,20 +1,33 @@
-//! Splitting optimized ES modules into independently evaluable groups of functions.
+//! Splitting optimized ES modules into parts based on declaration use.
 
+pub use crate::transformer::DeclarationGraph;
 use crate::{JsContent, JsOutput, transformer::Ast};
-use parcel_core::{Asset, AssetFlags, AssetSymbols, DependencyFlags, EnvironmentFlags, SourceType};
-use std::{collections::HashMap, sync::Arc};
+use parcel_core::{
+  Asset, AssetFlags, AssetIndex, AssetNode, AssetNodeIndex, AssetSymbols, BundleBehavior,
+  Dependency, DependencyFlags, DependencyResolution, EnvironmentFlags, ImportType, ImportedSymbol,
+  LocalSymbol, Priority, SourceType, SpecifierType, SymbolName, SymbolResolution,
+};
+use std::{
+  collections::{HashMap, HashSet},
+  sync::Arc,
+};
 use swc_core::common::Spanned;
-use swc_core::ecma::ast::{Expr, ModuleItem, Prop, PropName, PropOrSpread, Stmt};
+use swc_core::ecma::ast::*;
+use swc_core::{
+  common::{DUMMY_SP, GLOBALS},
+  quote,
+};
 
-/// Group of each local export, or None when the module must stay together.
+/// Return the declaration graph only when the module can be partitioned.
 /// Only static consumers of individual bindings can bypass the original module.
-pub fn export_groups(asset: &Asset) -> Option<&[u32]> {
+pub fn declaration_graph(asset: &Asset) -> Option<&DeclarationGraph> {
   let content = asset.content.downcast_ref::<JsContent>()?;
-  let groups = content.function_groups.as_ref()?;
+  let graph = content.declaration_graph.as_ref()?;
   let symbols = &asset.symbols;
   if symbols.used_namespace
     || symbols.exports_object_used
-    || symbols.exports.len() != groups.exports.len()
+    || symbols.exports.len() != graph.exports.len()
+    || symbols.imports.len() != graph.import_users.len()
     || symbols
       .exports
       .iter()
@@ -50,29 +63,45 @@ pub fn export_groups(asset: &Asset) -> Option<&[u32]> {
   {
     return None;
   }
-  Some(&groups.exports)
+  Some(graph)
 }
 
-// The object of getters built by Esm2Cjs::define_exports. Split it once, so a module
-// with N exports and P partitions doesn't clone and tree shake N getters P times.
-fn getters(item: &mut ModuleItem) -> Option<&mut Vec<PropOrSpread>> {
-  let ModuleItem::Stmt(Stmt::Expr(stmt)) = item else {
-    return None;
-  };
-  let Expr::Call(call) = &mut *stmt.expr else {
-    return None;
-  };
-  let Expr::Object(object) = &mut *call.args.get_mut(1)?.expr else {
-    return None;
-  };
-  Some(&mut object.props)
+fn binding(item: &ModuleItem) -> Option<&Ident> {
+  match item {
+    ModuleItem::Stmt(Stmt::Decl(Decl::Fn(f))) => Some(&f.ident),
+    ModuleItem::Stmt(Stmt::Decl(Decl::Var(v))) => Some(&v.decls[0].name.as_ident()?.id),
+    _ => None,
+  }
 }
 
-/// Materialize each partition together with its private declarations. Fall back to the
-/// original module if the lowered prologue doesn't have the expected shape.
-pub fn module_parts(asset: &Asset, partitions: &[Vec<usize>]) -> Option<Vec<Asset>> {
+/// Each live declaration belongs to exactly one part. A part with no public
+/// exports provides shared private bindings to other parts of the same module.
+#[derive(Default)]
+pub struct Part {
+  pub exports: Vec<usize>,
+  pub declarations: Vec<usize>,
+}
+
+struct Body {
+  items: Vec<ModuleItem>,
+  symbols: AssetSymbols,
+  dependencies: Vec<Dependency>,
+  // One static dependency per other part, even when several bindings cross it.
+  links: HashMap<AssetIndex, (u32, Ident)>,
+  bindings: Vec<ModuleItem>,
+  exported: Vec<usize>,
+  node: Option<AssetNodeIndex>,
+}
+
+/// Materialize the parts, falling back if the ESM prologue has an unexpected shape.
+pub fn module_parts(
+  asset: &Asset,
+  partitions: &[Part],
+  first_asset: usize,
+  first_node: usize,
+) -> Option<(Vec<Asset>, Vec<AssetNode>)> {
   let content = asset.content.downcast_ref::<JsContent>()?;
-  let groups = content.function_groups.as_ref()?;
+  let graph = content.declaration_graph.as_ref()?;
   let JsOutput::Ast {
     ast,
     input_source_map,
@@ -81,75 +110,142 @@ pub fn module_parts(asset: &Asset, partitions: &[Vec<usize>]) -> Option<Vec<Asse
     return None;
   };
   let (prologue, declarations) = ast.program.body.split_at(content.esm_prologue_len);
-  let mut prologue = prologue.to_vec();
-  let props = std::mem::take(getters(prologue.get_mut(1)?)?);
-  if props.len() != groups.exports.len() {
+  // Omit the original call to the ESM getter helper. These bindings are
+  // immutable and the module is acyclic, so we can publish each value once
+  // after initialization. A getter could have a function inlined into it
+  // during compression, producing a different identity on every read.
+  let [flag, ModuleItem::Stmt(Stmt::Expr(stmt)), requires @ ..] = prologue else {
+    return None;
+  };
+  let Expr::Call(call) = &*stmt.expr else {
+    return None;
+  };
+  let Expr::Object(getters) = &*call.args.get(1)?.expr else {
+    return None;
+  };
+  if getters.props.len() != graph.exports.len() {
     // E.g. __proto__ is defined separately.
     return None;
   }
+  let exports = &*call.args.first()?.expr;
+  let prologue: Vec<_> = std::iter::once(flag).chain(requires).cloned().collect();
 
-  let mut bodies = vec![prologue; partitions.len()];
-  let mut sizes = vec![0; partitions.len()];
-  let mut owners = vec![None; groups.declarations.len()];
-  let mut names = HashMap::new();
-  let mut indices = vec![None; groups.exports.len()];
-  for (part, exports) in partitions.iter().enumerate() {
-    for (new, &i) in exports.iter().enumerate() {
-      owners[groups.exports[i] as usize] = Some(part);
-      names.insert(asset.symbols.exports[i].exported.as_str(), part);
-      indices[i] = Some((part, new as u32));
+  let mut bodies: Vec<_> = partitions
+    .iter()
+    .map(|_| Body {
+      items: prologue.clone(),
+      symbols: AssetSymbols::default(),
+      dependencies: asset.dependencies.clone(),
+      links: HashMap::new(),
+      bindings: Vec::new(),
+      exported: Vec::new(),
+      node: None,
+    })
+    .collect();
+  let mut owners = vec![None; declarations.len()];
+  let mut names = HashSet::new();
+  let mut exposed = vec![None; declarations.len()];
+  for (part, partition) in partitions.iter().enumerate() {
+    for &decl in &partition.declarations {
+      owners[decl] = Some(part);
+    }
+    for &i in &partition.exports {
+      let export = &asset.symbols.exports[i];
+      names.insert(export.exported.as_str());
+      bodies[part].exported.push(graph.exports[i] as usize);
+      let exports = &mut bodies[part].symbols.exports;
+      exposed[graph.exports[i] as usize] = Some(exports.len() as u32);
+      exports.push(export.clone());
     }
   }
-  for prop in props {
-    let PropOrSpread::Prop(p) = &prop else {
-      return None;
-    };
-    let Prop::KeyValue(kv) = &**p else {
-      return None;
-    };
-    let name = match &kv.key {
-      PropName::Ident(id) => id.sym.as_str(),
-      PropName::Str(s) => s.value.as_str()?,
-      _ => return None,
-    };
-    if let Some(&part) = names.get(name) {
-      getters(&mut bodies[part][1])?.push(prop);
-    }
-  }
-  for (decl, &group) in declarations.iter().zip(&groups.declarations) {
-    if let Some(part) = owners[group as usize] {
-      let span = decl.span();
-      sizes[part] += span.hi.0.saturating_sub(span.lo.0) as usize;
-      bodies[part].push(decl.clone());
-    }
-  }
-
-  let mut symbols = vec![AssetSymbols::default(); partitions.len()];
-  for import in &asset.symbols.imports {
-    // A binding can be used by more than one partition. Keep each import list in
-    // dependency order and renumber its owners to the part's own export indices.
-    let mut by_part = HashMap::<usize, Vec<u32>>::new();
-    for &owner in &import.owners {
-      if let Some((part, new)) = indices[owner as usize] {
-        by_part.entry(part).or_default().push(new);
+  // Keep an external binding only where it is read, even if the reading
+  // declaration was moved to a private part. The parts are already tree shaken.
+  for (import, users) in asset.symbols.imports.iter().zip(&graph.import_users) {
+    let mut seen = HashSet::new();
+    for &user in users {
+      if let Some(part) = owners[user as usize]
+        && seen.insert(part)
+      {
+        bodies[part].symbols.imports.push(ImportedSymbol {
+          owners: Vec::new(),
+          ..import.clone()
+        });
       }
     }
-    for (part, owners) in by_part {
-      symbols[part].imports.push(parcel_core::ImportedSymbol {
-        dep_index: import.dep_index,
-        symbol: import.symbol.clone(),
-        resolved: import.resolved.clone(),
-        owners,
-      });
-    }
   }
 
+  let mut providers = Vec::new();
+  GLOBALS.set(&ast.globals, || {
+    for (part, partition) in partitions.iter().enumerate() {
+      let mut imported = HashSet::new();
+      for &decl in &partition.declarations {
+        for &dep in &graph.dependencies[decl] {
+          let dep = dep as usize;
+          let provider = owners[dep]?;
+          if provider == part || !imported.insert(dep) {
+            continue;
+          }
+          let binding = binding(&declarations[dep])?.clone();
+          let body = &mut bodies[provider];
+          let export = match exposed[dep] {
+            Some(export) => export,
+            None => {
+              let export = body.expose(dep, &names);
+              exposed[dep] = Some(export);
+              export
+            }
+          };
+          let symbol = body.symbols.exports[export as usize].exported.clone();
+          let node = *body.node.get_or_insert_with(|| {
+            let node = AssetNodeIndex::from_index(first_node + providers.len());
+            providers.push(provider);
+            node
+          });
+          let provider = AssetIndex::from_index(first_asset + provider);
+          bodies[part].import(
+            asset,
+            ast.unresolved_mark,
+            binding,
+            node,
+            SymbolResolution::Export {
+              asset_index: provider,
+              export_index: export,
+              name: symbol,
+            },
+          );
+        }
+      }
+      bodies[part].symbols.imports.sort_by_key(|i| i.dep_index);
+    }
+    Some(())
+  })?;
+
   let mut parts = Vec::with_capacity(partitions.len());
-  for (i, (body, mut symbols)) in bodies.into_iter().zip(symbols).enumerate() {
-    let exports = &partitions[i];
-    symbols
-      .exports
-      .extend(exports.iter().map(|&j| asset.symbols.exports[j].clone()));
+  for (partition, body) in partitions.iter().zip(bodies) {
+    let Body {
+      items: mut body,
+      bindings,
+      exported,
+      symbols,
+      dependencies,
+      ..
+    } = body;
+    let esm_prologue_len = body.len();
+    // Read cross-part bindings after any asynchronous imports have settled.
+    body.extend(bindings);
+    let mut source_size = 0;
+    for &i in &partition.declarations {
+      let decl = &declarations[i];
+      let span = decl.span();
+      source_size += span.hi.0.saturating_sub(span.lo.0) as usize;
+      body.push(decl.clone());
+    }
+    for (symbol, decl) in symbols.exports.iter().zip(exported) {
+      let local = binding(&declarations[decl])?.clone();
+      let key = Expr::Lit(Lit::Str(symbol.exported.as_str().into()));
+      body.push(ModuleItem::Stmt(quote!("$exports[$key] = $local;" as Stmt,
+        exports: Expr = exports.clone(), key: Expr = key, local: Ident = local)));
+    }
     let ast = Ast {
       program: swc_core::ecma::ast::Module {
         span: ast.program.span,
@@ -167,10 +263,10 @@ pub fn module_parts(asset: &Asset, partitions: &[Vec<usize>]) -> Option<Vec<Asse
         ast,
         input_source_map: input_source_map.clone(),
       },
-      source_size: sizes[i],
-      function_groups: None,
+      source_size,
+      declaration_graph: None,
       used_esm_helpers: content.used_esm_helpers,
-      esm_prologue_len: content.esm_prologue_len,
+      esm_prologue_len,
       directives: Vec::new(),
       shebang: None,
       rsc_runtime_dep: None,
@@ -185,11 +281,90 @@ pub fn module_parts(asset: &Asset, partitions: &[Vec<usize>]) -> Option<Vec<Asse
       pipeline: asset.pipeline.clone(),
       bundle_behavior: asset.bundle_behavior,
       flags: asset.flags - AssetFlags::SIDE_EFFECTS,
-      unique_key: Some(format!("{:?}:exports:{exports:?}", asset.unique_key).into()),
+      unique_key: Some(format!("{:?}:decls:{:?}", asset.unique_key, partition.declarations).into()),
       content: Arc::new(content),
-      dependencies: asset.dependencies.clone(),
+      dependencies,
       symbols,
     });
   }
-  Some(parts)
+  let nodes = providers
+    .into_iter()
+    .map(|i| AssetNode::from_asset(AssetIndex::from_index(first_asset + i), &parts[i]))
+    .collect();
+  Some((parts, nodes))
+}
+
+impl Body {
+  /// Expose a private binding only to other parts. The source namespace is
+  /// never observable for a split module.
+  fn expose(&mut self, decl: usize, public: &HashSet<&str>) -> u32 {
+    let mut name = format!("$local${decl}");
+    while public.contains(name.as_str()) {
+      name.push('$');
+    }
+    let export = self.symbols.exports.len() as u32;
+    self.symbols.exports.push(LocalSymbol {
+      exported: SymbolName::from(name.as_str()),
+      requested: true,
+      self_referenced: false,
+    });
+    self.exported.push(decl);
+    export
+  }
+
+  fn import(
+    &mut self,
+    asset: &Asset,
+    unresolved_mark: swc_core::common::Mark,
+    binding: Ident,
+    node: AssetNodeIndex,
+    resolved: SymbolResolution,
+  ) {
+    let provider = resolved.asset_index().unwrap();
+    let symbol = resolved.name().unwrap();
+    let (dep_index, namespace) = self.links.entry(provider).or_insert_with(|| {
+      let index = self.dependencies.len() as u32;
+      self.dependencies.push(Dependency {
+        specifier: format!("\0parcel:part:{}", provider.index()).into(),
+        specifier_type: SpecifierType::Esm,
+        priority: Priority::Sync,
+        bundle_behavior: BundleBehavior::None,
+        import_type: ImportType::JavaScript,
+        flags: DependencyFlags::empty(),
+        target: asset.target.clone(),
+        loc: None,
+        placeholder: None,
+        resolve_from: None,
+        range: None,
+        conditions: Default::default(),
+        custom_conditions: Default::default(),
+        concurrent_group: 0,
+        resolution: DependencyResolution::Asset(node),
+      });
+      let specifier = &self.dependencies[index as usize].specifier;
+      let require = Expr::Call(crate::transformer::utils::create_require(
+        specifier.as_ref().into(),
+        unresolved_mark,
+      ));
+      let namespace = Ident::new_private("$part".into(), DUMMY_SP);
+      self
+        .items
+        .push(ModuleItem::Stmt(quote!("var $ns = $require;" as Stmt,
+        ns: Ident = namespace.clone(), require: Expr = require)));
+      (index, namespace)
+    });
+    // Binding the value locally preserves shorthand properties, lexical
+    // shadowing and the receiver of direct calls.
+    let key = Expr::Lit(Lit::Str(symbol.as_str().into()));
+    self.bindings.push(ModuleItem::Stmt(
+      quote!("var $binding = $ns[$key];" as Stmt,
+      binding: Ident = binding, ns: Ident = namespace.clone(), key: Expr = key),
+    ));
+    self.symbols.imports.push(ImportedSymbol {
+      dep_index: *dep_index,
+      symbol: symbol.clone(),
+      owners: Vec::new(),
+      resolved,
+    });
+  }
 }

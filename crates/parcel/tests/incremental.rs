@@ -2807,7 +2807,10 @@ fn private_module_becomes_referenced_by_another_bundle() {
       "/project/index.js",
       "import {helper} from './helper.js';\noutput(helper());\nimport('./lazy.js').then(l => output(l.value));",
     ),
-    ("/project/helper.js", "export function helper() { return 'helper'; }"),
+    (
+      "/project/helper.js",
+      "export function helper() { return 'helper'; }",
+    ),
     ("/project/lazy.js", "export const value = 'lazy';"),
   ]);
 
@@ -2862,9 +2865,36 @@ fn split_exports_follow_edits_and_rejoin() {
     )],
     &[],
   );
-  // A local reference, initializer, or observed namespace needs the original module.
+  // A public declaration can also serve as a dependency of a lazy part.
   let connected = "export function a() { return 'first-only' } export function b() { return a() + 'second-only' }";
-  for atomic in [connected, &format!("sideEffect('once'); {initial}")] {
+  test.change(&[("/project/route.js", connected)], &[]);
+  assert!(
+    !test
+      .output("/project/dist/index.js")
+      .contains("second-only")
+  );
+  let shared = "const prefix = 'shared-prefix'; export function a() { return prefix + 'first-only' } export function b() { return prefix + 'second-only' }";
+  for prefix in ["shared-prefix", "new-prefix"] {
+    let source = shared.replace("shared-prefix", prefix);
+    test.change(&[("/project/route.js", &source)], &[]);
+    let main = test.output("/project/dist/index.js");
+    assert!(main.contains(prefix) && !main.contains("second-only"));
+    let page = test.output(&test.find_output("page-"));
+    assert!(page.contains("second-only") && !page.contains("prefix"));
+  }
+
+  // Initializers that can throw or run user code, mutable bindings and
+  // mutually recursive functions must not be separated.
+  for atomic in [
+    &format!("sideEffect('once'); {initial}"),
+    &format!("const x = sideEffect('once'); {initial}"),
+    &format!("const x = {{[sideEffect('key')]: true}}; {initial}"),
+    &format!("const x = y; const y = 1; {initial}"),
+    "const n = 0; export function a() { return n++ } export function b() { return n + 'second-only' }",
+    "function f() {} export function a() { f = () => {} } export function b() { return f() + 'second-only' }",
+    "let n = 0; export function a() { return n++ } export function b() { return n + 'second-only' }",
+    "export function a() { return b() } export function b() { return 'second-only' + a() }",
+  ] {
     test.change(&[("/project/route.js", atomic)], &[]);
     assert!(
       test

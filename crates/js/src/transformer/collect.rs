@@ -59,21 +59,21 @@ pub struct Export {
   pub is_esm: bool,
 }
 
-/// A static import or top-level function, whose references `Collect::owned` records.
+/// A static import or top-level declaration, whose references `Collect::owned` records.
 #[derive(Debug)]
 struct Owned {
-  /// The function's number, if it is a top-level function (see `Collect::functions`).
-  function: Option<u32>,
+  /// The declaration's index, if this is a local binding (see `Collect::declarations`).
+  declaration: Option<u32>,
   references: References,
 }
 
-/// Where an import or top-level function is referenced.
+/// Where an import or top-level declaration is referenced.
 #[derive(Debug)]
 enum References {
-  /// Only in the body of these top-level functions, by index into `Collect::functions`. Empty if
+  /// Only in the body of these top-level declarations, by index into `Collect::declarations`. Empty if
   /// it isn't referenced.
-  Functions(Vec<u32>),
-  /// Outside of top-level functions, e.g. at the top level or in a class.
+  Declarations(Vec<u32>),
+  /// Outside of top-level declarations, e.g. at the top level or in a class.
   Elsewhere,
 }
 
@@ -105,17 +105,17 @@ pub struct Collect {
   /// Exports the module reads from its own exports object (e.g. `exports.foo`), with the export
   /// whose function the read is in, if the read only happens when that export is used.
   pub self_references: Vec<(JsWord, Option<JsWord>)>,
-  /// Whether to find the exports whose functions are the only code using each import (see
+  /// Whether to find the exports whose declarations are the only code using each import (see
   /// `ImportedSymbol::owners`), which tree shaking removes when the exports aren't requested.
   pub find_import_owners: bool,
   pub bailouts: Option<Vec<Bailout>>,
-  /// The static imports and top-level functions, and where each is referenced (see
+  /// The static imports and top-level declarations, and where each is referenced (see
   /// `find_import_owners`).
   owned: HashMap<Id, Owned>,
-  /// The top-level functions in `owned`, in the order they are numbered by `References`.
-  functions: Vec<Id>,
-  /// The top-level function being visited (see `owned`).
-  function: Option<u32>,
+  /// The top-level declarations in `owned`, in the order they are numbered by `References`.
+  declarations: Vec<Id>,
+  /// The top-level declaration being visited (see `owned`).
+  declaration: Option<u32>,
   /// The export whose function is being visited (see `self_references`).
   export_owner: Option<JsWord>,
   /// Whether the next member expression visited is the target of an assignment, which assigns
@@ -156,8 +156,8 @@ impl Collect {
       self_references: Vec::new(),
       find_import_owners: false,
       owned: HashMap::new(),
-      functions: Vec::new(),
-      function: None,
+      declarations: Vec::new(),
+      declaration: None,
       export_owner: None,
       in_assign_target: false,
       in_module_this: true,
@@ -188,16 +188,16 @@ impl Collect {
 
   #[cfg(test)]
   pub fn into_symbols(self, dep_index: impl Fn(&JsWord) -> u32) -> AssetSymbols {
-    self.into_symbols_and_groups(dep_index, &[]).0
+    self.into_symbols_and_graph(dep_index, &[]).0
   }
 
-  /// The module's symbols, and which of its lowered statements must stay together.
+  /// The module's symbols and the dependencies between movable declarations.
   /// `dep_index` returns the index of the dependency an import source refers to.
-  pub fn into_symbols_and_groups(
+  pub fn into_symbols_and_graph(
     self,
     dep_index: impl Fn(&JsWord) -> u32,
     body: &[ModuleItem],
-  ) -> (AssetSymbols, Option<Box<FunctionGroups>>) {
+  ) -> (AssetSymbols, Option<Box<DeclarationGraph>>) {
     // Exports are only removed from static ES modules.
     let find_import_owners =
       self.find_import_owners && self.is_esm && !self.has_cjs_exports && self.is_static();
@@ -212,7 +212,7 @@ impl Collect {
       non_static_requires,
       self_references,
       owned,
-      functions,
+      declarations,
       has_cjs_exports,
       ..
     } = self;
@@ -281,19 +281,19 @@ impl Collect {
     });
     // The index of each of the module's own exports, by name.
     let mut export_indices: HashMap<JsWord, u32> = HashMap::new();
-    // The exports each top-level function is exported as.
-    let function_indices: HashMap<&JsWord, usize> = functions
+    // The exports each top-level declaration is exported as.
+    let declaration_indices: HashMap<&JsWord, usize> = declarations
       .iter()
       .enumerate()
       .map(|(index, id)| (&id.0, index))
       .collect();
-    let mut function_exports: Vec<Vec<u32>> = vec![Vec::new(); functions.len()];
+    let mut declaration_exports: Vec<Vec<u32>> = vec![Vec::new(); declarations.len()];
     for (exported_name, export) in exports {
       let exported = SymbolName::from(exported_name.as_str());
       if export.source.is_none() {
         let index = symbols.exports.len() as u32;
-        if let Some(&function) = function_indices.get(&export.specifier) {
-          function_exports[function].push(index);
+        if let Some(&decl) = declaration_indices.get(&export.specifier) {
+          declaration_exports[decl].push(index);
         }
         export_indices.insert(exported_name, index);
       }
@@ -324,46 +324,54 @@ impl Collect {
       }
     }
 
-    // Tree shaking removes the functions of unrequested exports, and then the minifier removes the
-    // functions only those referenced, so an import only such functions use is only needed if one
-    // of their exports is. One only unreferenced functions use isn't needed at all.
-    let mut groups = None;
+    // An import read only by movable declarations is needed exactly when
+    // an export using one of those declarations is requested.
+    let mut graph = None;
     if find_import_owners {
       if symbols.exports.len() > 1 && symbols.indirect.is_empty() && exports_all.is_empty() {
-        groups = function_groups(
+        graph = declaration_graph(
           body,
-          &owned,
-          &functions,
-          &function_exports,
+          &declarations,
+          &declaration_exports,
           symbols.exports.len(),
         );
       }
-      let owners = function_owners(&owned, &functions, function_exports);
+      let (owners, dependencies) = declaration_owners(&owned, &declarations, declaration_exports);
+      if owners.iter().any(Option::is_none) {
+        // Reassignment or a use outside a movable declaration requires a live binding.
+        graph = None;
+      } else if let Some(graph) = &mut graph {
+        graph.dependencies = dependencies;
+      }
       let mut needed = Vec::with_capacity(symbols.imports.len());
       for (import, local) in symbols.imports.iter_mut().zip(import_locals) {
         let using = match local.and_then(|local| owned.get(local)) {
           Some(Owned {
-            references: References::Functions(using),
+            references: References::Declarations(using),
             ..
           }) if !using.is_empty() => using,
           _ => {
+            graph = None;
             needed.push(true);
             continue;
           }
         };
         let mut import_owners = Vec::new();
-        let owned_by_functions = using
-          .iter()
-          .all(|&function| match &owners[function as usize] {
-            Some(owners) => {
-              import_owners.extend_from_slice(owners);
-              true
-            }
-            None => false,
-          });
-        if owned_by_functions {
+        let owned_by_declarations = using.iter().all(|&decl| match &owners[decl as usize] {
+          Some(owners) => {
+            import_owners.extend_from_slice(owners);
+            true
+          }
+          None => false,
+        });
+        if owned_by_declarations {
           import_owners.sort_unstable();
           import_owners.dedup();
+          if !import_owners.is_empty()
+            && let Some(graph) = &mut graph
+          {
+            graph.import_users.push(using.clone());
+          }
           needed.push(!import_owners.is_empty());
           import.owners = import_owners;
         } else {
@@ -372,6 +380,17 @@ impl Collect {
       }
       let mut needed = needed.into_iter();
       symbols.imports.retain(|_| needed.next().unwrap());
+      if let Some(graph) = &mut graph
+        && !symbols.imports.is_sorted_by_key(|i| i.dep_index)
+      {
+        // asset_symbols sorts the imports by dependency after collecting them.
+        let mut users = std::mem::take(&mut graph.import_users)
+          .into_iter()
+          .zip(&symbols.imports)
+          .collect::<Vec<_>>();
+        users.sort_by_key(|(_, import)| import.dep_index);
+        graph.import_users = users.into_iter().map(|(users, _)| users).collect();
+      }
     }
 
     local_references.sort_by_key(|reference| (reference.from, reference.to));
@@ -405,7 +424,7 @@ impl Collect {
       import_namespace(&mut symbols, dep_index(&source));
     }
 
-    (symbols, groups)
+    (symbols, graph)
   }
 }
 
@@ -712,10 +731,9 @@ impl Visit for Collect {
     };
 
     match &node.decl {
-      DefaultDecl::Fn(function) => self
-        .visit_function_body(&default_function_id(function), |this| {
-          node.visit_children_with(this)
-        }),
+      DefaultDecl::Fn(function) => self.visit_declaration(&default_function_id(function), |this| {
+        node.visit_children_with(this)
+      }),
       _ => node.visit_children_with(self),
     }
   }
@@ -969,7 +987,7 @@ impl Visit for Collect {
   }
 
   fn visit_fn_decl(&mut self, node: &FnDecl) {
-    self.visit_function_body(&id!(node.ident), |this| node.visit_children_with(this));
+    self.visit_declaration(&id!(node.ident), |this| node.visit_children_with(this));
   }
 
   fn visit_class(&mut self, class: &Class) {
@@ -1009,6 +1027,15 @@ impl Visit for Collect {
     } else {
       node.visit_children_with(self);
     }
+  }
+
+  fn visit_update_expr(&mut self, node: &UpdateExpr) {
+    if let Expr::Ident(id) = node.arg.unwrap_parens()
+      && let Some(binding) = self.owned.get_mut(&id!(id))
+    {
+      binding.references = References::Elsewhere;
+    }
+    node.visit_children_with(self);
   }
 
   fn visit_assign_expr(&mut self, node: &AssignExpr) {
@@ -1308,7 +1335,7 @@ impl Collect {
     }
   }
 
-  /// Records the module's static imports and numbers its top-level functions, whose references
+  /// Records the module's static imports and numbers its top-level declarations, whose references
   /// `add_reference` then records (see `find_import_owners`).
   fn find_owned(&mut self, module: &Module) {
     for item in &module.body {
@@ -1320,8 +1347,8 @@ impl Collect {
               self.owned.insert(
                 id!(specifier.local()),
                 Owned {
-                  function: None,
-                  references: References::Functions(Vec::new()),
+                  declaration: None,
+                  references: References::Declarations(Vec::new()),
                 },
               );
             }
@@ -1332,7 +1359,7 @@ impl Collect {
           decl: DefaultDecl::Fn(function),
           ..
         })) => {
-          self.add_function(default_function_id(function));
+          self.add_declaration(default_function_id(function));
           continue;
         }
         ModuleItem::ModuleDecl(ModuleDecl::ExportDecl(ExportDecl { decl, .. }))
@@ -1340,11 +1367,11 @@ impl Collect {
         _ => continue,
       };
       match decl {
-        Decl::Fn(function) => self.add_function(id!(function.ident)),
+        Decl::Fn(function) => self.add_declaration(id!(function.ident)),
         Decl::Var(var) => {
           for decl in &var.decls {
-            if let Some(id) = function_binding(decl) {
-              self.add_function(id);
+            if let Some(id) = movable_binding(decl, var.kind) {
+              self.add_declaration(id);
             }
           }
         }
@@ -1353,24 +1380,24 @@ impl Collect {
     }
   }
 
-  fn add_function(&mut self, id: Id) {
+  fn add_declaration(&mut self, id: Id) {
     self.owned.insert(
       id.clone(),
       Owned {
-        function: Some(self.functions.len() as u32),
-        references: References::Functions(Vec::new()),
+        declaration: Some(self.declarations.len() as u32),
+        references: References::Declarations(Vec::new()),
       },
     );
-    self.functions.push(id);
+    self.declarations.push(id);
   }
 
   /// Records a reference to a binding: the binding is used, and if it is in `owned`, where.
   fn add_reference(&mut self, id: Id) {
     if let Some(owned) = self.owned.get_mut(&id) {
-      match (&mut owned.references, self.function) {
-        (References::Functions(functions), Some(function)) => {
-          if !functions.contains(&function) {
-            functions.push(function);
+      match (&mut owned.references, self.declaration) {
+        (References::Declarations(declarations), Some(decl)) => {
+          if !declarations.contains(&decl) {
+            declarations.push(decl);
           }
         }
         (references, None) => *references = References::Elsewhere,
@@ -1380,24 +1407,31 @@ impl Collect {
     self.used_imports.insert(id);
   }
 
-  /// Visits the body of the top-level function `id` binds, if it does, attributing references in
-  /// it to the function.
-  fn visit_function_body(&mut self, id: &Id, visit: impl FnOnce(&mut Self)) {
-    let function = self.owned.get(id).and_then(|owned| owned.function);
-    if function.is_some() && self.function.is_none() {
-      self.function = function;
+  /// Attribute nested references to their enclosing top-level declaration.
+  fn visit_declaration(&mut self, id: &Id, visit: impl FnOnce(&mut Self)) {
+    let decl = self.owned.get(id).and_then(|owned| owned.declaration);
+    if decl.is_some() && self.declaration.is_none() {
+      self.declaration = decl;
       visit(self);
-      self.function = None;
+      self.declaration = None;
     } else {
       visit(self);
     }
   }
 
-  /// Visits a variable declarator, in the body of the top-level function it declares, if any.
+  /// Only function initializers can contain references among the movable initializers.
   fn visit_declarator(&mut self, decl: &VarDeclarator, visit: impl FnOnce(&mut Self)) {
-    match function_binding(decl) {
-      Some(id) => self.visit_function_body(&id, visit),
-      None => visit(self),
+    match &decl.name {
+      Pat::Ident(name)
+        if self.declaration.is_none()
+          && decl
+            .init
+            .as_deref()
+            .is_some_and(|init| matches!(init.unwrap_parens(), Expr::Fn(_) | Expr::Arrow(_))) =>
+      {
+        self.visit_declaration(&id!(name.id), visit)
+      }
+      _ => visit(self),
     }
   }
 
@@ -1433,127 +1467,136 @@ impl Collect {
   }
 }
 
-/// Connected components of top-level functions. Local references never cross a component,
-/// so a component can move without introducing any new imports or duplicating a binding.
-pub(crate) struct FunctionGroups {
-  pub declarations: Vec<u32>,
+/// Edges between movable top-level declarations, indexed in lowered source order.
+/// An import's direct users differ from its transitive export owners when the
+/// declaration reading it is itself shared by several parts.
+pub struct DeclarationGraph {
   pub exports: Vec<u32>,
+  pub dependencies: Vec<Vec<u32>>,
+  pub(crate) import_users: Vec<Vec<u32>>,
 }
 
-fn function_groups(
+fn declaration_graph(
   body: &[ModuleItem],
-  owned: &HashMap<Id, Owned>,
-  functions: &[Id],
-  function_exports: &[Vec<u32>],
+  declarations: &[Id],
+  declaration_exports: &[Vec<u32>],
   export_count: usize,
-) -> Option<Box<FunctionGroups>> {
-  // Check the actual statements left after ESM lowering. Only declarations that create
-  // functions are safe to move. Also verify the correspondence with Collect's numbering.
-  if body.len() != functions.len() || functions.len() < 2 {
+) -> Option<Box<DeclarationGraph>> {
+  // Check that lowering kept the declarations we numbered, in the same order.
+  if body.len() != declarations.len() || declarations.len() < 2 {
     return None;
   }
-  let mut parent: Vec<_> = (0..functions.len() as u32).collect();
-  fn root(parent: &mut [u32], mut i: u32) -> u32 {
-    while parent[i as usize] != i {
-      parent[i as usize] = parent[parent[i as usize] as usize];
-      i = parent[i as usize];
-    }
-    i
-  }
-  for (i, (item, id)) in body.iter().zip(functions).enumerate() {
+  for (item, id) in body.iter().zip(declarations) {
     let binding = match item {
       ModuleItem::Stmt(Stmt::Decl(Decl::Fn(f))) if f.function.decorators.is_empty() => id!(f.ident),
       ModuleItem::Stmt(Stmt::Decl(Decl::Var(v))) if v.decls.len() == 1 => {
-        function_binding(&v.decls[0])?
+        movable_binding(&v.decls[0], v.kind)?
       }
       _ => return None,
     };
     if &binding != id {
       return None;
     }
-    let References::Functions(users) = &owned[id].references else {
-      return None;
-    };
-    let group = root(&mut parent, i as u32);
-    for &user in users {
-      let other = root(&mut parent, user);
-      parent[other as usize] = group;
-    }
   }
-
   let mut exports = vec![u32::MAX; export_count];
-  for (i, names) in function_exports.iter().enumerate() {
+  for (i, names) in declaration_exports.iter().enumerate() {
     for &name in names {
-      exports[name as usize] = root(&mut parent, i as u32);
+      exports[name as usize] = i as u32;
     }
   }
-  if exports.contains(&u32::MAX) || exports.iter().all(|&group| group == exports[0]) {
+  if exports.contains(&u32::MAX) || exports.iter().all(|&decl| decl == exports[0]) {
     return None;
   }
-  for i in 0..parent.len() {
-    parent[i] = root(&mut parent, i as u32);
-  }
-  Some(Box::new(FunctionGroups {
-    declarations: parent,
+  Some(Box::new(DeclarationGraph {
+    dependencies: Vec::new(),
     exports,
+    import_users: Vec::new(),
   }))
 }
 
-/// The exports that keep each top-level function: its own, and those of the functions that
+/// The exports that keep each top-level declaration: its own, and those of the declarations that
 /// reference it, transitively. None if something else references it, so it is always kept.
-fn function_owners(
+fn declaration_owners(
   owned: &HashMap<Id, Owned>,
-  functions: &[Id],
-  function_exports: Vec<Vec<u32>>,
-) -> Vec<Option<Vec<u32>>> {
-  // The other functions each function references.
-  let mut referenced: Vec<Vec<u32>> = vec![Vec::new(); functions.len()];
-  let mut owners: Vec<Option<Vec<u32>>> = function_exports.into_iter().map(Some).collect();
-  for (function, id) in functions.iter().enumerate() {
+  declarations: &[Id],
+  declaration_exports: Vec<Vec<u32>>,
+) -> (Vec<Option<Vec<u32>>>, Vec<Vec<u32>>) {
+  // Reverse the use lists to follow references from each declaration.
+  let mut referenced: Vec<Vec<u32>> = vec![Vec::new(); declarations.len()];
+  let mut owners: Vec<Option<Vec<u32>>> = declaration_exports.into_iter().map(Some).collect();
+  for (decl, id) in declarations.iter().enumerate() {
     match &owned[id].references {
-      References::Functions(referencing) => {
+      References::Declarations(referencing) => {
         for &by in referencing {
-          if by as usize != function {
-            referenced[by as usize].push(function as u32);
+          if by as usize != decl {
+            referenced[by as usize].push(decl as u32);
           }
         }
       }
-      References::Elsewhere => owners[function] = None,
+      References::Elsewhere => owners[decl] = None,
     }
   }
 
-  let mut queue: Vec<u32> = (0..functions.len() as u32).collect();
+  let mut queue: Vec<u32> = (0..declarations.len() as u32).collect();
   while let Some(by) = queue.pop() {
     let by_owners = owners[by as usize].clone();
-    for &function in &referenced[by as usize] {
-      let changed = match (&by_owners, &mut owners[function as usize]) {
+    for &decl in &referenced[by as usize] {
+      let changed = match (&by_owners, &mut owners[decl as usize]) {
         (_, None) => false,
-        (None, function_owners) => {
-          *function_owners = None;
+        (None, declaration_owners) => {
+          *declaration_owners = None;
           true
         }
-        (Some(by_owners), Some(function_owners)) => {
-          let len = function_owners.len();
-          function_owners.extend_from_slice(by_owners);
-          function_owners.sort_unstable();
-          function_owners.dedup();
-          function_owners.len() != len
+        (Some(by_owners), Some(declaration_owners)) => {
+          let len = declaration_owners.len();
+          declaration_owners.extend_from_slice(by_owners);
+          declaration_owners.sort_unstable();
+          declaration_owners.dedup();
+          declaration_owners.len() != len
         }
       };
       if changed {
-        queue.push(function);
+        queue.push(decl);
       }
     }
   }
-  owners
+  (owners, referenced)
 }
 
-/// The binding a variable declarator gives a function, which tree shaking removes with the
-/// binding, e.g. `const f = () => {}`. Nothing in the function runs until it is called.
-fn function_binding(decl: &VarDeclarator) -> Option<Id> {
-  match (&decl.name, decl.init.as_deref().map(Expr::unwrap_parens)) {
-    (Pat::Ident(name), Some(Expr::Fn(_) | Expr::Arrow(_))) => Some(id!(name.id)),
-    _ => None,
+/// Function bodies run later. Eager initializers must be safe to evaluate independently,
+/// including when an otherwise unused part is omitted. Exclude reads, computed keys,
+/// spreads and calls, which can throw, observe a TDZ or invoke user code.
+fn movable_binding(decl: &VarDeclarator, kind: VarDeclKind) -> Option<Id> {
+  let Pat::Ident(name) = &decl.name else {
+    return None;
+  };
+  let init = decl.init.as_deref()?.unwrap_parens();
+  (matches!(init, Expr::Fn(_) | Expr::Arrow(_))
+    || (kind == VarDeclKind::Const && literal_initializer(init)))
+  .then(|| id!(name.id))
+}
+
+fn literal_initializer(expr: &Expr) -> bool {
+  match expr.unwrap_parens() {
+    Expr::Lit(_) => true,
+    Expr::Array(a) => maybe_grow_default(|| {
+      a.elems
+        .iter()
+        .flatten()
+        .all(|e| e.spread.is_none() && literal_initializer(&e.expr))
+    }),
+    Expr::Object(o) => maybe_grow_default(|| {
+      o.props.iter().all(|p| {
+        let PropOrSpread::Prop(prop) = p else {
+          return false;
+        };
+        let Prop::KeyValue(kv) = &**prop else {
+          return false;
+        };
+        !matches!(kv.key, PropName::Computed(_)) && literal_initializer(&kv.value)
+      })
+    }),
+    _ => false,
   }
 }
 

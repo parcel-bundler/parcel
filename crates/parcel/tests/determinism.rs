@@ -84,4 +84,6 @@ fn rsc_module_ids_are_deterministic() {
 #[test]
 fn split_module_ids_are_deterministic() {
   assert_deterministic("bundler/export-splitting", "index.js");
+  assert_deterministic("bundler/export-splitting-shared", "index.js");
+  assert_deterministic("bundler/export-splitting-locals", "index.js");
 }

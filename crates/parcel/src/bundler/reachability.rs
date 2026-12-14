@@ -4,6 +4,7 @@ use parcel_core::{Asset, AssetGraph, AssetIndex, BundleBehavior, Dependency, Pri
 
 use super::bit_matrix::{BitMatrix, BitRow};
 use super::bundle_roots::BundleRoots;
+use super::export_splitting::Splitter;
 
 pub struct Reachability {
   // Asset index -> class ID.
@@ -19,14 +20,13 @@ pub struct Reachability {
 
 impl Reachability {
   pub fn from_bundle_roots(asset_graph: &AssetGraph, bundle_roots: &BundleRoots) -> Reachability {
-    Self::visit_acyclic(asset_graph, bundle_roots, |_, _| {})
+    Self::compute(asset_graph, bundle_roots, None)
   }
 
-  /// Report acyclic assets in importer-first order once all reaching roots are known.
-  pub(super) fn visit_acyclic(
+  pub(super) fn compute(
     asset_graph: &AssetGraph,
     bundle_roots: &BundleRoots,
-    mut visit: impl FnMut(AssetIndex, &BitRow),
+    mut splitter: Option<&mut Splitter>,
   ) -> Reachability {
     let asset_count = asset_graph.assets.len();
     // Asset -> completed SCC, or u32::MAX until assigned (also used for dead assets).
@@ -119,8 +119,7 @@ impl Reachability {
     drop(stack);
     drop(frames);
 
-    // One row per component, plus a trailing empty component shared by all
-    // unreachable assets.
+    // One row per component. Splitting can append more rows during propagation.
     let component_count = offsets.len() - 1;
     let mut reachable_roots = BitMatrix::new(component_count + 1, bundle_roots.len());
     for (root_index, root) in bundle_roots.iter_members() {
@@ -136,8 +135,25 @@ impl Reachability {
       for &member in component_members {
         let d = discovery[member as usize] as usize;
         let edges = &edge_targets[edge_offsets[d] as usize..edge_offsets[d + 1] as usize];
-        if component_members.len() == 1 && !edges.contains(&member) {
-          visit(AssetIndex(member), &reachable_roots[component]);
+        // A singleton without a self-edge can be replaced here. Its importers
+        // have final demand and its dependencies have not yet been processed.
+        if let Some(splitter) = &mut splitter
+          && component_members.len() == 1
+          && splitter.is_candidate(AssetIndex(member))
+          && !edges.contains(&member)
+          && reachable_roots[component].count_ones() > 1
+          && splitter
+            .split(
+              AssetIndex(member),
+              asset_graph,
+              bundle_roots,
+              &mut asset_components,
+              &mut reachable_roots,
+            )
+            .is_some()
+        {
+          reachable_roots[component].clear();
+          continue;
         }
         for &target in edges {
           let target_component = asset_components[target as usize] as usize;
@@ -158,6 +174,10 @@ impl Reachability {
       edge_offsets,
       seen,
     ));
+    // Unreachable assets use the trailing empty component.
+    if reachable_roots.rows() > component_count + 1 {
+      reachable_roots.push_empty_row();
+    }
     Self::from_components(asset_components, reachable_roots)
   }
 

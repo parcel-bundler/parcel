@@ -3,11 +3,13 @@
 
 use std::collections::HashMap;
 
+use super::reachability::is_sync_dep;
 use indexmap::IndexMap;
 use parcel_core::{
-  AssetFlags, AssetGraph, AssetIndex, AssetType, EnvironmentFlags, PathId, SymbolResolution,
+  Asset, AssetFlags, AssetGraph, AssetIndex, AssetNode, AssetType, EnvironmentFlags, PathId,
+  SymbolResolution,
 };
-use parcel_js::bundling::{export_groups, module_parts};
+use parcel_js::bundling::{Part, declaration_graph, module_parts};
 
 use super::{BitMatrix, BitRow, BundleRoots, Reachability};
 
@@ -16,22 +18,20 @@ pub(super) fn reachability(
   bundle_roots: &BundleRoots,
   project_root: PathId,
 ) -> Reachability {
-  let mut candidates = Vec::new();
-  let reach = Reachability::visit_acyclic(graph, bundle_roots, |index, roots| {
-    let asset = graph.asset(index);
+  let mut requests = HashMap::new();
+  for (i, asset) in graph.assets.iter().enumerate() {
+    let index = AssetIndex::from_index(i);
     if asset.symbols.exports.len() > 1
+      && declaration_graph(asset).is_some()
       && !bundle_roots.is_original_root(index)
       && bundle_roots.manual_shared_bundle(index).is_none()
-      && roots.count_ones() > 1
-      && export_groups(asset).is_some()
     {
-      candidates.push(index);
+      requests.insert(index, Vec::new());
     }
-  });
-  if candidates.is_empty() {
-    return reach;
   }
-  let mut requests: HashMap<_, Vec<_>> = candidates.iter().map(|&i| (i, vec![])).collect();
+  if requests.is_empty() {
+    return Reachability::from_bundle_roots(graph, bundle_roots);
+  }
   for (source, asset, _) in graph.dfs() {
     // Re-exports that weren't bypassed need the original namespace at runtime.
     for dep in asset
@@ -78,77 +78,28 @@ pub(super) fn reachability(
     }
   }
 
-  // Per source export, the part and export index that replace it. Only keep one row
-  // per resulting part after the module's temporary function matrix is dropped.
-  let mut splits: HashMap<AssetIndex, Vec<Option<(AssetIndex, u32)>>> = HashMap::new();
-  let mut parts = Vec::new();
-  let mut part_roots: Vec<Vec<fixedbitset::Block>> = Vec::new();
-  'candidate: for index in candidates {
-    let Some(incoming) = requests.remove(&index) else {
-      continue;
-    };
-    let asset = graph.asset(index);
-    let functions = export_groups(asset).unwrap();
-    // Allocate rows only for requested groups. A large library may export thousands
-    // of functions while just a handful are imported across the whole build.
-    let mut rows = HashMap::new();
-    for &(_, _, export) in &incoming {
-      let next = rows.len();
-      rows.entry(functions[export]).or_insert(next);
-    }
-    if rows.len() < 2 {
-      continue;
-    }
-    let mut roots = BitMatrix::new(rows.len(), bundle_roots.len());
-    // A previously split importer only needs this import in the parts owning it.
-    for (source, import, export) in incoming {
-      let demand = &mut roots[rows[&functions[export]]];
-      if let Some(split) = splits.get(&source) {
-        for &owner in &graph.asset(source).symbols.imports[import].owners {
-          if let Some((part, _)) = split[owner as usize] {
-            let row = &part_roots[part.index() - graph.assets.len()];
-            demand.union_with(BitRow::from_blocks(row));
-          }
-        }
-      } else {
-        demand.union_with(reach.reachable_roots(source));
-      }
-    }
-    let mut partitions: IndexMap<&BitRow, Vec<usize>> = IndexMap::new();
-    for (i, export) in asset.symbols.exports.iter().enumerate() {
-      if export.requested {
-        let Some(&row) = rows.get(&functions[i]) else {
-          // A requested binding with no static importer may be observed at runtime.
-          continue 'candidate;
-        };
-        partitions.entry(&roots[row]).or_default().push(i);
-      }
-    }
-    if partitions.len() < 2 || partitions.keys().any(|r| r.is_clear()) {
-      continue;
-    }
-
-    let (demands, partitions): (Vec<_>, Vec<_>) = partitions.into_iter().unzip();
-    let Some(modules) = module_parts(asset, &partitions) else {
-      continue;
-    };
-    part_roots.extend(demands.into_iter().map(|row| row.blocks().to_vec()));
-    let mut targets = vec![None; functions.len()];
-    for (module, exports) in modules.into_iter().zip(partitions) {
-      let part = AssetIndex::from_index(graph.assets.len() + parts.len());
-      for (new, &old) in exports.iter().enumerate() {
-        targets[old] = Some((part, new as u32));
-      }
-      parts.push(module);
-    }
-    splits.insert(index, targets);
-  }
-
+  let mut splitter = Splitter {
+    requests,
+    splits: HashMap::new(),
+    parts: Vec::new(),
+    nodes: Vec::new(),
+  };
+  let reach = Reachability::compute(graph, bundle_roots, Some(&mut splitter));
+  let Splitter {
+    parts,
+    nodes,
+    splits,
+    ..
+  } = splitter;
   if parts.is_empty() {
     return reach;
   }
-  drop((part_roots, reach));
 
+  // Only links between parts need new dependency nodes. Existing imports
+  // continue to refer to the original source node with redirected symbols.
+  if !nodes.is_empty() {
+    graph.asset_nodes.to_mut().extend(nodes);
+  }
   let assets = graph.assets.to_mut();
   assets.extend(parts);
   for &index in splits.keys() {
@@ -170,11 +121,128 @@ pub(super) fn reachability(
       }
     }
   }
-  graph
-    .asset_ids
-    .to_mut()
-    .assign_short(assets.iter().map(|a| a.id_u64(&project_root)).collect());
-  // Only synchronous modules were added. The original roots still apply, but transitive
-  // dependencies now follow the part that actually imports them.
-  Reachability::from_bundle_roots(graph, bundle_roots)
+  let mut ids = parcel_core::AssetIds::default();
+  ids.assign_short(assets.iter().map(|a| a.id_u64(&project_root)).collect());
+  graph.asset_ids = std::borrow::Cow::Owned(ids);
+  reach
+}
+
+pub(super) struct Splitter {
+  // Importer, import index, and target export index.
+  requests: HashMap<AssetIndex, Vec<(AssetIndex, usize, usize)>>,
+  splits: HashMap<AssetIndex, Vec<Option<(AssetIndex, u32)>>>,
+  parts: Vec<Asset>,
+  nodes: Vec<AssetNode>,
+}
+
+impl Splitter {
+  pub(super) fn is_candidate(&self, index: AssetIndex) -> bool {
+    self.requests.contains_key(&index)
+  }
+
+  pub(super) fn split(
+    &mut self,
+    index: AssetIndex,
+    graph: &AssetGraph,
+    bundle_roots: &BundleRoots,
+    components: &mut Vec<u32>,
+    reachable: &mut BitMatrix,
+  ) -> Option<()> {
+    let incoming = self.requests.remove(&index)?;
+    let asset = graph.asset(index);
+    let declarations = declaration_graph(asset)?;
+    // Allocate bitsets lazily. A large module may have only a few live declarations.
+    let mut rows = vec![None; declarations.dependencies.len()];
+    let mut roots = BitMatrix::new(0, bundle_roots.len());
+    let mut queue = Vec::new();
+    for (source, import, export) in incoming {
+      let decl = declarations.exports[export] as usize;
+      let row = *rows[decl].get_or_insert_with(|| {
+        queue.push(decl);
+        roots.push_empty_row()
+      });
+      if let Some(split) = self.splits.get(&source) {
+        // Import owners include the transitive users of private helpers.
+        for &owner in &graph.asset(source).symbols.imports[import].owners {
+          if let Some((part, _)) = split[owner as usize] {
+            roots[row].union_with(&reachable[components[part.index()] as usize]);
+          }
+        }
+      } else if components[source.index()] != u32::MAX {
+        roots[row].union_with(&reachable[components[source.index()] as usize]);
+      }
+    }
+    if queue.len() < 2 {
+      return None;
+    }
+
+    // A declaration is needed by every root of every declaration that
+    // references it. Recursion converges to one row for the entire cycle.
+    while let Some(decl) = queue.pop() {
+      let src = rows[decl].unwrap();
+      for &dep in &declarations.dependencies[decl] {
+        let dst = *rows[dep as usize].get_or_insert_with(|| roots.push_empty_row());
+        if !roots[src].is_subset(&roots[dst]) {
+          roots.union_rows(dst, src);
+          queue.push(dep as usize);
+        }
+      }
+    }
+    let mut partitions: IndexMap<&BitRow, Part> = IndexMap::new();
+    for (i, export) in asset.symbols.exports.iter().enumerate() {
+      if export.requested {
+        let row = rows[declarations.exports[i] as usize]?;
+        partitions.entry(&roots[row]).or_default().exports.push(i);
+      }
+    }
+    if partitions.len() < 2 || partitions.keys().any(|r| r.is_clear()) {
+      return None;
+    }
+    for (decl, row) in rows.into_iter().enumerate() {
+      if let Some(row) = row {
+        partitions
+          .entry(&roots[row])
+          .or_default()
+          .declarations
+          .push(decl);
+      }
+    }
+    let (demands, partitions): (Vec<_>, Vec<_>) = partitions.into_iter().unzip();
+    let first = graph.assets.len() + self.parts.len();
+    let (modules, nodes) = module_parts(
+      asset,
+      &partitions,
+      first,
+      graph.asset_nodes.len() + self.nodes.len(),
+    )?;
+    let mut targets = vec![None; declarations.exports.len()];
+    for (i, (module, partition)) in modules.iter().zip(&partitions).enumerate() {
+      let part = AssetIndex::from_index(first + i);
+      for (new, &old) in partition.exports.iter().enumerate() {
+        targets[old] = Some((part, new as u32));
+      }
+      let row = reachable.push_row(demands[i]);
+      components.push(row as u32);
+      // The original module is acyclic. All external dependencies still
+      // follow it in component order. Internal edges were propagated above.
+      for import in &module.symbols.imports {
+        if let Some(target) = import.resolved.asset_index()
+          && target.index() < graph.assets.len()
+          && is_sync_dep(
+            graph,
+            bundle_roots,
+            module,
+            &module.dependencies[import.dep_index as usize],
+            target,
+          )
+        {
+          reachable.union_rows(components[target.index()] as usize, row);
+        }
+      }
+    }
+    self.nodes.extend(nodes);
+    self.parts.extend(modules);
+    self.splits.insert(index, targets);
+    Some(())
+  }
 }

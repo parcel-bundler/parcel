@@ -15,7 +15,7 @@ pub use transformer::JsTransformer;
 
 struct JsContent {
   source_size: usize,
-  function_groups: Option<Box<transformer::FunctionGroups>>,
+  declaration_graph: Option<Box<transformer::DeclarationGraph>>,
   output: JsOutput,
   shebang: Option<String>,
   directives: Vec<String>,
