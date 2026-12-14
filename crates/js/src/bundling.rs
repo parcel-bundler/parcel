@@ -1,11 +1,12 @@
-//! Splitting optimized ES modules into parts based on declaration use.
+//! JavaScript module analysis shared by the bundler and packager.
 
 pub use crate::transformer::DeclarationGraph;
 use crate::{JsContent, JsOutput, transformer::Ast};
 use parcel_core::{
-  Asset, AssetFlags, AssetIndex, AssetNode, AssetNodeIndex, AssetSymbols, BundleBehavior,
-  Dependency, DependencyFlags, DependencyResolution, EnvironmentFlags, ImportType, ImportedSymbol,
-  LocalSymbol, Priority, SourceType, SpecifierType, SymbolName, SymbolResolution,
+  Asset, AssetFlags, AssetGraph, AssetIndex, AssetNode, AssetNodeIndex, AssetSymbols,
+  BundleBehavior, Dependency, DependencyFlags, DependencyResolution, Environment, EnvironmentFlags,
+  ImportType, ImportedSymbol, LocalSymbol, Priority, SourceType, SpecifierType, SymbolName,
+  SymbolResolution,
 };
 use std::{
   collections::{HashMap, HashSet},
@@ -17,6 +18,37 @@ use swc_core::{
   common::{DUMMY_SP, GLOBALS},
   quote,
 };
+
+/// Whether a server import of this asset produces a React client reference.
+pub fn is_client_component(asset: &Asset) -> bool {
+  asset.target.environment == Environment::ReactClient
+    && asset
+      .content
+      .downcast_ref::<JsContent>()
+      .is_some_and(|content| {
+        content.directives.iter().any(|d| d == "use client")
+          && !content.directives.iter().any(|d| d == "use client-entry")
+      })
+}
+
+/// The synchronous edges followed when collecting the files a React client
+/// reference must load. Keep placement and packaging on the same traversal.
+pub fn client_dependencies<'a>(
+  graph: &'a AssetGraph,
+  asset: &'a Asset,
+) -> impl Iterator<Item = AssetIndex> + 'a {
+  graph
+    .resolved_dependencies_with_indices(asset)
+    .filter_map(move |(index, resolved)| {
+      let dep = &asset.dependencies[index];
+      let target = graph.asset(resolved);
+      (dep.priority == Priority::Sync
+        && dep.bundle_behavior == BundleBehavior::None
+        && target.bundle_behavior == BundleBehavior::None
+        && target.target.environment == Environment::ReactClient)
+        .then_some(resolved)
+    })
+}
 
 /// Return the declaration graph only when the module can be partitioned.
 /// Only static consumers of individual bindings can bypass the original module.

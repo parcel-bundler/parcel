@@ -9,7 +9,10 @@ use indexmap::{IndexMap, IndexSet};
 use parcel_core::*;
 
 use super::dependencies::is_async_bundle_dependency;
-use crate::JsContent;
+use crate::{
+  JsContent,
+  bundling::{client_dependencies, is_client_component},
+};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct RscServerAction {
@@ -219,7 +222,6 @@ fn client_reference_bundles(
       .map(|(_, _, index)| index)
   };
   let asset_graph = &bundle_graph.asset_graph;
-  let environment = asset_graph.asset(client_component).target.environment;
   let mut modules = FixedBitSet::with_capacity(asset_graph.assets.len());
   let mut stack = vec![client_component];
   let mut bundles = Vec::new();
@@ -246,18 +248,10 @@ fn client_reference_bundles(
       bundles.push(bundle_index);
     }
 
-    let asset = asset_graph.asset(asset_index);
-    for (dep_index, resolved) in asset_graph.resolved_dependencies_with_indices(asset) {
-      let dep = &asset.dependencies[dep_index];
-      let resolved_asset = asset_graph.asset(resolved);
-      if dep.priority == Priority::Sync
-        && dep.bundle_behavior == BundleBehavior::None
-        && resolved_asset.bundle_behavior == BundleBehavior::None
-        && resolved_asset.target.environment == environment
-      {
-        stack.push(resolved);
-      }
-    }
+    stack.extend(client_dependencies(
+      asset_graph,
+      asset_graph.asset(asset_index),
+    ));
   }
   Ok(bundles)
 }
@@ -514,7 +508,7 @@ impl Reference {
       Environment::ReactClient if is_server && has_directive("use client-entry") => {
         Some(Reference::ClientEntry)
       }
-      Environment::ReactClient if is_server && has_directive("use client") => {
+      Environment::ReactClient if is_server && is_client_component(asset) => {
         Some(Reference::Client)
       }
       Environment::ReactServer if has_directive("use server") => Some(if is_server {
