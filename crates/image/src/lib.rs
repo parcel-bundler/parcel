@@ -33,7 +33,13 @@ impl Optimizer for ImageOptimizer {
     let optimized = match bundle.ty {
       AssetType::Png => {
         let bytes = contents.read()?;
-        oxipng::optimize_from_memory(&bytes, &Default::default()).unwrap_or(bytes)
+        let options = lastpng_cli::Options {
+          level: lastpng_cli::Level::Extra,
+          strip: true,
+          exact: false,
+          force: false,
+        };
+        lastpng_cli::optimize(&bytes, options).unwrap_or(bytes)
       }
       AssetType::Jpeg => {
         let bytes = contents.read()?;
@@ -172,7 +178,7 @@ impl Transformer for ImageTransformer {
         // layout except RGBA8, so convert first and resize in one layout. The
         // source layout is restored afterwards -- encoders branch on it (a Luma8
         // image must still reach mozjpeg as JCS_GRAYSCALE, not a 3x larger colour
-        // JPEG), and oxipng only reduces colour types for PNG output.
+        // JPEG), and LastPNG only optimizes PNG output.
         let src_color = img.color();
         // `into_` not `to_`: this moves when the source is already RGBA8 instead of
         // copying the full-size source buffer.
