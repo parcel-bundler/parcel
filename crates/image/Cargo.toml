@@ -20,9 +20,6 @@ fast_image_resize = { version = "5.4.0", default-features = false, features = [
   "only_u8x4",
 ] }
 webp = "0.3.1"
-# Compresses large images' data on several threads (devongovett/libdeflater's parallel feature).
-oxipng = { git = "https://github.com/devongovett/oxipng", branch = "parallel-deflate", default-features = false, features = [
-  "parallel",
-] }
+lastpng-cli = "0.6.0"
 mozjpeg-sys = "2.0.0"
 mozjpeg = "0.10.13"

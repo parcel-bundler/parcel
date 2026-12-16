@@ -4,6 +4,6 @@
   "options": {"mode": "production"},
   "bundles": [
     {"type": "js", "assets": ["index.js"]},
-    {"type": "png", "assets": ["clock.png"]}
+    {"type": "png", "assets": ["clock.png"], "minLosslessPngSavingsPercent": 3}
   ]
 }
