@@ -3008,10 +3008,20 @@ fn entries_add_resolves_targets_from_what_is_set_and_the_defaults() {
     node: 18 << 8,
     ..Engines::from(&CoreEngines::default())
   };
+  let define = |name: &'static str, value: &'static str| TargetDefine {
+    name: name.as_ptr(),
+    name_len: name.len(),
+    value: value.as_ptr(),
+    value_len: value.len(),
+  };
+  let defines = [define("__DEV__", "false")];
   let target = TargetOptions {
     environment: Environment::PARCEL_ENV_NODE as u8,
     flags: TargetOptionFlags::PARCEL_TARGET_HAS_OUTPUT_FORMAT as u8
-      | TargetOptionFlags::PARCEL_TARGET_HAS_INCLUDE_NODE_MODULES as u8,
+      | TargetOptionFlags::PARCEL_TARGET_HAS_INCLUDE_NODE_MODULES as u8
+      | TargetOptionFlags::PARCEL_TARGET_HAS_DEFINES as u8,
+    defines: defines.as_ptr(),
+    defines_len: defines.len(),
     output_format: OutputFormat::PARCEL_OUTPUT_FORMAT_COMMONJS as u8,
     include_node_modules: false,
     engines: &engines,
@@ -3036,6 +3046,7 @@ fn entries_add_resolves_targets_from_what_is_set_and_the_defaults() {
   assert_eq!(default.target.dist_dir, path("/project/dist"));
   assert_eq!(default.target.public_url, "/");
   assert!(default.is_file());
+  assert!(default.target.defines.is_empty());
 
   assert_eq!(server.target.environment, CoreEnvironment::Node);
   assert_eq!(server.target.output_format, CoreOutputFormat::Commonjs);
@@ -3046,6 +3057,10 @@ fn entries_add_resolves_targets_from_what_is_set_and_the_defaults() {
   assert_eq!(
     server.target.include_node_modules,
     parcel_core::IncludeNodeModules::Bool(false)
+  );
+  assert_eq!(
+    server.target.defines.iter().collect::<Vec<_>>(),
+    [(&"__DEV__".to_string(), &"false".to_string())]
   );
   assert_eq!(
     server.content.as_ref().unwrap().read().unwrap().to_vec(),

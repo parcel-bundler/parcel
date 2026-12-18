@@ -27,6 +27,8 @@ pub struct TargetOptions {
   /// runtime.
   pub include_node_modules: Option<bool>,
   pub should_optimize: Option<bool>,
+  /// Globals replaced by expressions: see [`TargetOptions::define`].
+  pub defines: Option<Vec<(String, String)>>,
   pub is_library: bool,
   /// The targets of other environments the entry's code switches to: see
   /// [`TargetOptions::environment_target`].
@@ -51,6 +53,7 @@ impl TargetOptions {
       public_url: None,
       include_node_modules: None,
       should_optimize: None,
+      defines: None,
       is_library: false,
       environments: Vec::new(),
     }
@@ -88,6 +91,19 @@ impl TargetOptions {
 
   pub fn should_optimize(mut self, should_optimize: bool) -> Self {
     self.should_optimize = Some(should_optimize);
+    self
+  }
+
+  /// Replaces the global `name`, or a member path such as `process.env.API_URL` or
+  /// `import.meta.env.API_URL`, in the target's code with `expression`, JavaScript source code, like
+  /// esbuild's `define`: `.define("__DEV__", "false")`, or `.define("VERSION", "\"1.2.3\"")` for a
+  /// string. Code for other environments derived from this target has them too, unless their own
+  /// targets define their own.
+  pub fn define(mut self, name: impl Into<String>, expression: impl Into<String>) -> Self {
+    self
+      .defines
+      .get_or_insert_with(Vec::new)
+      .push((name.into(), expression.into()));
     self
   }
 
@@ -143,8 +159,25 @@ impl TargetOptions {
         *raw
       })
     });
+    let raw_defines = |defines: &[(String, String)]| -> Vec<ffi::TargetDefine> {
+      defines
+        .iter()
+        .map(|(name, value)| ffi::TargetDefine {
+          name: name.as_ptr(),
+          name_len: name.len(),
+          value: value.as_ptr(),
+          value_len: value.len(),
+        })
+        .collect()
+    };
+    let defines = self.defines.as_deref().map(raw_defines);
     Ok(with_sized(|raw: &mut ffi::TargetOptions| {
       raw.environment = self.environment.0;
+      if let Some(defines) = &defines {
+        raw.flags |= ffi::TargetOptionFlags::DEFINES;
+        raw.defines = defines.as_ptr();
+        raw.defines_len = defines.len();
+      }
       if let Some(output_format) = self.output_format {
         raw.flags |= ffi::TargetOptionFlags::OUTPUT_FORMAT;
         raw.output_format = output_format;
@@ -324,5 +357,43 @@ mod tests {
         .environment_target(TargetOptions::new(Environment::ReactServer)),
     );
     assert!(nested.with_raw(|_| ()).is_err());
+  }
+
+  #[test]
+  fn targets_pass_their_defines() {
+    let read = |define: &ffi::TargetDefine| unsafe {
+      (
+        std::str::from_utf8(std::slice::from_raw_parts(define.name, define.name_len)).unwrap(),
+        std::str::from_utf8(std::slice::from_raw_parts(define.value, define.value_len)).unwrap(),
+      )
+    };
+    TargetOptions::new(Environment::Browser)
+      .define("__DEV__", "false")
+      .define("import.meta.env.API", "\"/api\"")
+      .with_raw(|raw| {
+        let raw = unsafe { &*raw };
+        assert_ne!(
+          raw.flags & ffi::TargetOptionFlags::DEFINES,
+          ffi::TargetOptionFlags(0)
+        );
+        let defines = unsafe { std::slice::from_raw_parts(raw.defines, raw.defines_len) };
+        assert_eq!(
+          defines.iter().map(read).collect::<Vec<_>>(),
+          [("__DEV__", "false"), ("import.meta.env.API", "\"/api\"")]
+        );
+      })
+      .unwrap();
+
+    // Unset.
+    TargetOptions::new(Environment::Browser)
+      .with_raw(|raw| {
+        let raw = unsafe { &*raw };
+        assert_eq!(
+          raw.flags & ffi::TargetOptionFlags::DEFINES,
+          ffi::TargetOptionFlags(0)
+        );
+        assert!(raw.defines.is_null());
+      })
+      .unwrap();
   }
 }

@@ -1,5 +1,5 @@
 use std::{
-  collections::HashSet,
+  collections::{HashMap, HashSet},
   path::{Component, Path, PathBuf},
   sync::Arc,
 };
@@ -7,10 +7,11 @@ use std::{
 use serde_json::Value;
 
 use crate::{
-  AssetNodeIndex, AssetRequest, AssetType, BuildOptions, Content, DefaultTargetOptions, Diagnostic,
-  DiagnosticList, Engines, EntryTargets, Environment, EnvironmentFlags, ExportsCondition,
-  FileContent, FileKind, FileSystem, IncludeNodeModules, OutputFormat, ParcelOptions, PathId,
-  SourceLocation, SourceType, SourceUrl, SubPath, Target, TargetConfig, Version, is_glob,
+  AssetNodeIndex, AssetRequest, AssetType, BuildOptions, Content, DefaultTargetOptions, Defines,
+  Diagnostic, DiagnosticList, Engines, EntryTargets, Environment, EnvironmentFlags,
+  ExportsCondition, FileContent, FileKind, FileSystem, IncludeNodeModules, OutputFormat,
+  ParcelOptions, PathId, SourceLocation, SourceType, SourceUrl, SubPath, Target, TargetConfig,
+  Version, is_glob,
 };
 
 /// An entry point of the build: a module built for a target, whose bundle the build outputs.
@@ -200,6 +201,11 @@ pub struct TargetOptions {
   pub include_node_modules: Option<IncludeNodeModules>,
   /// Default: the build's `--optimize`, else in production mode.
   pub should_optimize: Option<bool>,
+  /// Global names and member paths the target's code has replaced by JavaScript expressions,
+  /// given as source code, like esbuild's `define`: `{"__DEV__": "true"}`. Paths are rooted in a
+  /// global or `import.meta` (`import.meta.env.VERSION`). Default: none, or for the target of
+  /// another environment, the entry's.
+  pub defines: Option<HashMap<String, String>>,
   pub is_library: bool,
   /// The targets of other environments the entry's code switches to, e.g. the browser target of a
   /// server entry's client components. What they leave unset is that of the target derived from
@@ -276,6 +282,7 @@ fn resolve_target_in(
       .public_url
       .unwrap_or_else(|| defaults.public_url.clone()),
     source_map: defaults.source_map.clone(),
+    defines: options.defines.map_or_else(Defines::empty, Defines::new),
   };
   let mut others: Vec<TargetConfig> = Vec::with_capacity(options.environments.len());
   for other in options.environments {
@@ -383,6 +390,9 @@ fn configure(mut target: TargetConfig, options: TargetOptions) -> TargetConfig {
     target
       .flags
       .set(EnvironmentFlags::SHOULD_OPTIMIZE, should_optimize);
+  }
+  if let Some(defines) = options.defines {
+    target.defines = Defines::new(defines);
   }
   target
 }
@@ -997,6 +1007,7 @@ impl<'a> ExportsContext<'a> {
       engines: package_engines(pkg, self.engines, context, output_format),
       dist_dir: dir,
       public_url: options.public_url.clone(),
+      defines: Defines::empty(),
     })
   }
 }

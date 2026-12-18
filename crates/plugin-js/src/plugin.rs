@@ -786,6 +786,7 @@ struct JsTargetOptions {
   public_url: Option<String>,
   include_node_modules: Option<parcel_core::IncludeNodeModules>,
   should_optimize: Option<bool>,
+  defines: Option<std::collections::HashMap<String, String>>,
   #[serde(default)]
   is_library: bool,
   /// Keyed by environment.
@@ -805,6 +806,7 @@ struct JsEnvironmentTargetOptions {
   public_url: Option<String>,
   include_node_modules: Option<parcel_core::IncludeNodeModules>,
   should_optimize: Option<bool>,
+  defines: Option<std::collections::HashMap<String, String>>,
 }
 
 impl JsEnvironmentTargetOptions {
@@ -818,6 +820,7 @@ impl JsEnvironmentTargetOptions {
       public_url: self.public_url,
       include_node_modules: self.include_node_modules,
       should_optimize: self.should_optimize,
+      defines: self.defines,
       ..Default::default()
     }
   }
@@ -834,6 +837,7 @@ impl From<JsTargetOptions> for TargetOptions {
       public_url: target.public_url,
       include_node_modules: target.include_node_modules,
       should_optimize: target.should_optimize,
+      defines: target.defines,
       is_library: target.is_library,
       environments: target
         .environments
