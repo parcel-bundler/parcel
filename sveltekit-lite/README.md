@@ -58,8 +58,9 @@ from the browser bundles of the route nodes.
 ### Build-time constants
 
 SvelteKit's runtime reads about 25 constants that Vite defines (`__SVELTEKIT_DEV__`,
-`__SVELTEKIT_PAYLOAD__`, ...). Parcel has no `define`, so the transformer replaces them in
-SvelteKit's runtime files. Each is replaced on its own line, so source maps stay right.
+`__SVELTEKIT_PAYLOAD__`, ...). The entry resolver loads the SvelteKit config and sets them as the
+`defines` of the server's target, and of the browser's, whose `__SVELTEKIT_PAYLOAD__` differs.
+Parcel's JS transformer replaces them, like Vite's `define`.
 
 ### Booting the browser
 
@@ -139,8 +140,6 @@ Found along the way and left for later.
 
 ### Parcel
 
-- **`define`.** Replacing SvelteKit's build-time constants is done with a regex in the transformer.
-  A Parcel option, or a transformer helper, for replacing identifiers would be safer.
 - **`import.meta.dirname` and `import.meta.url`.** Parcel's output has neither
   `import.meta.dirname` nor `import.meta.filename`. `build/transformer.js` replaces the one
   SvelteKit uses. `import.meta.url` in a browser bundle is the source file's `file:` URL rather

@@ -1,10 +1,10 @@
 // Compiles `.svelte` components and `.svelte.js` modules with Svelte's compiler, with each
-// component's styles as a CSS asset of its own, and replaces the build-time constants of
-// SvelteKit's runtime (`__SVELTEKIT_DEV__` and so on).
+// component's styles as a CSS asset of its own. SvelteKit's build-time constants
+// (`__SVELTEKIT_DEV__` and so on) are the globals of the entry resolver's targets.
 import {Transformer} from '@parcel/plugin';
 import nodeFs from 'fs';
 import path from 'path';
-import {isServer, kit, findPackage, loadProject} from './shared.js';
+import {isServer, findPackage, loadProject} from './shared.js';
 
 export default new Transformer({
   async transform({asset, options, fs}) {
@@ -39,20 +39,13 @@ export default new Transformer({
       asset.setCode(result.js.code, result.js.map);
     }
 
-    // SvelteKit's runtime: its build-time constants. Each is replaced on its own line, so lines
-    // keep their source maps.
+    // In development, SvelteKit's router warns when code outside kit calls `history.pushState`,
+    // which it tells from the caller's URL in a stack trace: kit's own is `import.meta.url`.
+    // Parcel's `import.meta.url` is the source file's, not the bundle's the browser runs, so this
+    // finds the bundle's from a stack trace too.
     if (filePath.includes(`${path.sep}@sveltejs${path.sep}kit${path.sep}src${path.sep}runtime${path.sep}`)) {
       let source = asset.getCode();
-      let code = source;
-      if (code.includes('__SVELTEKIT_')) {
-        let values = constants(project, asset.target);
-        code = code.replace(/\b__SVELTEKIT_[A-Z_]+__\b/g, name => values[name] ?? name);
-      }
-      // In development, the router warns when code outside kit calls `history.pushState`, which it
-      // tells from the caller's URL in a stack trace: kit's own is `import.meta.url`. Parcel's
-      // `import.meta.url` is the source file's, not the bundle's the browser runs, so this finds the
-      // bundle's from a stack trace too.
-      code = code.replace(
+      let code = source.replace(
         "const current_module_url = import.meta.url.split('?')[0];",
         "const current_module_url = (/https?:\\/\\/[^\\s)]+?\\.js/.exec(new Error().stack) || [import.meta.url])[0];",
       );
@@ -104,47 +97,6 @@ async function transformComponent(project, asset, options, server) {
     });
   }
   asset.setCode(js, result.js.map);
-}
-
-/**
- * The build-time constants of SvelteKit's runtime, for code built for `target`, as their Vite
- * plugin defines them (see `define` in `src/exports/vite/index.js`). The bundle strategy is
- * always `single`: Parcel splits the browser's code by route itself.
- */
-function constants(project, target) {
-  let {config, dev, globalName} = project;
-  let s = kit.s;
-  let browser = !isServer(target);
-  return {
-    __SVELTEKIT_APP_DIR__: s(config.appDir),
-    __SVELTEKIT_APP_VERSION__: s(config.version.name),
-    // Version checks fetch `_app/version.json`, which isn't written.
-    __SVELTEKIT_APP_VERSION_CHECKS_ENABLED__: 'false',
-    __SVELTEKIT_APP_VERSION_FILE__: s(`${config.appDir}/version.json`),
-    __SVELTEKIT_APP_VERSION_POLL_INTERVAL__: '0',
-    __SVELTEKIT_EMBEDDED__: s(config.embedded),
-    __SVELTEKIT_FORK_PRELOADS__: s(config.experimental.forkPreloads),
-    __SVELTEKIT_PATHS_ASSETS__: s(config.paths.assets),
-    __SVELTEKIT_PATHS_BASE__: s(config.paths.base),
-    __SVELTEKIT_PATHS_RELATIVE__: s(config.paths.relative),
-    __SVELTEKIT_PATHS_ORIGIN__: s(config.paths.origin) ?? 'undefined',
-    __SVELTEKIT_CLIENT_ROUTING__: s(config.router.resolution === 'client'),
-    __SVELTEKIT_HASH_ROUTING__: s(config.router.type === 'hash'),
-    __SVELTEKIT_SERVER_TRACING_ENABLED__: 'false',
-    __SVELTEKIT_SUPPORTS_ASYNC__: s(config.compilerOptions?.experimental?.async ?? false),
-    __SVELTEKIT_DEV__: s(dev),
-    __SVELTEKIT_GLOBAL_NAME__: s(globalName),
-    __SVELTEKIT_CSRF_CHECK_ORIGIN__: s(!config.csrf.trustedOrigins.includes('*')),
-    __SVELTEKIT_LINK_HEADER_PRELOAD__: s(config.output.linkHeaderPreload),
-    __SVELTEKIT_SERVICE_WORKER__: 'false',
-    __SVELTEKIT_ADAPTER_NAME__: s('sveltekit-lite'),
-    __SVELTEKIT_HAS_SERVER_LOAD__: 'true',
-    __SVELTEKIT_HAS_UNIVERSAL_LOAD__: 'true',
-    __SVELTEKIT_HAS_REROUTE__: 'true',
-    __SVELTEKIT_PAYLOAD__: browser ? `globalThis.${globalName}` : '{}',
-    // Kit's build records which features each chunk uses, for adapters. Nothing reads it here.
-    __SVELTEKIT_TRACK__: '(() => {})',
-  };
 }
 
 let compilerPromise;

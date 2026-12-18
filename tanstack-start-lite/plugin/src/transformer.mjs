@@ -41,21 +41,6 @@ import {
   time,
 } from './shared.mjs';
 
-/** The values Start's Vite plugin defines, which its packages read from `process.env`. */
-function defines(dev) {
-  return {
-    TSS_SERVER_FN_BASE: '/_serverFn/',
-    TSS_ROUTER_BASEPATH: '/',
-    TSS_SHELL: 'false',
-    TSS_DEV_SERVER: dev ? 'true' : 'false',
-    // Start's dev server serves route styles itself; Parcel's bundles have them.
-    TSS_DEV_SSR_STYLES_ENABLED: 'false',
-    TSS_DEV_SSR_STYLES_BASEPATH: '/',
-    TSS_INLINE_CSS_ENABLED: 'false',
-    TSS_DISABLE_CSRF_MIDDLEWARE_WARNING: 'false',
-  };
-}
-
 export default new Transformer({
   async transform({asset, options, resolve, fs: assetFs}) {
     return time(options, asset, 'total', () => transform(asset, options, resolve, assetFs));
@@ -65,7 +50,6 @@ export default new Transformer({
 /** Runs each of TanStack's compilers that applies to the asset (see the top of this file). */
 async function transform(asset, options, resolve, assetFs) {
   const isServer = asset.target.isServer();
-  const dev = options.mode !== 'production';
   const query = new URLSearchParams(asset.url.split('?')[1] ?? '');
   const passes = new Passes(asset);
 
@@ -74,9 +58,6 @@ async function transform(asset, options, resolve, assetFs) {
     return;
   }
 
-  if (passes.code.includes('TSS_')) {
-    replaceDefines(passes, defines(dev));
-  }
   if (!/\.[cm]?[jt]sx?$/.test(asset.filePath)) {
     return passes.finish();
   }
@@ -145,15 +126,6 @@ class Passes {
     }
     this.asset.setCode(this.code, map && JSON.parse(map.toString()));
   }
-}
-
-/** Replaces `process.env.NAME` and `import.meta.env.NAME` with the values Start defines. */
-function replaceDefines(passes, values) {
-  const code = passes.code.replace(
-    /\b(?:process\.env|import\.meta\.env)\.(TSS_[A-Z_]+)\b/g,
-    (match, name) => (name in values ? JSON.stringify(values[name]) : match),
-  );
-  passes.update({code, map: null, sameLines: true});
 }
 
 // --- The route tree ---
