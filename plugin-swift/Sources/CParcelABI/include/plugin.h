@@ -1298,6 +1298,12 @@ typedef struct EntryOptions {
 } EntryOptions;
 
 /**
+ * Opaque handle to the files an entry resolver generates with `parcel_outputs_add()`. Valid until
+ * `parcel_plugin_generate_outputs()` returns.
+ */
+typedef uint64_t Outputs;
+
+/**
  * The host functions available to a plugin.
  */
 typedef struct ParcelApi {
@@ -1479,6 +1485,11 @@ typedef struct ParcelApi {
   void (*target_get_custom_condition)(struct Buffer *buf, Target target, uintptr_t index);
   uintptr_t (*dep_get_custom_condition_count)(Dependency dep);
   void (*dep_get_custom_condition)(struct Buffer *buf, Dependency dep, uintptr_t index);
+  bool (*outputs_add)(Outputs outputs,
+                      const uint8_t *path,
+                      uintptr_t path_len,
+                      const uint8_t *contents,
+                      uintptr_t contents_len);
 } ParcelApi;
 
 /**
@@ -1864,6 +1875,24 @@ typedef bool (*ParcelPluginResolveEntryFn)(const uint8_t *path,
                                            Entries entries,
                                            void *state,
                                            struct DiagnosticOptions *diagnostic);
+
+/**
+ * `parcel_plugin_generate_outputs()`: generates files from the finished build for the entry at
+ * `path`, which `parcel_plugin_resolve_entry()` resolved, e.g. a deployment platform's
+ * configuration naming the server's modules and the browser's assets, by adding each with
+ * `parcel_outputs_add()`. Called once per build, after every bundle is written, so bundle
+ * names are final. Parcel writes the files, skipping those whose contents didn't change, and
+ * deletes those a later build no longer generates. Files read through `options` are tracked: a
+ * change to one generates the files again. Fill in `diagnostic` to fail, which discards the files
+ * added.
+ */
+typedef void (*ParcelPluginGenerateOutputsFn)(const uint8_t *path,
+                                              uintptr_t path_len,
+                                              BundleGraph bundle_graph,
+                                              Options options,
+                                              Outputs outputs,
+                                              void *state,
+                                              struct DiagnosticOptions *diagnostic);
 
 /**
  * An asset index no asset has, returned by getters for a missing asset.
@@ -2559,6 +2588,20 @@ static inline void parcel_dep_get_custom_condition(struct Buffer *buf, Dependenc
   parcel_api->dep_get_custom_condition(buf, dep, index);
 }
 
+/** Appended after the first layout: check `parcel_api_has_outputs_add()`. */
+static inline bool parcel_api_has_outputs_add(void) {
+  return PARCEL_API_HAS(outputs_add);
+}
+
+/** Does nothing and returns zero when Parcel is too old to provide it. */
+static inline bool parcel_outputs_add(Outputs outputs, const uint8_t *path, uintptr_t path_len, const uint8_t *contents, uintptr_t contents_len) {
+  if (!PARCEL_API_HAS(outputs_add)) {
+    bool zero = {0};
+    return zero;
+  }
+  return parcel_api->outputs_add(outputs, path, path_len, contents, contents_len);
+}
+
 /**
  * The entry points a plugin defines, matching the `ParcelPlugin*Fn` types Parcel loads
  * them as. Define those your plugin implements: `parcel_plugin_init2()` always, and the
@@ -2595,6 +2638,8 @@ void parcel_plugin_generate(BundleGraph bundle_graph, const struct GenerateDepen
 void parcel_plugin_link_entry(BundleGraph bundle_graph, BundleIndex bundle, Options options, struct LinkResult *result, void *state, struct DiagnosticOptions *diagnostic);
 
 bool parcel_plugin_resolve_entry(const uint8_t *path, uintptr_t path_len, Options options, Entries entries, void *state, struct DiagnosticOptions *diagnostic);
+
+void parcel_plugin_generate_outputs(const uint8_t *path, uintptr_t path_len, BundleGraph bundle_graph, Options options, Outputs outputs, void *state, struct DiagnosticOptions *diagnostic);
 
 #endif
 

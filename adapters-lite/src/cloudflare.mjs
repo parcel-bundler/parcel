@@ -1,80 +1,73 @@
-// The Cloudflare Workers adapter. A framework's entry resolver calls `cloudflareEntries` for its
-// worker entry, and its linker calls `generateCloudflareEntry` for the entries that returns.
+// The Cloudflare Workers adapter. A framework's entry resolver calls `cloudflareEntries` from
+// `resolve` for its worker entry, and `cloudflareOutputs` from `generateOutputs` for the files
+// wrangler needs.
 //
 // The app's wrangler config (`wrangler.jsonc` or `wrangler.json`) only holds what the app owns:
 // its name, compatibility date, bindings and so on. The adapter generates the config wrangler
-// deploys and runs, `dist/wrangler.json`, from it and the bundle graph: the worker's bundle, the
+// deploys and runs, `dist/wrangler.json`, from it and the finished build: the worker's bundle, the
 // modules it loads, the browser's files as its assets, and `nodejs_compat`, since workerd targets
 // import Node's built-ins. It also writes `.wrangler/deploy/config.json`, which points wrangler's
 // commands in the app at the generated config, as Cloudflare's Vite plugin does.
-import {code, join, bundleName} from '@parcel/plugin';
 import path from 'node:path';
 
-const GENERATED = 'adapters-lite-cloudflare';
-
 /**
- * The entries of a worker: `entry` (its `filePath`, and `code` if generated), as `dist/worker.js`,
- * with `target`'s options, and the generated wrangler config and its redirect. The browser's files
- * go in `dist/client`, which Cloudflare serves from the site's root.
+ * The worker's entry: `entry` (its `filePath`, and `code` if generated), as `dist/worker.js`, with
+ * `target`'s options. The browser's files go in `dist/client`, which Cloudflare serves from the
+ * site's root.
  */
-export function cloudflareEntries({dir, dist, fs, entry, target = {}}) {
-  let config = readWranglerConfig(dir, fs);
-  let clientDist = path.join(dist, 'client');
-  let workerTarget = {
-    ...target,
-    // Resolves packages' `workerd` exports, imports built-ins with `node:`, outputs ES modules,
-    // and `parcel run` runs it with wrangler.
-    environment: 'workerd',
-    distDir: dist,
-    environments: {
-      ...target.environments,
-      browser: {distDir: clientDist, publicUrl: '/', ...target.environments?.browser},
-    },
-  };
-  let wranglerJson = path.join(dist, 'wrangler.json');
+export function cloudflareEntries({dist, entry, target = {}}) {
   return [
-    {...entry, distEntry: path.join(dist, 'worker.js'), target: workerTarget},
     {
-      filePath: path.join(dir, GENERATED, 'wrangler.json'),
-      // The generator's input.
-      code: JSON.stringify({config, worker: entry.filePath, dist, clientDist}),
-      distEntry: wranglerJson,
-      generated: true,
-      target: {environment: 'workerd', distDir: dist},
-    },
-    {
-      filePath: path.join(dir, GENERATED, 'redirect.json'),
-      code: JSON.stringify({
-        configPath: path.relative(path.join(dir, '.wrangler/deploy'), wranglerJson),
-      }),
-      distEntry: path.join(dir, '.wrangler/deploy/config.json'),
-      target: {environment: 'workerd', distDir: dist},
+      ...entry,
+      distEntry: path.join(dist, 'worker.js'),
+      target: {
+        ...target,
+        // Resolves packages' `workerd` exports, imports built-ins with `node:`, outputs ES
+        // modules, and `parcel run` runs it with wrangler.
+        environment: 'workerd',
+        distDir: dist,
+        environments: {
+          ...target.environments,
+          browser: {
+            distDir: path.join(dist, 'client'),
+            publicUrl: '/',
+            ...target.environments?.browser,
+          },
+        },
+      },
     },
   ];
 }
 
 /**
- * Generates `asset`, if it's an entry `cloudflareEntries` returned for a linker to generate, or
- * returns null. Call it from a linker's `generateEntry`.
+ * The generated wrangler config, next to the worker's bundle, and the redirect to it in the app at
+ * `dir`, for the worker whose entry is `worker` (the `filePath` given to `cloudflareEntries`).
+ * Reads the app's wrangler config through `fs`, so a change to it generates them again.
  */
-export function generateCloudflareEntry({asset, bundleGraph}) {
-  if (path.basename(path.dirname(asset.filePath)) !== GENERATED) {
-    return null;
-  }
-  let {config, worker, dist, clientDist} = JSON.parse(asset.getCode());
+export function cloudflareOutputs({dir, worker, bundleGraph, fs}) {
+  let config = readWranglerConfig(dir, fs);
+  let bundles = bundleGraph.getBundles();
   // The worker's bundles: its entry, and the modules it imports. Their names are relative to the
   // worker's dist directory, where the config is, so they're the config's paths too.
-  let bundles = bundleGraph
-    .getBundles()
-    .filter(bundle => bundle.type === 'js' && bundle.target.environment === 'workerd');
-  let main = bundles.find(bundle => bundle.getMainEntry()?.filePath === worker);
+  let modules = bundles.filter(
+    bundle => bundle.type === 'js' && bundle.target.environment === 'workerd',
+  );
+  let main = modules.find(bundle => bundle.getMainEntry()?.filePath === worker);
   if (!main) {
     throw new Error(`No bundle for the worker ${worker}`);
   }
-  let modules = bundles.filter(bundle => bundle !== main);
+  let dist = main.target.distDir;
+  let client = bundles.find(bundle => bundle.target.environment === 'browser');
+  let clientDist = client?.target.distDir ?? path.join(dist, 'client');
+
   let flags = config.compatibility_flags ?? [];
+  let {$schema, main: _main, rules: _rules, ...owned} = config;
   let generated = {
-    ...config,
+    main: main.name,
+    rules: [
+      {type: 'ESModule', globs: modules.filter(bundle => bundle !== main).map(bundle => bundle.name)},
+    ],
+    ...owned,
     compatibility_flags: flags.includes('nodejs_compat') ? flags : [...flags, 'nodejs_compat'],
     assets: {...config.assets, directory: path.relative(dist, clientDist)},
     // Parcel already bundled it: wrangler uploads the bundles as they are.
@@ -82,19 +75,15 @@ export function generateCloudflareEntry({asset, bundleGraph}) {
     base_dir: '.',
     find_additional_modules: true,
   };
-  delete generated.main;
-  delete generated.rules;
-  delete generated.$schema;
-  // The bundle names are only known when Parcel writes the config, so they're spliced into it.
-  let json = JSON.stringify(generated, null, 2);
-  let fields = json.slice(1, -2);
-  return {
-    code: code`{
-  "main": ${bundleName(main)},
-  "rules": [{"type": "ESModule", "globs": [${join(modules.map(bundleName), ', ')}]}],${fields}
-}
-`,
-  };
+  let wranglerJson = path.join(dist, 'wrangler.json');
+  let redirect = path.join(dir, '.wrangler', 'deploy', 'config.json');
+  return [
+    {filePath: wranglerJson, contents: JSON.stringify(generated, null, 2) + '\n'},
+    {
+      filePath: redirect,
+      contents: JSON.stringify({configPath: path.relative(path.dirname(redirect), wranglerJson)}) + '\n',
+    },
+  ];
 }
 
 /** The app's wrangler config, without the comments and trailing commas JSONC allows. */

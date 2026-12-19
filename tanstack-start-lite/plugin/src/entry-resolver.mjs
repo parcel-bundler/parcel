@@ -2,7 +2,7 @@
 // platform it's deployed to: its preset, `TANSTACK_START_LITE_PRESET` (`node` by default).
 import {EntryResolver} from '@parcel/plugin';
 import path from 'node:path';
-import {cloudflareEntries} from 'adapters-lite/cloudflare';
+import {cloudflareEntries, cloudflareOutputs} from 'adapters-lite/cloudflare';
 import {runtime} from './shared.mjs';
 
 export default new EntryResolver({
@@ -28,11 +28,9 @@ export default new EntryResolver({
       // Cloudflare serves from the site's root, and the wrangler config generated from the app's.
       case 'cloudflare':
         return cloudflareEntries({
-          dir,
           dist,
-          fs,
           entry: {
-            filePath: path.join(dir, 'tanstack-start-lite-cloudflare.ts'),
+            filePath: cloudflareWorker(dir),
             code: runtime(fs, 'cloudflare.ts'),
           },
           target: {includeNodeModules: true, defines},
@@ -43,7 +41,19 @@ export default new EntryResolver({
         );
     }
   },
+
+  // The cloudflare preset's wrangler config, naming the worker's bundles.
+  generateOutputs({path: dir, options, bundleGraph, fs}) {
+    if (options.env.TANSTACK_START_LITE_PRESET !== 'cloudflare') {
+      return null;
+    }
+    return cloudflareOutputs({dir, worker: cloudflareWorker(dir), bundleGraph, fs});
+  },
 });
+
+function cloudflareWorker(dir) {
+  return path.join(dir, 'tanstack-start-lite-cloudflare.ts');
+}
 
 /**
  * The constants Start's Vite plugin defines, which its packages read from `process.env` and

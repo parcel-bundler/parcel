@@ -4,7 +4,7 @@
 // `Server`, through `runtime/server.js`.
 import {EntryResolver} from '@parcel/plugin';
 import path from 'path';
-import {cloudflareEntries} from 'adapters-lite/cloudflare';
+import {cloudflareEntries, cloudflareOutputs} from 'adapters-lite/cloudflare';
 import {kit, loadProject, readRuntime} from './shared.js';
 
 export default new EntryResolver({
@@ -40,11 +40,9 @@ export default new EntryResolver({
       // the site's root, and the wrangler config generated from the app's.
       case 'cloudflare':
         return cloudflareEntries({
-          dir,
           dist,
-          fs,
           entry: {
-            filePath: path.join(dir, 'sveltekit-lite-cloudflare.js'),
+            filePath: cloudflareWorker(dir),
             code: readRuntime(fs, 'cloudflare.js'),
           },
           target: {
@@ -59,7 +57,19 @@ export default new EntryResolver({
         );
     }
   },
+
+  // The cloudflare preset's wrangler config, naming the worker's bundles.
+  generateOutputs({path: dir, options, bundleGraph, fs}) {
+    if (options.env.SVELTEKIT_LITE_PRESET !== 'cloudflare') {
+      return null;
+    }
+    return cloudflareOutputs({dir, worker: cloudflareWorker(dir), bundleGraph, fs});
+  },
 });
+
+function cloudflareWorker(dir) {
+  return path.join(dir, 'sveltekit-lite-cloudflare.js');
+}
 
 /**
  * The build-time constants of SvelteKit's runtime, as its Vite plugin defines them (see `define` in

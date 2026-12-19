@@ -1,25 +1,31 @@
 # adapters-lite
 
 Deployment adapters for frameworks built on Parcel, as a library rather than a Parcel feature. A
-framework's entry resolver calls an adapter for the entries a platform needs, and its linker calls
-it to generate the platform's config from the complete bundle graph, using Parcel's generated
-entries (an entry with `generated: true`, whose output a linker's `generateEntry` returns).
+framework's entry resolver calls an adapter from `resolve` for the entries a platform needs, and
+from `generateOutputs` for the platform's files, which it generates from the finished build, with
+bundles' final names. Parcel writes them, and deletes them when a later build no longer generates
+them.
 
 ## Cloudflare (`adapters-lite/cloudflare`)
 
 ```js
-// In the framework's entry resolver:
-return cloudflareEntries({dir, dist, fs, entry: {filePath, code}, target: {defines}});
-
-// In the framework's linker:
-export default new Linker({generateEntry: generateCloudflareEntry});
+export default new EntryResolver({
+  resolve({path: dir, options, fs}) {
+    let dist = path.join(dir, 'dist');
+    return cloudflareEntries({dist, entry: {filePath: worker, code}, target: {defines}});
+  },
+  generateOutputs({path: dir, bundleGraph, fs}) {
+    return cloudflareOutputs({dir, worker, bundleGraph, fs});
+  },
+});
 ```
 
 - `dist/worker.js`: the framework's worker entry, built for the `workerd` environment, with the
   browser's files in `dist/client`.
 - `dist/wrangler.json`: the app's `wrangler.jsonc` (its name, compatibility date and bindings), with
   what the build decides: `main`, the modules the worker loads, by their final names, the assets
-  directory, `no_bundle`, and `nodejs_compat`.
+  directory, `no_bundle`, and `nodejs_compat`. The app's config is read through `fs`, so editing it
+  generates this again.
 - `.wrangler/deploy/config.json`: points wrangler's commands in the app at the generated config, as
   Cloudflare's Vite plugin does.
 

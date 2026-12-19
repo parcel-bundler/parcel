@@ -217,4 +217,13 @@ fn test_rust_entry_resolver() {
     code.contains("generated server"),
     "generated server entry missing from:\n{code}"
   );
+
+  // The plugin generated the manifest from the finished build, with the client bundle's name.
+  let manifest = output_fs
+    .read_to_string(client.target.dist_dir.child("manifest.json"))
+    .expect("manifest was not written");
+  assert_eq!(
+    manifest,
+    format!(r#"{{"name": "app", "client": "{}"}}"#, client.name())
+  );
 }

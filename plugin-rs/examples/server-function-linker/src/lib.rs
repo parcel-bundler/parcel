@@ -2,7 +2,7 @@ use std::{fmt::Write, path::Path};
 
 use parcel_plugin::{
   Asset, BundleGraph, Dependency, Diagnostic, Engines, EntryOptions, Environment, FileKind,
-  GenerateDependency, LinkDependency, Linked, LinkedCode, Options, OutputFormat, Plugin,
+  GenerateDependency, LinkDependency, Linked, LinkedCode, Options, OutputFile, OutputFormat, Plugin,
   ResolveResult, Tag, TargetOptions, Version, register_plugin, tag,
 };
 
@@ -73,6 +73,28 @@ impl Plugin for ServerFunctionLinker {
       server = server.code("module.exports = 'generated server';\n");
     }
     Ok(Some(vec![client, server]))
+  }
+
+  fn generate_outputs(
+    &self,
+    _path: &Path,
+    bundle_graph: &BundleGraph,
+    _options: &Options,
+  ) -> Result<Vec<OutputFile>, Diagnostic> {
+    // A deployment manifest naming the client's bundle, written once bundles have their final
+    // names.
+    let Some(client) = bundle_graph.bundles().find(|bundle| {
+      bundle.target().environment() == Environment::Browser && bundle.asset_type() == "js"
+    }) else {
+      return Ok(Vec::new());
+    };
+    let name = client
+      .name()
+      .ok_or_else(|| Diagnostic::new("the client bundle has no name"))?;
+    Ok(vec![OutputFile::new(
+      client.target().dist_dir().join("manifest.json"),
+      format!(r#"{{"name": "app", "client": {name:?}}}"#),
+    )])
   }
 
   fn resolve(

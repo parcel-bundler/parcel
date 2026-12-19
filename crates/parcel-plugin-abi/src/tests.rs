@@ -3397,3 +3397,40 @@ fn resolving_with_load_needs_the_load_entry_point_and_no_code() {
     );
   }
 }
+
+#[test]
+fn outputs_add_collects_files_with_absolute_paths() {
+  let context = OutputsContext::default();
+  let path = test_utils::path("/project/dist/deploy.json");
+  let path = path.to_str().unwrap();
+  let contents = br#"{"main": "worker.js"}"#;
+  assert!(parcel_outputs_add(
+    context.handle(),
+    path.as_ptr(),
+    path.len(),
+    contents.as_ptr(),
+    contents.len()
+  ));
+  // A relative path, and no path.
+  assert!(!parcel_outputs_add(
+    context.handle(),
+    "deploy.json".as_ptr(),
+    "deploy.json".len(),
+    contents.as_ptr(),
+    contents.len()
+  ));
+  assert!(!parcel_outputs_add(
+    context.handle(),
+    ptr::null(),
+    0,
+    contents.as_ptr(),
+    contents.len()
+  ));
+  assert_eq!(
+    context.outputs.into_inner().unwrap(),
+    vec![parcel_core::OutputFile {
+      path: PathId::new(std::path::Path::new(path)),
+      contents: contents.to_vec(),
+    }]
+  );
+}
