@@ -297,7 +297,9 @@ impl Target {
   /// The output format and environment only apply to JavaScript-based languages, and style
   /// conditions only apply to stylesheets. Other asset types are normalized to the environment
   /// of the document that loads them, so that they aren't duplicated, and so that they and their
-  /// dependencies are built for a browser even when imported from server code.
+  /// dependencies are built for a browser even when imported from server code. They're written to
+  /// the dist dir, and served from the public URL, the entry resolver configured for the document's
+  /// environment, if any, e.g. a platform's static files directory.
   pub fn normalize(target: &Arc<Target>, ty: &AssetType) -> Arc<Target> {
     let normalize_js = *ty != AssetType::Js
       && (matches!(
@@ -316,6 +318,10 @@ impl Target {
         .flags
         .difference(EnvironmentFlags::MODULE_TYPE_EXTENSION);
       normalized.include_node_modules = target.client_include_node_modules();
+      if let Some(document) = target.entry_targets.get(normalized.environment) {
+        normalized.dist_dir = document.dist_dir;
+        normalized.public_url = document.public_url.clone();
+      }
     }
     if strip_condition {
       normalized.style_condition = None;
@@ -1172,6 +1178,29 @@ mod tests {
   }
 
   #[test]
+  fn normalized_targets_use_the_configured_document_dist_dir() {
+    let static_dir = PathId::new(std::path::Path::new("/app/static"));
+    let server = entry_target(
+      Environment::Node,
+      vec![TargetConfig {
+        environment: Environment::Browser,
+        dist_dir: static_dir,
+        public_url: "/assets/".into(),
+        ..Default::default()
+      }],
+    );
+    // CSS imported from server code is written with the browser's files.
+    let css = Target::normalize(&server, &AssetType::Css);
+    assert_eq!(css.environment, Environment::Browser);
+    assert_eq!(css.dist_dir, static_dir);
+    assert_eq!(css.public_url, "/assets/");
+    // Without a configured browser target, it stays in the entry's dist dir.
+    let server = entry_target(Environment::Node, vec![]);
+    let css = Target::normalize(&server, &AssetType::Css);
+    assert_eq!(css.dist_dir, server.dist_dir);
+  }
+
+  #[test]
   fn leaf_assets_ignore_the_entry_targets() {
     let root = PathId::new(std::path::Path::new("/"));
     let hash = |target: &Target, ty: &AssetType| {
@@ -1186,7 +1215,7 @@ mod tests {
       Environment::Node,
       vec![TargetConfig {
         environment: Environment::Browser,
-        public_url: "/b/".into(),
+        defines: Defines::new([("DEBUG".into(), "true".into())]),
         ..Default::default()
       }],
     );
