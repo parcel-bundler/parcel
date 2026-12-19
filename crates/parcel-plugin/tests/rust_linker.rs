@@ -159,7 +159,7 @@ fn test_rust_entry_resolver() {
   let tmp = std::env::temp_dir().join("parcel-rust-linker-test");
   let parcelrc_path = tmp.join("rust-entry-resolver.parcelrc");
   let parcelrc = format!(
-    r#"{{"extends":"@parcel/config-default","entryResolvers":["./target/debug/{LIB_PREFIX}server_function_linker_rs.{LIB_EXT}", "..."],"linkers":["./target/debug/{LIB_PREFIX}server_function_linker_rs.{LIB_EXT}", "..."]}}"#
+    r#"{{"extends":"@parcel/config-default","entryResolvers":["./target/debug/{LIB_PREFIX}server_function_linker_rs.{LIB_EXT}", "..."]}}"#
   );
   std::fs::write(&parcelrc_path, parcelrc).expect("write parcelrc");
 
@@ -192,9 +192,7 @@ fn test_rust_entry_resolver() {
     bundle_graph
       .bundles
       .iter()
-      .find(|bundle| {
-        bundle.target.environment == environment && bundle.ty == parcel_core::AssetType::Js
-      })
+      .find(|bundle| bundle.target.environment == environment)
       .unwrap_or_else(|| panic!("no {environment:?} bundle"))
   };
 
@@ -218,14 +216,5 @@ fn test_rust_entry_resolver() {
   assert!(
     code.contains("generated server"),
     "generated server entry missing from:\n{code}"
-  );
-
-  // The plugin generated the manifest from the bundle graph, with the client bundle's final name.
-  let manifest = output_fs
-    .read_to_string(PathId::new(&fixture_dir.join("dist/manifest.json")))
-    .expect("manifest was not written");
-  assert_eq!(
-    manifest,
-    format!(r#"{{"name": "app", "client": "{}"}}"#, client.name())
   );
 }

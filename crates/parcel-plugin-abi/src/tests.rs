@@ -3125,34 +3125,6 @@ fn entries_add_resolves_targets_from_what_is_set_and_the_defaults() {
 }
 
 #[test]
-fn entries_add_marks_generated_entries() {
-  let options = ParcelOptions::default();
-  let context = EntriesContext::new(&options);
-  let file_path = test_utils::path("/project/deploy.json");
-  let file_path = file_path.to_str().unwrap();
-  let code = "{}";
-  let entry = EntryOptions {
-    code: code.as_ptr(),
-    code_len: code.len(),
-    generated: true,
-    ..entry_options(file_path, ptr::null())
-  };
-  assert!(parcel_entries_add(context.handle(), &entry));
-  assert!(parcel_entries_add(
-    context.handle(),
-    &entry_options(file_path, ptr::null())
-  ));
-
-  let entries = context.entries.into_inner().unwrap();
-  let [generated, file] = &entries[..] else {
-    panic!("expected two entries, got {entries:?}");
-  };
-  assert!(generated.generated);
-  assert!(!generated.is_file());
-  assert!(!file.generated);
-}
-
-#[test]
 fn entries_add_rejects_what_it_cannot_honor() {
   let options = ParcelOptions::default();
   let context = EntriesContext::new(&options);

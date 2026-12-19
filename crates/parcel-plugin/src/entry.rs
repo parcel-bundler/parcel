@@ -16,7 +16,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use crate::{
   Asset, Bundle, BundleGraph, Config, ContentBuffer, Dependency, Diagnostic, GenerateDependency,
-  GenerateEntry, LinkDependency, Linked, Options, Plugin, ReportEvent, api, ffi, panic_message,
+  LinkDependency, Linked, Options, Plugin, ReportEvent, api, ffi, panic_message,
 };
 
 /// Runs `call`, turning a panic into a diagnostic naming `scope`, and writes
@@ -404,37 +404,6 @@ pub unsafe fn generate<T: Plugin>(
   let plugin = unsafe { &*(state as *const T) };
   if let Some(Some(linked)) = guard("generate", diagnostic, || {
     plugin.generate(&dependency, &bundle_graph, &options)
-  }) {
-    unsafe { write_linked(result.cast(), linked) };
-  }
-}
-
-/// # Safety
-///
-/// Called only as `parcel_plugin_generate_entry`, with the arguments Parcel passed.
-pub unsafe fn generate_entry<T: Plugin>(
-  raw_bundle_graph: u64,
-  entry: *const c_void,
-  raw_options: u64,
-  result: *mut c_void,
-  state: *mut c_void,
-  diagnostic: *mut c_void,
-) {
-  let diagnostic: *mut ffi::DiagnosticOptions = diagnostic.cast();
-  let min_size = std::mem::offset_of!(ffi::GenerateEntry, bundle) + size_of::<usize>();
-  if entry.is_null() {
-    return;
-  }
-  let Some(raw) = (unsafe { crate::read_sized(entry.cast::<ffi::GenerateEntry>(), min_size) })
-  else {
-    return;
-  };
-  let entry = GenerateEntry::from_raw(&raw);
-  let bundle_graph = unsafe { BundleGraph::from_raw(raw_bundle_graph, raw_options) };
-  let options = unsafe { Options::from_raw(raw_options) };
-  let plugin = unsafe { &*(state as *const T) };
-  if let Some(Some(linked)) = guard("generate_entry", diagnostic, || {
-    plugin.generate_entry(&entry, &bundle_graph, &options)
   }) {
     unsafe { write_linked(result.cast(), linked) };
   }

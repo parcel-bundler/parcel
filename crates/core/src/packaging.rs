@@ -20,8 +20,8 @@ use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 use xxhash_rust::xxh3::Xxh3;
 
 use crate::{
-  AssetIndex, BufferContent, Bundle, BundleBehavior, BundleGraph, Content, Diagnostic,
-  DiagnosticList, LinkedModule, Optimizer, ParcelOptions, PathId, config::ParcelConfig,
+  AssetIndex, Bundle, BundleBehavior, BundleGraph, Content, Diagnostic, DiagnosticList, Optimizer,
+  ParcelOptions, PathId, config::ParcelConfig,
 };
 
 /// Packaged inline bundles, keyed by bundle index and the directory the content was packaged for.
@@ -101,68 +101,15 @@ pub(crate) fn bundle_content<'a>(
   Some(&bundle_graph.asset_graph.asset(first_asset).content)
 }
 
-/// The content that packages a generated entry's bundle: the output a linker generated for it.
-fn generated_entry_content(
-  bundle_graph: &BundleGraph,
-  bundle: &Bundle,
-) -> Option<Arc<dyn Content>> {
-  let [asset] = bundle.assets[..] else {
-    return None;
-  };
-  let module = bundle_graph.links().generated_entry(asset)?;
-  Some(Arc::new(GeneratedEntryContent(module.clone())))
-}
-
-/// A generated entry's output (see `Linker::generate_entry`), packaged with the final names of the
-/// bundles it refers to.
-struct GeneratedEntryContent(Arc<LinkedModule>);
-
-impl Content for GeneratedEntryContent {
-  fn read(&self) -> Result<Vec<u8>, Diagnostic> {
-    Err(Diagnostic::from_message(
-      "A generated entry's output is only known once it's packaged".into(),
-    ))
-  }
-
-  fn ty(&self) -> crate::ContentType {
-    crate::content_type!("generated-entry")
-  }
-
-  fn bundle_dependencies(&self, _bundle_graph: &BundleGraph, _bundle: &Bundle) -> Vec<usize> {
-    self.0.code.bundle_refs().collect()
-  }
-
-  fn embedded_bundles(&self, _bundle_graph: &BundleGraph, _bundle: &Bundle) -> Vec<usize> {
-    Vec::new()
-  }
-
-  fn package(
-    &self,
-    bundle_graph: &BundleGraph,
-    _bundle: &Bundle,
-    _get_inline_bundle_content: &dyn Fn(usize) -> Result<Arc<dyn Content>, DiagnosticList>,
-    _options: &ParcelOptions,
-  ) -> Result<Arc<dyn Content>, DiagnosticList> {
-    let mut output = String::new();
-    self.0.code.write_text(&mut output, bundle_graph)?;
-    Ok(Arc::new(BufferContent::new_string(output)))
-  }
-}
-
 /// The optimizers that run on `bundle`, and the bundles its packager and optimizers declared.
 fn packaging_plan(
   config: &ParcelConfig,
   bundle_graph: &BundleGraph,
   bundle: &Bundle,
 ) -> Result<(Arc<dyn Content>, Vec<Arc<dyn Optimizer>>, Vec<usize>), DiagnosticList> {
-  let content = match generated_entry_content(bundle_graph, bundle) {
-    Some(content) => content,
-    None => bundle_content(bundle_graph, bundle)
-      .ok_or_else(|| {
-        Diagnostic::from_message("Cannot package a bundle with no assets".to_string())
-      })?
-      .clone(),
-  };
+  let content = bundle_content(bundle_graph, bundle)
+    .ok_or_else(|| Diagnostic::from_message("Cannot package a bundle with no assets".to_string()))?
+    .clone();
 
   let mut pipeline = None;
   if let Some(main) = bundle.main_entry_asset {

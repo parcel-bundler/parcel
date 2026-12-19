@@ -11,11 +11,10 @@ use parcel_core::{
   Asset, AssetFlags, AssetIndex, AssetRequest, AssetTag, AssetTags, AssetType, BufferContent,
   Bundle, BundleBehavior, BundleFlags, BundleGraph, BundleGraphDependencyResolution, Conditions,
   Content, ContentWithSourceMap, DependencyFlags, DependencyResolution, Entry, EntryResolver,
-  Environment, EnvironmentFlags, FileContent, FileSystem, GenerateDependency, GenerateEntry,
-  ImportType, LinkCode, LinkDependency, LinkedCode, LinkedModule, Linker, LoadContent, LogMessage,
-  Namer, Optimizer, OutputFormat, PathId, PluginContext, Priority, Reporter, ReporterEvent,
-  Resolver, SourceLocation, SourceType, SourceUrl, SpecifierType, Target, TargetOptions,
-  Transformer,
+  Environment, EnvironmentFlags, FileContent, FileSystem, GenerateDependency, ImportType, LinkCode,
+  LinkDependency, LinkedCode, LinkedModule, Linker, LoadContent, LogMessage, Namer, Optimizer,
+  OutputFormat, PathId, PluginContext, Priority, Reporter, ReporterEvent, Resolver, SourceLocation,
+  SourceType, SourceUrl, SpecifierType, Target, TargetOptions, Transformer,
 };
 use rquickjs::{
   Class, Coerced, Ctx, FromJs, Function, IntoJs, JsLifetime, Object, Symbol, TypedArray,
@@ -856,7 +855,6 @@ struct JsEntry {
   path: PathId,
   code: Option<String>,
   dist_entry: Option<PathId>,
-  generated: bool,
   target: JsTargetOptions,
 }
 
@@ -899,7 +897,6 @@ fn entry_from_js<'js>(ctx: &Ctx<'js>, entry: rquickjs::Value<'js>) -> rquickjs::
     path,
     code: entry.get("code")?,
     dist_entry,
-    generated: entry.get::<_, Option<bool>>("generated")?.unwrap_or(false),
     target,
   })
 }
@@ -955,9 +952,6 @@ impl EntryResolver for JsPlugin {
         resolved.dist_entry = entry.dist_entry;
         if let Some(code) = entry.code {
           resolved = resolved.with_content(Arc::new(BufferContent::new_string(code)));
-        }
-        if entry.generated {
-          resolved = resolved.generated();
         }
         Ok(resolved)
       })
@@ -2770,47 +2764,6 @@ impl Linker for JsPlugin {
             self.link_id_prefix(),
             graph.with(|graph| graph.asset_id(dependency.importer_index).to_owned())?,
             dependency.dependency_index
-          ))
-        })
-      })
-    })
-  }
-
-  fn generate_entry(
-    &self,
-    entry: &GenerateEntry,
-    bundle_graph: &BundleGraph,
-    options: &parcel_core::ParcelOptions,
-  ) -> Result<Option<LinkedModule>, parcel_core::DiagnosticList> {
-    let fs = options.bundle_fs();
-    with_call_scope(|scope| {
-      let graph = Rc::new(scope.wrap_graph(bundle_graph, options));
-      self.with_env(options, |ctx| {
-        let config = self.plugin_config(ctx, "linker")?;
-        let Some(generate_entry) = config.get::<_, Option<Function>>("generateEntry")? else {
-          return Ok(None);
-        };
-        let args = Object::new(ctx.clone())?;
-        args.set(
-          "asset",
-          JsAsset::from_graph(graph.clone(), entry.asset_index),
-        )?;
-        args.set("bundle", JsBundle::new(entry.bundle_index, graph.clone()))?;
-        args.set("bundleGraph", JsBundleGraph::new(graph.clone()))?;
-        args.set("config", self.config_to_js(ctx)?)?;
-        args.set(
-          "options",
-          JsOptions {
-            options: scope.wrap(options),
-          },
-        )?;
-        args.set("fs", plugin_fs(ctx, scope.wrap(&fs))?)?;
-        let result: rquickjs::Value = generate_entry.call((This(config), args))?;
-        Self::linked_module_from_js(ctx, result, &graph, || {
-          Ok(format!(
-            "{}_g{}",
-            self.link_id_prefix(),
-            graph.with(|graph| graph.asset_id(entry.asset_index).to_owned())?
           ))
         })
       })

@@ -19,10 +19,10 @@ use parcel_core::{
 
 use crate::{
   Asset, AssetIndex, Buffer, Bundle, BundleGraph, Dependency, DiagnosticOptions, DiagnosticsRef,
-  InitArgs, LoadArgs, OptionsContext, ParcelPluginDeinitFn, ParcelPluginGenerateEntryFn,
-  ParcelPluginGenerateFn, ParcelPluginInit2Fn, ParcelPluginInitFn, ParcelPluginLinkEntryFn,
-  ParcelPluginLinkFn, ParcelPluginLoadFn, ParcelPluginNameFn, ParcelPluginOptimizeFn,
-  ParcelPluginReportFn, ParcelPluginResolveEntryFn, ParcelPluginResolveFn, ParcelPluginTransformFn,
+  InitArgs, LoadArgs, OptionsContext, ParcelPluginDeinitFn, ParcelPluginGenerateFn,
+  ParcelPluginInit2Fn, ParcelPluginInitFn, ParcelPluginLinkEntryFn, ParcelPluginLinkFn,
+  ParcelPluginLoadFn, ParcelPluginNameFn, ParcelPluginOptimizeFn, ParcelPluginReportFn,
+  ParcelPluginResolveEntryFn, ParcelPluginResolveFn, ParcelPluginTransformFn,
   diagnostics::DiagnosticsView, entry::EntriesContext, parcel_buffer_free, plugin_path,
   read_cdiagnostic, trusted_str, trusted_utf8,
 };
@@ -259,7 +259,6 @@ pub(crate) struct EntryPoints {
   pub(crate) link: Option<ParcelPluginLinkFn>,
   pub(crate) link_entry: Option<ParcelPluginLinkEntryFn>,
   pub(crate) generate: Option<ParcelPluginGenerateFn>,
-  pub(crate) generate_entry: Option<ParcelPluginGenerateEntryFn>,
   resolve_entry: Option<ParcelPluginResolveEntryFn>,
   deinit: Option<ParcelPluginDeinitFn>,
 }
@@ -281,7 +280,6 @@ impl EntryPoints {
       link: get(lib, "parcel_plugin_link"),
       link_entry: get(lib, "parcel_plugin_link_entry"),
       generate: get(lib, "parcel_plugin_generate"),
-      generate_entry: get(lib, "parcel_plugin_generate_entry"),
       resolve_entry: get(lib, "parcel_plugin_resolve_entry"),
       deinit: get(lib, "parcel_plugin_deinit"),
     }
@@ -295,10 +293,7 @@ impl EntryPoints {
       PluginKind::Optimizer => self.optimize.is_some(),
       PluginKind::Reporter => self.report.is_some(),
       PluginKind::Linker => {
-        self.link.is_some()
-          || self.link_entry.is_some()
-          || self.generate.is_some()
-          || self.generate_entry.is_some()
+        self.link.is_some() || self.link_entry.is_some() || self.generate.is_some()
       }
       PluginKind::EntryResolver => self.resolve_entry.is_some(),
     }
@@ -751,7 +746,6 @@ impl CPlugin {
         link: None,
         link_entry: None,
         generate: None,
-        generate_entry: None,
         resolve_entry: None,
         deinit: None,
       },

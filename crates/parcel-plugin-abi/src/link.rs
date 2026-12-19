@@ -9,8 +9,8 @@ use std::hash::{Hash, Hasher};
 
 use parcel_core::{
   AssetIndex as CoreAssetIndex, BundleGraph as CoreBundleGraph, Diagnostic as CoreDiagnostic,
-  DiagnosticList, GenerateDependency as CoreGenerateDependency, GenerateEntry as CoreGenerateEntry,
-  LinkCode, LinkDependency as CoreLinkDependency, LinkedCode, LinkedModule, ParcelOptions,
+  DiagnosticList, GenerateDependency as CoreGenerateDependency, LinkCode,
+  LinkDependency as CoreLinkDependency, LinkedCode, LinkedModule, ParcelOptions,
 };
 
 use crate::{
@@ -79,25 +79,6 @@ pub struct GenerateDependency {
 impl_extensible!(
   GenerateDependency,
   min_size = std::mem::offset_of!(GenerateDependency, dependency_index) + size_of::<usize>()
-);
-
-/// The generated entry `parcel_plugin_generate_entry()` generates the output of: one an entry
-/// resolver added with `generated` set. Parcel allocates it and sets `size`. Check fields after the
-/// first layout with `PARCEL_HAS_FIELD()`.
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct GenerateEntry {
-  /// `sizeof(GenerateEntry)` as Parcel was built. Always the first member.
-  pub size: usize,
-  /// The entry's asset, whose content is the input its entry resolver gave it.
-  pub asset: AssetIndex,
-  /// The bundle the output is written as.
-  pub bundle: BundleIndex,
-}
-
-impl_extensible!(
-  GenerateEntry,
-  min_size = std::mem::offset_of!(GenerateEntry, bundle) + size_of::<BundleIndex>()
 );
 
 /// The module a linker generated, filled in by `parcel_plugin_link()` or
@@ -370,43 +351,6 @@ impl parcel_core::Linker for CPlugin {
         self.link_id_prefix(),
         bundle_graph.asset_id(dependency.importer_index),
         dependency.dependency_index
-      )
-    })
-  }
-
-  fn generate_entry(
-    &self,
-    entry: &CoreGenerateEntry,
-    bundle_graph: &CoreBundleGraph,
-    options: &ParcelOptions,
-  ) -> Result<Option<LinkedModule>, DiagnosticList> {
-    let Some(generate_entry) = self.entry_points.generate_entry else {
-      return Ok(None);
-    };
-    let context = OptionsContext::new(options);
-    let raw = GenerateEntry {
-      size: size_of::<GenerateEntry>(),
-      asset: entry.asset_index.0,
-      bundle: entry.bundle_index,
-    };
-    let mut result = LinkResult::default();
-    let mut diagnostic = context.out_param();
-    generate_entry(
-      bundle_graph as *const CoreBundleGraph as BundleGraph,
-      &raw,
-      context.handle(),
-      &mut result,
-      self.state,
-      &mut diagnostic,
-    );
-    if let Some(diagnostics) = self.read_diagnostic(&mut diagnostic, &context) {
-      return Err(diagnostics);
-    }
-    self.linked_module(&result, bundle_graph, || {
-      format!(
-        "{}_g{}",
-        self.link_id_prefix(),
-        bundle_graph.asset_id(entry.asset_index)
       )
     })
   }
