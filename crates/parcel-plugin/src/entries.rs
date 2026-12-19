@@ -288,6 +288,7 @@ pub struct EntryOptions {
   target: TargetOptions,
   code: Option<String>,
   dist_entry: Option<PathBuf>,
+  generated: bool,
 }
 
 impl EntryOptions {
@@ -298,6 +299,7 @@ impl EntryOptions {
       target: TargetOptions::default(),
       code: None,
       dist_entry: None,
+      generated: false,
     }
   }
 
@@ -320,6 +322,15 @@ impl EntryOptions {
     self
   }
 
+  /// Makes this an entry whose output a linker generates once the bundle graph is complete
+  /// ([`Plugin::generate_entry`](crate::Plugin::generate_entry)), e.g. a deployment config listing
+  /// the build's bundles by their final names. Its [`code`](Self::code), if any, is the linker's
+  /// input, which isn't transformed, and the file need not exist.
+  pub fn generated(mut self) -> Self {
+    self.generated = true;
+    self
+  }
+
   /// Adds the entry to `entries` during `parcel_plugin_resolve_entry`.
   pub(crate) fn add(&self, entries: ffi::Entries) -> Result<(), Diagnostic> {
     let file_path = utf8_path(&self.file_path)?;
@@ -337,6 +348,7 @@ impl EntryOptions {
           raw.dist_entry_len = dist_entry.len();
         }
         raw.target = target;
+        raw.generated = self.generated;
         unsafe { crate::api::host!(entries_add)(entries, raw) }
       })
     })?;

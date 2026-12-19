@@ -2,8 +2,8 @@ use std::{fmt::Write, path::Path};
 
 use parcel_plugin::{
   Asset, BundleGraph, Dependency, Diagnostic, Engines, EntryOptions, Environment, FileKind,
-  GenerateDependency, LinkDependency, Linked, LinkedCode, Options, OutputFormat, Plugin,
-  ResolveResult, Tag, TargetOptions, Version, register_plugin, tag,
+  GenerateDependency, GenerateEntry, LinkDependency, Linked, LinkedCode, Options, OutputFormat,
+  Plugin, ResolveResult, Tag, TargetOptions, Version, register_plugin, tag,
 };
 
 /// The module listing every page's URL and every server module, which only the complete bundle
@@ -24,8 +24,9 @@ static SERVER_MODULE: Tag = tag!("server-module");
 /// As a resolver, it resolves `virtual:pages` as linked, and generates it as a linker: the URLs
 /// of the bundles of every page, and the names of the server modules.
 ///
-/// As an entry resolver, it resolves the project directory to the app's client entry, and a server
-/// entry, which it generates when the project doesn't have its own `server.js`.
+/// As an entry resolver, it resolves the project directory to the app's client entry, a server
+/// entry, which it generates when the project doesn't have its own `server.js`, and a manifest,
+/// which it generates as a linker from the bundle graph: the client bundle's name.
 struct ServerFunctionLinker;
 
 fn link_error(error: std::fmt::Error) -> Diagnostic {
@@ -53,9 +54,8 @@ impl Plugin for ServerFunctionLinker {
     if !options.file_kind(path).contains(FileKind::DIR) {
       return Ok(None);
     }
-    let client = EntryOptions::file(path.join("src/app.js")).target(
-      TargetOptions::new(Environment::Browser).public_url("/static/"),
-    );
+    let client = EntryOptions::file(path.join("src/app.js"))
+      .target(TargetOptions::new(Environment::Browser).public_url("/static/"));
     let mut node = Engines::default();
     node.node = Some(Version {
       major: 18,
@@ -72,7 +72,12 @@ impl Plugin for ServerFunctionLinker {
     {
       server = server.code("module.exports = 'generated server';\n");
     }
-    Ok(Some(vec![client, server]))
+    let manifest = EntryOptions::file(path.join("manifest.json"))
+      .target(TargetOptions::new(Environment::Node))
+      .dist_entry(path.join("dist/manifest.json"))
+      .code("app")
+      .generated();
+    Ok(Some(vec![client, server, manifest]))
   }
 
   fn resolve(
@@ -87,6 +92,33 @@ impl Plugin for ServerFunctionLinker {
     } else {
       ResolveResult::None
     })
+  }
+
+  fn generate_entry(
+    &self,
+    entry: &GenerateEntry,
+    bundle_graph: &BundleGraph,
+    _options: &Options,
+  ) -> Result<Option<Linked>, Diagnostic> {
+    let Some(manifest) = bundle_graph.asset(entry.asset) else {
+      return Ok(None);
+    };
+    if !manifest.file_path().ends_with("manifest.json") {
+      return Ok(None);
+    }
+    let client = (0..bundle_graph.bundle_count()).find(|&index| {
+      bundle_graph.bundle(index).is_some_and(|bundle| {
+        bundle.asset_type() == "js" && bundle.target().environment() == Environment::Browser
+      })
+    });
+    let mut code = LinkedCode::new();
+    write!(code, "{{\"name\": {:?}", manifest.content()?).unwrap();
+    if let Some(client) = client {
+      code.push_str(", \"client\": ");
+      code.bundle_name(client);
+    }
+    code.push_str("}");
+    Ok(Some(Linked::new(code)))
   }
 
   fn generate(

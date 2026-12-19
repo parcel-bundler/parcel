@@ -124,7 +124,10 @@ impl TransformRequest {
         None => asset,
       };
       let mut asset = transform(asset, transformer_pipeline, &ctx)?;
-      asset.target = Target::normalize(&asset.target, &asset.ty);
+      // A generated entry keeps the target its entry resolver gave it, since no document loads it.
+      if asset.pipeline.as_deref() != Some(crate::GENERATED_ENTRY_PIPELINE) {
+        asset.target = Target::normalize(&asset.target, &asset.ty);
+      }
 
       let resolve = |dep: &mut Dependency| -> Result<(), DiagnosticList> {
         if dep.resolution == DependencyResolution::None {

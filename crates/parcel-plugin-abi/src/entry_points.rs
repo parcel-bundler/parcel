@@ -9,8 +9,8 @@ use std::ffi::c_void;
 
 use crate::{
   Asset, Bundle, BundleGraph, BundleIndex, Dependency, DiagnosticOptions, Entries,
-  GenerateDependency, LinkDependency, LinkResult, OptimizeResult, Options, ParcelApi, ReportEvent,
-  ResolveResult,
+  GenerateDependency, GenerateEntry, LinkDependency, LinkResult, OptimizeResult, Options,
+  ParcelApi, ReportEvent, ResolveResult,
 };
 
 /// The raw byte `parcel_plugin_init()` returns, one of `PARCEL_INIT_*`. Parcel
@@ -228,6 +228,21 @@ pub type ParcelPluginLinkFn = extern "C" fn(
 pub type ParcelPluginGenerateFn = extern "C" fn(
   bundle_graph: BundleGraph,
   dependency: *const GenerateDependency,
+  options: Options,
+  result: *mut LinkResult,
+  state: *mut c_void,
+  diagnostic: *mut DiagnosticOptions,
+);
+
+/// `parcel_plugin_generate_entry()`: generates the output of a generated entry (an entry an entry
+/// resolver added with `generated` set), once the bundle graph is complete, e.g. a deployment
+/// config listing the build's bundles. Write it into `*result`, whose `size` Parcel set, and set
+/// `linked`, or leave it alone to let the next linker try; it's an error if none does. The output
+/// is written as is: `PARCEL_LINK_CODE_REQUIRE` is an error, and bundle names and URLs are written
+/// as JSON strings. Called in parallel. Fill in `diagnostic` to fail.
+pub type ParcelPluginGenerateEntryFn = extern "C" fn(
+  bundle_graph: BundleGraph,
+  entry: *const GenerateEntry,
   options: Options,
   result: *mut LinkResult,
   state: *mut c_void,

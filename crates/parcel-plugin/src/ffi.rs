@@ -1043,10 +1043,12 @@ pub struct EntryOptions {
   pub dist_entry_len: usize,
   #[doc = " The entry's target, or NULL for a browser target with every default."]
   pub target: *const TargetOptions,
+  #[doc = " Whether a linker generates the entry's output once the bundle graph is complete\n (`parcel_plugin_generate_entry()`), e.g. a deployment config listing the build's bundles.\n `code`, if any, is the linker's input, which isn't transformed, and the file need not exist.\n Check `PARCEL_HAS_FIELD(entry, generated)` before setting it."]
+  pub generated: bool,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-  ["Size of EntryOptions"][::std::mem::size_of::<EntryOptions>() - 64usize];
+  ["Size of EntryOptions"][::std::mem::size_of::<EntryOptions>() - 72usize];
   ["Alignment of EntryOptions"][::std::mem::align_of::<EntryOptions>() - 8usize];
   ["Offset of field: EntryOptions::size"][::std::mem::offset_of!(EntryOptions, size) - 0usize];
   ["Offset of field: EntryOptions::file_path"]
@@ -1061,6 +1063,8 @@ const _: () = {
   ["Offset of field: EntryOptions::dist_entry_len"]
     [::std::mem::offset_of!(EntryOptions, dist_entry_len) - 48usize];
   ["Offset of field: EntryOptions::target"][::std::mem::offset_of!(EntryOptions, target) - 56usize];
+  ["Offset of field: EntryOptions::generated"]
+    [::std::mem::offset_of!(EntryOptions, generated) - 64usize];
 };
 #[doc = " The host functions available to a plugin."]
 #[repr(C)]
@@ -1792,6 +1796,26 @@ const _: () = {
     [::std::mem::offset_of!(GenerateDependency, importer) - 8usize];
   ["Offset of field: GenerateDependency::dependency_index"]
     [::std::mem::offset_of!(GenerateDependency, dependency_index) - 16usize];
+};
+#[doc = " The generated entry `parcel_plugin_generate_entry()` generates the output of: one an entry\n resolver added with `generated` set. Parcel allocates it and sets `size`. Check fields after the\n first layout with `PARCEL_HAS_FIELD()`."]
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct GenerateEntry {
+  #[doc = " `sizeof(GenerateEntry)` as Parcel was built. Always the first member."]
+  pub size: usize,
+  #[doc = " The entry's asset, whose content is the input its entry resolver gave it."]
+  pub asset: AssetIndex,
+  #[doc = " The bundle the output is written as."]
+  pub bundle: BundleIndex,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+  ["Size of GenerateEntry"][::std::mem::size_of::<GenerateEntry>() - 24usize];
+  ["Alignment of GenerateEntry"][::std::mem::align_of::<GenerateEntry>() - 8usize];
+  ["Offset of field: GenerateEntry::size"][::std::mem::offset_of!(GenerateEntry, size) - 0usize];
+  ["Offset of field: GenerateEntry::asset"][::std::mem::offset_of!(GenerateEntry, asset) - 8usize];
+  ["Offset of field: GenerateEntry::bundle"]
+    [::std::mem::offset_of!(GenerateEntry, bundle) - 16usize];
 };
 #[doc = " The module a linker generated, filled in by `parcel_plugin_link()` or\n `parcel_plugin_link_entry()`. Parcel zero-initializes it, apart from `size`, so leaving it\n alone links nothing."]
 #[repr(C)]

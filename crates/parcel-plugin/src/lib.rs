@@ -30,7 +30,8 @@
 //! `parcel_plugin_transform`, `parcel_plugin_resolve`, `parcel_plugin_load`,
 //! `parcel_plugin_resolve_entry`, `parcel_plugin_name`,
 //! `parcel_plugin_optimize`, `parcel_plugin_report`, `parcel_plugin_link`,
-//! `parcel_plugin_link_entry`, and `parcel_plugin_generate`. Override only the methods you need; the default
+//! `parcel_plugin_link_entry`, `parcel_plugin_generate`, and
+//! `parcel_plugin_generate_entry`. Override only the methods you need; the default
 //! implementations return an error so misconfiguration is visible immediately,
 //! except the reporter methods, which do nothing so a reporter only implements
 //! the events it handles, and the linker methods, which link nothing.
@@ -476,7 +477,7 @@ pub use ffi::AssetFlags;
 pub use ffi::BundleFlags;
 
 pub use entries::{EntryOptions, TargetOptions};
-pub use link::{GenerateDependency, LinkDependency, Linked, LinkedCode};
+pub use link::{GenerateDependency, GenerateEntry, LinkDependency, Linked, LinkedCode};
 pub use tag::Tag;
 
 pub type AssetIndex = ffi::AssetIndex;
@@ -2882,6 +2883,21 @@ pub trait Plugin: Sized + Send + Sync {
     Ok(None)
   }
 
+  /// Called once the bundle graph is complete, for each generated entry
+  /// ([`EntryOptions::generated`]), in parallel. Return its output, e.g. a deployment config that
+  /// refers to bundles with [`LinkedCode::bundle_name`], or `None` to leave it to the next linker.
+  /// It's an error if no linker generates it. The output is written as is: requiring an asset is
+  /// an error, and bundle names and URLs are written as JSON strings. Override when acting as a
+  /// linker.
+  fn generate_entry(
+    &self,
+    _entry: &GenerateEntry,
+    _bundle_graph: &BundleGraph,
+    _options: &Options,
+  ) -> Result<Option<Linked>, Diagnostic> {
+    Ok(None)
+  }
+
   /// Called once for each bundle once the bundle graph is complete. Return a module that runs
   /// when the bundle starts, before its entries, or `None`. Override when acting as a linker.
   fn link_entry(
@@ -2896,11 +2912,11 @@ pub trait Plugin: Sized + Send + Sync {
 
 // ── register_plugin! macro ────────────────────────────────────────────────
 
-/// Generates all twelve ABI exports for a type that implements [`Plugin`]:
+/// Generates all thirteen ABI exports for a type that implements [`Plugin`]:
 /// `parcel_plugin_init2`, `parcel_plugin_deinit`, `parcel_plugin_transform`,
 /// `parcel_plugin_resolve`, `parcel_plugin_load`, `parcel_plugin_resolve_entry`, `parcel_plugin_name`, `parcel_plugin_optimize`,
-/// `parcel_plugin_report`, `parcel_plugin_link`, `parcel_plugin_generate`, and
-/// `parcel_plugin_link_entry`.
+/// `parcel_plugin_report`, `parcel_plugin_link`, `parcel_plugin_generate`,
+/// `parcel_plugin_generate_entry`, and `parcel_plugin_link_entry`.
 ///
 /// ```rust,ignore
 /// register_plugin!(MyPlugin);
@@ -2908,7 +2924,7 @@ pub trait Plugin: Sized + Send + Sync {
 ///
 /// `parcel_plugin_init2` calls [`Plugin::new`] and boxes the result as the
 /// per-entry state pointer, and `parcel_plugin_deinit` drops the box. The other
-/// ten borrow it as `&MyPlugin` and call the corresponding trait method. Each
+/// eleven borrow it as `&MyPlugin` and call the corresponding trait method. Each
 /// catches panics, reporting them as diagnostics rather than unwinding into
 /// Parcel.
 #[macro_export]
@@ -2948,6 +2964,27 @@ macro_rules! register_plugin {
         $crate::__private::generate::<$type>(
           bundle_graph,
           dependency,
+          options,
+          result,
+          state,
+          diagnostic,
+        )
+      }
+    }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn parcel_plugin_generate_entry(
+      bundle_graph: u64,
+      entry: *const ::core::ffi::c_void,
+      options: u64,
+      result: *mut ::core::ffi::c_void,
+      state: *mut ::core::ffi::c_void,
+      diagnostic: *mut ::core::ffi::c_void,
+    ) {
+      unsafe {
+        $crate::__private::generate_entry::<$type>(
+          bundle_graph,
+          entry,
           options,
           result,
           state,

@@ -31,6 +31,12 @@ impl Project {
   /// Builds the project `name` with `files`, and `entry` (a path in it, or "." for its directory).
   #[track_caller]
   fn new(name: &str, entry: &str, files: &[(&str, &str)]) -> Project {
+    Project::with_mode(name, entry, files, BuildMode::Development)
+  }
+
+  /// [`new`](Self::new), built in `mode`.
+  #[track_caller]
+  fn with_mode(name: &str, entry: &str, files: &[(&str, &str)], mode: BuildMode) -> Project {
     let fs = Arc::new(OverlayFileSystem::new());
     let output_fs = Arc::new(MemoryFileSystem::new());
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -43,7 +49,7 @@ impl Project {
       fs.write(path, contents.as_bytes()).unwrap();
     }
     let options = BuildOptions {
-      mode: BuildMode::Development,
+      mode,
       optimize: None,
       content_hash: None,
       source_map: None,
@@ -407,4 +413,83 @@ fn optimizer_fs_reads_package_again() {
   assert!(project.output("index.js").starts_with("// one\n"));
   assert_eq!(project.change("banner.txt", "two"), REPACKAGED);
   assert!(project.output("index.js").starts_with("// two\n"));
+}
+
+#[test]
+fn generated_entries_follow_the_names_of_the_bundles_they_list() {
+  let mut project = Project::with_mode(
+    "generated-entry",
+    ".",
+    &[
+      (
+        ".parcelrc",
+        r#"{"extends": "@parcel/config-default", "entryResolvers": ["./entry-resolver.mjs", "..."], "linkers": ["./linker.mjs", "..."]}"#,
+      ),
+      (
+        "entry-resolver.mjs",
+        r#"
+          import {EntryResolver} from '@parcel/plugin';
+          import path from 'path';
+          export default new EntryResolver({
+            resolve({path: dir}) {
+              let dist = path.join(dir, 'dist');
+              let target = {environment: 'workerd', distDir: dist};
+              return [
+                {filePath: path.join(dir, 'server.js'), distEntry: path.join(dist, 'worker.js'), target},
+                {
+                  filePath: path.join(dir, 'client.js'),
+                  distEntry: path.join(dist, 'client.js'),
+                  target: {environment: 'browser', distDir: dist, publicUrl: '/'},
+                },
+                {
+                  filePath: path.join(dir, 'deploy.json'),
+                  distEntry: path.join(dist, 'deploy.json'),
+                  generated: true,
+                  target,
+                },
+              ];
+            },
+          });
+        "#,
+      ),
+      (
+        "linker.mjs",
+        r#"
+          import {Linker, code, join, bundleName} from '@parcel/plugin';
+          export default new Linker({
+            generateEntry({bundleGraph}) {
+              let bundles = bundleGraph.getBundles().filter(bundle => bundle.type === 'js');
+              return {code: code`[${join(bundles.map(bundleName), ', ')}]`};
+            },
+          });
+        "#,
+      ),
+      (
+        "server.js",
+        "export default {fetch: () => new Response('')};",
+      ),
+      ("client.js", "import('./page.js');"),
+      ("page.js", "export const title = 'a';"),
+    ],
+    BuildMode::Production,
+  );
+  let before = project.output("deploy.json");
+  assert!(before.contains("\"worker.js\""), "{before}");
+
+  // The browser's page bundle's content hashed name changes, so the generated entry is packaged again with it,
+  // though nothing it was generated from changed.
+  project.change("page.js", "export const title = 'b';");
+  let after = project.output("deploy.json");
+  assert_ne!(before, after);
+  let page = after
+    .split('"')
+    .find(|name| name.contains("page"))
+    .unwrap_or_else(|| panic!("no page in {after}"));
+  assert!(
+    project
+      .output_fs
+      .read(PathId::new(&project.root.join("dist").join(page)))
+      .is_ok(),
+    "{after}"
+  );
 }

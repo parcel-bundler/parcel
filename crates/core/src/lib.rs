@@ -56,8 +56,8 @@ pub use entry::*;
 pub use fs::*;
 pub use invalidations::*;
 pub use linker::{
-  GenerateDependency, LinkCode, LinkDependency, LinkImport, LinkKey, LinkTable, LinkedCode,
-  LinkedModule, Linker,
+  GenerateDependency, GenerateEntry, LinkCode, LinkDependency, LinkImport, LinkKey, LinkTable,
+  LinkedCode, LinkedModule, Linker,
 };
 pub use location::*;
 pub use namer::*;

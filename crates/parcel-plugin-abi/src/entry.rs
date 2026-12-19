@@ -136,6 +136,11 @@ pub struct EntryOptions {
   pub dist_entry_len: usize,
   /// The entry's target, or NULL for a browser target with every default.
   pub target: *const TargetOptions,
+  /// Whether a linker generates the entry's output once the bundle graph is complete
+  /// (`parcel_plugin_generate_entry()`), e.g. a deployment config listing the build's bundles.
+  /// `code`, if any, is the linker's input, which isn't transformed, and the file need not exist.
+  /// Check `PARCEL_HAS_FIELD(entry, generated)` before setting it.
+  pub generated: bool,
 }
 
 impl_extensible!(
@@ -353,6 +358,9 @@ impl EntryOptions {
     if !entry.code.is_null() {
       let code = unsafe { plugin_bytes(entry.code, entry.code_len) }.to_vec();
       resolved = resolved.with_content(std::sync::Arc::new(BufferContent::new(code)));
+    }
+    if entry.generated {
+      resolved = resolved.generated();
     }
     Some(resolved)
   }

@@ -1,0 +1,18 @@
+{
+  "description": "an entry resolver's generated entry is written with the output a linker generates from the complete bundle graph, with bundles' final names",
+  "options": {"config": ".parcelrc", "contentHash": true},
+  "input": ".",
+  "bundles": [
+    {"assets": ["server.js"], "context": "workerd", "name": "worker.js", "distDir": "dist"},
+    {"assets": ["page.js"], "context": "workerd"},
+    {
+      "assets": ["deploy.json"],
+      "context": "workerd",
+      "name": "deploy.json",
+      "distDir": "dist",
+      "contains": [
+        "{\"name\": \"app\", \"main\": \"worker.js\", \"modules\": [\"{{bundleName:page.js}}\", \"worker.js\"], \"page\": \"{{bundleName:page.js}}\"}"
+      ]
+    }
+  ]
+}

@@ -54,6 +54,24 @@ pub trait Linker: Send + Sync {
     Ok(None)
   }
 
+  /// The output of a generated entry (see `Entry::generated`), e.g. a deployment config listing the
+  /// build's bundles, which it refers to by `LinkCode::BundleName` and `LinkCode::BundleUrl`, so
+  /// their final names are written in when it's packaged. The entry's asset holds the input its
+  /// entry resolver gave it. Called once for each generated entry. Linkers are tried in order,
+  /// and the first to return output generates the entry. It's an error if none does.
+  ///
+  /// The output is written as is: parts that only make sense in JavaScript, like
+  /// `LinkCode::Require`, are errors. Names and URLs are written as JSON string literals.
+  #[allow(unused_variables)]
+  fn generate_entry(
+    &self,
+    entry: &GenerateEntry,
+    bundle_graph: &BundleGraph,
+    options: &ParcelOptions,
+  ) -> Result<Option<LinkedModule>, DiagnosticList> {
+    Ok(None)
+  }
+
   /// A module that runs when the bundle starts, before its entries, e.g. to set up globals or
   /// register modules others load by id. Called once for each bundle. Every linker's module runs,
   /// in linker order.
@@ -99,6 +117,15 @@ pub struct GenerateDependency<'a> {
   pub importer: &'a Asset,
   pub dependency_index: usize,
   pub dependency: &'a Dependency,
+}
+
+/// A generated entry, for a linker to generate the output of (see `Linker::generate_entry`).
+pub struct GenerateEntry<'a> {
+  pub asset_index: AssetIndex,
+  /// The entry's asset, whose content is the input its entry resolver gave it.
+  pub asset: &'a Asset,
+  /// The bundle the output is written as.
+  pub bundle_index: usize,
 }
 
 /// A generated module that importers see in place of a dependency's resolution.
@@ -293,6 +320,65 @@ impl LinkedCode {
     })
   }
 
+  /// Writes the code as text, e.g. a generated entry's output (see `Linker::generate_entry`), with
+  /// bundles' final names and URLs, and assets' ids, as JSON string literals. Parts that only make
+  /// sense in JavaScript are errors.
+  pub fn write_text(
+    &self,
+    dest: &mut String,
+    bundle_graph: &BundleGraph,
+  ) -> Result<(), Diagnostic> {
+    for part in &self.0 {
+      match part {
+        LinkCode::Text(text) => dest.push_str(text),
+        LinkCode::BundleName(bundle) => dest.push_str(&serde_json::to_string(
+          &bundle_graph.bundles[*bundle].name(),
+        )?),
+        LinkCode::BundleUrl(bundle) => dest.push_str(&serde_json::to_string(
+          &bundle_graph.bundles[*bundle].absolute_url(),
+        )?),
+        LinkCode::AssetId(asset) => {
+          dest.push_str(&serde_json::to_string(bundle_graph.asset_id(*asset))?)
+        }
+        LinkCode::Quoted(code) => {
+          let mut quoted = String::new();
+          code.write_text(&mut quoted, bundle_graph)?;
+          dest.push_str(&serde_json::to_string(&quoted)?);
+        }
+        LinkCode::ImportMap {
+          bundles,
+          omit_empty_after,
+        } => {
+          let mut entries: Vec<(String, String)> = bundles
+            .iter()
+            .map(|&index| &bundle_graph.bundles[index])
+            .map(|bundle| (bundle.stable_key(), bundle.name()))
+            .filter(|(stable_key, name)| stable_key != name)
+            .collect();
+          if let Some(prefix) = omit_empty_after {
+            if entries.is_empty() {
+              continue;
+            }
+            dest.push_str(prefix);
+          }
+          entries.sort_unstable();
+          entries.dedup();
+          let map: serde_json::Map<String, serde_json::Value> = entries
+            .into_iter()
+            .map(|(stable_key, name)| (stable_key, name.into()))
+            .collect();
+          dest.push_str(&serde_json::to_string(&map)?);
+        }
+        LinkCode::Require(_) | LinkCode::EvaluateAsync(_) => {
+          return Err(Diagnostic::from_message(
+            "Generated entries can't require modules: only JavaScript bundles can".into(),
+          ));
+        }
+      }
+    }
+    Ok(())
+  }
+
   /// Whether the code evaluates async assets itself, so needs the async module evaluator.
   pub fn evaluates_async(&self) -> bool {
     self
@@ -331,6 +417,8 @@ pub struct LinkTable {
   links: HashMap<AssetIndex, Box<[(u32, Arc<LinkedModule>)]>>,
   /// The modules that run before each bundle's entries, by bundle id.
   entries: HashMap<u64, Box<[Arc<LinkedModule>]>>,
+  /// The output of generated entries, by their asset.
+  generated: HashMap<AssetIndex, Arc<LinkedModule>>,
 }
 
 impl LinkTable {
@@ -360,6 +448,11 @@ impl LinkTable {
       .map(|(_, module)| module)
   }
 
+  /// The output a linker generated for the generated entry whose asset is `asset`, if any.
+  pub fn generated_entry(&self, asset: AssetIndex) -> Option<&Arc<LinkedModule>> {
+    self.generated.get(&asset)
+  }
+
   /// The modules the dependencies of `importer` are linked to, in dependency order.
   pub fn for_asset(&self, importer: AssetIndex) -> &[(u32, Arc<LinkedModule>)] {
     self.links.get(&importer).map_or(&[], |links| links)
@@ -372,10 +465,11 @@ impl LinkTable {
       .values()
       .flat_map(|links| links.iter().map(|(_, module)| module))
       .chain(self.entries.values().flatten())
+      .chain(self.generated.values())
   }
 
   pub fn is_empty(&self) -> bool {
-    self.links.is_empty() && self.entries.is_empty()
+    self.links.is_empty() && self.entries.is_empty() && self.generated.is_empty()
   }
 
   /// A hash of the modules that run before the entries of the bundle with id `bundle`, and those
@@ -385,6 +479,7 @@ impl LinkTable {
     let mut hasher = xxhash_rust::xxh3::Xxh3::new();
     self.for_bundle(bundle).hash(&mut hasher);
     for asset in assets {
+      self.generated_entry(*asset).hash(&mut hasher);
       for (dependency_index, module) in self.for_asset(*asset) {
         dependency_index.hash(&mut hasher);
         module.hash(&mut hasher);
@@ -505,8 +600,35 @@ pub(crate) fn link(
     })
     .collect();
 
+  let generated_results: Vec<Result<(AssetIndex, Arc<LinkedModule>), DiagnosticList>> =
+    generated_entries(bundle_graph)
+      .collect::<Vec<_>>()
+      .into_par_iter()
+      .map(|(asset_index, bundle_index)| {
+        let entry = GenerateEntry {
+          asset_index,
+          asset: bundle_graph.asset_graph.asset(asset_index),
+          bundle_index,
+        };
+        for linker in linkers {
+          if let Some(module) = linker.generate_entry(&entry, bundle_graph, options)? {
+            return Ok((asset_index, Arc::new(module)));
+          }
+        }
+        Err(entry_not_generated(&entry).into())
+      })
+      .collect();
+
   let mut table = LinkTable::default();
   let mut errors = Vec::new();
+  for result in generated_results {
+    match result {
+      Ok((asset, module)) => {
+        table.generated.insert(asset, module);
+      }
+      Err(error) => errors.extend(error.0),
+    }
+  }
   for result in results {
     match result {
       Ok(Some((importer, links))) => {
@@ -529,6 +651,32 @@ pub(crate) fn link(
     return Err(DiagnosticList(errors));
   }
   Ok(table)
+}
+
+/// The assets of generated entries, and the bundles they're written as.
+fn generated_entries<'a>(
+  bundle_graph: &'a BundleGraph,
+) -> impl Iterator<Item = (AssetIndex, usize)> + 'a {
+  let asset_graph = &bundle_graph.asset_graph;
+  asset_graph
+    .entries
+    .iter()
+    .filter(|entry| entry.generated)
+    .filter_map(|entry| asset_graph.resolved_entry(entry))
+    .filter_map(|asset| Some((asset, bundle_graph.first_bundle_containing(asset)?)))
+}
+
+/// The error for a generated entry that no linker generated.
+fn entry_not_generated(entry: &GenerateEntry) -> Diagnostic {
+  Diagnostic {
+    hints: vec![
+      "Its entry resolver marked it as generated, for a linker to generate. Add that linker to .parcelrc, or check that it handles this entry.".into(),
+    ],
+    ..Diagnostic::from_message(format!(
+      "No linker generated the entry {}",
+      entry.asset.loc.url
+    ))
+  }
 }
 
 /// The error for a dependency resolved as linked that no linker generated.

@@ -61,6 +61,26 @@ impl GenerateDependency {
   }
 }
 
+/// A generated entry (see [`EntryOptions::generated`](crate::EntryOptions::generated)), for
+/// [`Plugin::generate_entry`](crate::Plugin::generate_entry) to generate the output of.
+#[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
+pub struct GenerateEntry {
+  /// The entry's asset, whose content is the input its entry resolver gave it.
+  pub asset: AssetIndex,
+  /// The bundle the output is written as.
+  pub bundle: BundleIndex,
+}
+
+impl GenerateEntry {
+  pub(crate) fn from_raw(raw: &ffi::GenerateEntry) -> Self {
+    GenerateEntry {
+      asset: raw.asset,
+      bundle: raw.bundle,
+    }
+  }
+}
+
 /// A module a linker generated.
 #[derive(Debug, Clone)]
 pub struct Linked {

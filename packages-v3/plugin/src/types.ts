@@ -1098,6 +1098,13 @@ export type EntryResult = {
   readonly code?: string;
   /** The absolute path to write the entry's bundle to, in place of a name a namer chooses. */
   readonly distEntry?: FilePath;
+  /**
+   * Whether a linker generates the entry's output once the bundle graph is complete
+   * (`Linker.generateEntry`), e.g. a deployment config that lists the build's bundles by their final
+   * names. `code`, if any, is the linker's input, which isn't transformed, and the file need not
+   * exist.
+   */
+  readonly generated?: boolean;
 };
 
 /**
@@ -1200,6 +1207,26 @@ export type Linker<ConfigType> = {
   generate?(args: {
     dependency: Dependency;
     importer: Asset;
+    bundleGraph: BundleGraph;
+    config: ConfigType;
+    options: PluginOptions;
+    /**
+     * For reading the files the result depends on. A change to one names, links and packages every
+     * bundle again. See `PluginFileSystem`.
+     */
+    fs: PluginFileSystem;
+  }): LinkResult | null | undefined;
+
+  /**
+   * Returns the output of a generated entry (see `EntryResult.generated`), or nullish to leave it to
+   * the next linker. It's an error if no linker generates it. `asset` holds the input its entry
+   * resolver gave it. The output is written as is: parts only JavaScript can run, like
+   * `requireAsset`, are errors, and bundle names and URLs are written as JSON strings.
+   */
+  generateEntry?(args: {
+    asset: Asset;
+    /** The bundle the output is written as. */
+    bundle: Bundle;
     bundleGraph: BundleGraph;
     config: ConfigType;
     options: PluginOptions;

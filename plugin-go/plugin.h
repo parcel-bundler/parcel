@@ -1295,6 +1295,13 @@ typedef struct EntryOptions {
    * The entry's target, or NULL for a browser target with every default.
    */
   const struct TargetOptions *target;
+  /**
+   * Whether a linker generates the entry's output once the bundle graph is complete
+   * (`parcel_plugin_generate_entry()`), e.g. a deployment config listing the build's bundles.
+   * `code`, if any, is the linker's input, which isn't transformed, and the file need not exist.
+   * Check `PARCEL_HAS_FIELD(entry, generated)` before setting it.
+   */
+  bool generated;
 } EntryOptions;
 
 /**
@@ -1784,6 +1791,26 @@ typedef struct GenerateDependency {
 } GenerateDependency;
 
 /**
+ * The generated entry `parcel_plugin_generate_entry()` generates the output of: one an entry
+ * resolver added with `generated` set. Parcel allocates it and sets `size`. Check fields after the
+ * first layout with `PARCEL_HAS_FIELD()`.
+ */
+typedef struct GenerateEntry {
+  /**
+   * `sizeof(GenerateEntry)` as Parcel was built. Always the first member.
+   */
+  uintptr_t size;
+  /**
+   * The entry's asset, whose content is the input its entry resolver gave it.
+   */
+  AssetIndex asset;
+  /**
+   * The bundle the output is written as.
+   */
+  BundleIndex bundle;
+} GenerateEntry;
+
+/**
  * The module a linker generated, filled in by `parcel_plugin_link()` or
  * `parcel_plugin_link_entry()`. Parcel zero-initializes it, apart from `size`, so leaving it
  * alone links nothing.
@@ -1838,6 +1865,21 @@ typedef void (*ParcelPluginGenerateFn)(BundleGraph bundle_graph,
                                        struct LinkResult *result,
                                        void *state,
                                        struct DiagnosticOptions *diagnostic);
+
+/**
+ * `parcel_plugin_generate_entry()`: generates the output of a generated entry (an entry an entry
+ * resolver added with `generated` set), once the bundle graph is complete, e.g. a deployment
+ * config listing the build's bundles. Write it into `*result`, whose `size` Parcel set, and set
+ * `linked`, or leave it alone to let the next linker try; it's an error if none does. The output
+ * is written as is: `PARCEL_LINK_CODE_REQUIRE` is an error, and bundle names and URLs are written
+ * as JSON strings. Called in parallel. Fill in `diagnostic` to fail.
+ */
+typedef void (*ParcelPluginGenerateEntryFn)(BundleGraph bundle_graph,
+                                            const struct GenerateEntry *entry,
+                                            Options options,
+                                            struct LinkResult *result,
+                                            void *state,
+                                            struct DiagnosticOptions *diagnostic);
 
 /**
  * `parcel_plugin_link_entry()`: returns a module that runs when the bundle at `bundle` (an index
@@ -2591,6 +2633,8 @@ void parcel_plugin_report(const struct ReportEvent *event, Options options, void
 void parcel_plugin_link(BundleGraph bundle_graph, const struct LinkDependency *dependency, Options options, struct LinkResult *result, void *state, struct DiagnosticOptions *diagnostic);
 
 void parcel_plugin_generate(BundleGraph bundle_graph, const struct GenerateDependency *dependency, Options options, struct LinkResult *result, void *state, struct DiagnosticOptions *diagnostic);
+
+void parcel_plugin_generate_entry(BundleGraph bundle_graph, const struct GenerateEntry *entry, Options options, struct LinkResult *result, void *state, struct DiagnosticOptions *diagnostic);
 
 void parcel_plugin_link_entry(BundleGraph bundle_graph, BundleIndex bundle, Options options, struct LinkResult *result, void *state, struct DiagnosticOptions *diagnostic);
 

@@ -1,0 +1,11 @@
+{
+  "description": "a generated entry that no linker generates is an error",
+  "options": {"config": ".parcelrc"},
+  "input": ".",
+  "diagnostics": [
+    {
+      "message": "No linker generated the entry ",
+      "hints": ["Its entry resolver marked it as generated, for a linker to generate. Add that linker to .parcelrc, or check that it handles this entry."]
+    }
+  ]
+}
