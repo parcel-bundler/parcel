@@ -129,9 +129,13 @@ route modules), the bundles of its split component. The route's id is read from 
   `npm start` runs it, on `PORT`.
 - `cloudflare`: `dist/worker.js`, a Worker exporting a `fetch` handler (`runtime/cloudflare.ts`).
   The browser's files are in `dist/client`, at the site's root, which Cloudflare serves from the
-  worker's assets (see `app/wrangler.jsonc`). Its target's environment is `workerd`, so packages resolve
-  to their Workers builds and built-ins are imported with `node:`, and Workers run it with
-  `nodejs_compat`, for `node:async_hooks`. `npm run build:cloudflare` builds it, and
+  worker's assets. Its target's environment is `workerd`, so packages resolve to their Workers
+  builds and built-ins are imported with `node:`. The preset uses the shared Cloudflare adapter
+  (`../adapters-lite`): `app/wrangler.jsonc` only holds what the app owns (its name, compatibility
+  date and bindings), and the adapter generates `dist/wrangler.json` from it and the bundle graph,
+  with the worker, the modules it loads, its assets, and `nodejs_compat`, for `node:async_hooks`.
+  It also writes `.wrangler/deploy/config.json`, so `wrangler deploy` and `wrangler dev` in `app/`
+  use the generated config. `npm run build:cloudflare` builds it, and
   `npm run preview:cloudflare` runs it in workerd. `npm run dev:cloudflare` hot reloads it in
   workerd: `parcel run` runs it with the app's wrangler, and reloads the worker in place when code
   changes.

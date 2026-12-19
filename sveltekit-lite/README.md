@@ -110,9 +110,13 @@ it still rebuilds from scratch, as it restarts Vite's server.
   server's other bundles in `dist/server`, and the browser's in `dist/client`, which it serves at
   `/client/`. `npm start` runs it, on `PORT`.
 - `cloudflare`: `dist/worker.js`, a Cloudflare Worker (`plugin/runtime/cloudflare.js`). Cloudflare
-  serves the browser's files in `dist/client` from the site's root, before the worker runs (see
-  `app/wrangler.jsonc`). Its target's environment is `workerd`, so packages resolve to their Workers
-  builds, built-ins are imported with `node:`, and it runs with `nodejs_compat`.
+  serves the browser's files in `dist/client` from the site's root, before the worker runs. Its
+  target's environment is `workerd`, so packages resolve to their Workers builds, and built-ins are
+  imported with `node:`. The preset uses the shared Cloudflare adapter (`../adapters-lite`):
+  `app/wrangler.jsonc` only holds what the app owns (its name, compatibility date and bindings),
+  and the adapter generates `dist/wrangler.json` from it and the bundle graph, with the worker, the
+  modules it loads, its assets, and `nodejs_compat`. It also writes `.wrangler/deploy/config.json`,
+  so `wrangler deploy` and `wrangler dev` in `app/` use the generated config.
   `npm run build:cloudflare` builds it, and `npm run preview:cloudflare` runs it in workerd.
   `npm run dev:cloudflare` hot reloads it in workerd: `parcel run` runs it with the app's
   wrangler, and reloads the worker in place when code changes.

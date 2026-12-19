@@ -17,7 +17,8 @@
     "build": "cd build && ../../../target/debug/parcel build"
   },
   "dependencies": {
-    "@parcel/plugin": "file:../../packages-v3/plugin"
+    "@parcel/plugin": "file:../../packages-v3/plugin",
+    "adapters-lite": "file:../../adapters-lite"
   },
   "peerDependencies": {
     "@sveltejs/kit": "3.5.2",

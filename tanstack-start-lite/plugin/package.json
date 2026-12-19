@@ -19,6 +19,7 @@
     "@tanstack/router-plugin": "1.170.1",
     "@tanstack/start-plugin-core": "1.173.1",
     "@parcel/plugin": "file:../../packages-v3/plugin",
+    "adapters-lite": "file:../../adapters-lite",
     "@jridgewell/remapping": "^2.3.5"
   },
   "overrides": {

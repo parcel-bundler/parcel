@@ -1,16 +1,9 @@
-// Runs the app on Cloudflare Workers, built with `npm run build:cloudflare`: the worker is
-// `dist/worker.js`, which loads the server's other bundles from `dist/server`, and Cloudflare
-// serves the browser's files in `dist/client` from the site's root, before the worker runs.
+// The app's Cloudflare Workers config: what the app owns, like its name and bindings. The cloudflare
+// preset generates the config wrangler deploys and runs, `dist/wrangler.json`, from this and the
+// build: the worker (`dist/worker.js`) and the modules it loads, the browser's files in
+// `dist/client` as its assets, and `nodejs_compat`, for `node:async_hooks`, which TanStack Start
+// uses to give server code its request. `.wrangler/deploy/config.json` points wrangler at it.
 {
   "name": "tanstack-start-lite",
-  "main": "dist/worker.js",
-  "compatibility_date": "2026-12-01",
-  // For `node:async_hooks`, which TanStack Start uses to give server code its request.
-  "compatibility_flags": ["nodejs_compat"],
-  // Parcel already bundled it.
-  "no_bundle": true,
-  "base_dir": "dist",
-  "find_additional_modules": true,
-  "rules": [{"type": "ESModule", "globs": ["worker.js", "server/*.js"]}],
-  "assets": {"directory": "dist/client"}
+  "compatibility_date": "2026-12-01"
 }

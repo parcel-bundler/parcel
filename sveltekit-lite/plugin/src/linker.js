@@ -3,6 +3,7 @@
 // which the server renders as `modulepreload` and stylesheet links, as kit's build does. Only the
 // complete bundle graph says what they are.
 import {Linker, bundleUrl, code, join} from '@parcel/plugin';
+import {generateCloudflareEntry} from 'adapters-lite/cloudflare';
 import {CLIENT_MANIFEST} from './shared.js';
 
 export default new Linker({
@@ -29,4 +30,6 @@ export default new Linker({
     }
     return {code: code`exports.nodes = {\n${join(entries)}};\n`};
   },
+  // The cloudflare preset's wrangler config.
+  generateEntry: generateCloudflareEntry,
 });

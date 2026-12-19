@@ -2,6 +2,7 @@
 // platform it's deployed to: its preset, `TANSTACK_START_LITE_PRESET` (`node` by default).
 import {EntryResolver} from '@parcel/plugin';
 import path from 'node:path';
+import {cloudflareEntries} from 'adapters-lite/cloudflare';
 import {runtime} from './shared.mjs';
 
 export default new EntryResolver({
@@ -24,23 +25,18 @@ export default new EntryResolver({
           },
         ];
       // `dist/worker.js`, a Cloudflare Worker, with the browser's files in `dist/client`, which
-      // Cloudflare serves from the site's root (see the app's `wrangler.jsonc`).
+      // Cloudflare serves from the site's root, and the wrangler config generated from the app's.
       case 'cloudflare':
-        return [
-          {
+        return cloudflareEntries({
+          dir,
+          dist,
+          fs,
+          entry: {
             filePath: path.join(dir, 'tanstack-start-lite-cloudflare.ts'),
             code: runtime(fs, 'cloudflare.ts'),
-            distEntry: path.join(dist, 'worker.js'),
-            target: {
-              // Resolves packages' `workerd` exports, imports built-ins with `node:`, outputs ES
-              // modules, and `parcel run` runs it with wrangler.
-              environment: 'workerd',
-              includeNodeModules: true,
-              defines,
-              environments: {browser: {distDir: path.join(dist, 'client'), publicUrl: '/'}},
-            },
           },
-        ];
+          target: {includeNodeModules: true, defines},
+        });
       default:
         throw new Error(
           `Unknown TANSTACK_START_LITE_PRESET ${JSON.stringify(preset)}: expected "node" or "cloudflare"`,

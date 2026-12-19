@@ -1,0 +1,10 @@
+{
+  "name": "adapters-lite",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Deployment adapters for frameworks built on Parcel: the entries and generated config files a hosting platform needs, called from frameworks' entry resolvers and linkers.",
+  "exports": {
+    "./cloudflare": "./src/cloudflare.mjs"
+  }
+}

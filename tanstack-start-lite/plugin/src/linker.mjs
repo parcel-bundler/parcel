@@ -6,6 +6,7 @@
 // - `tanstack-start-manifest:v`: the browser's scripts, preloads and stylesheets for each route,
 //   which the server renders into pages (see `startManifest`).
 import {Linker, bundleUrl, code, join, requireAsset} from '@parcel/plugin';
+import {generateCloudflareEntry} from 'adapters-lite/cloudflare';
 import path from 'node:path';
 import {ROUTE_SPLIT, SPECIFIERS, TAGS, js, serverFnId} from './shared.mjs';
 
@@ -19,6 +20,8 @@ export default new Linker({
     }
     return null;
   },
+  // The cloudflare preset's wrangler config.
+  generateEntry: generateCloudflareEntry,
 });
 
 /**

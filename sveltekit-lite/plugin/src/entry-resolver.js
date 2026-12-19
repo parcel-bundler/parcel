@@ -4,6 +4,7 @@
 // `Server`, through `runtime/server.js`.
 import {EntryResolver} from '@parcel/plugin';
 import path from 'path';
+import {cloudflareEntries} from 'adapters-lite/cloudflare';
 import {kit, loadProject, readRuntime} from './shared.js';
 
 export default new EntryResolver({
@@ -36,25 +37,22 @@ export default new EntryResolver({
           },
         ];
       // `dist/worker.js`, with the browser's files in `dist/client`, which Cloudflare serves from
-      // the site's root (see `wrangler.jsonc`).
+      // the site's root, and the wrangler config generated from the app's.
       case 'cloudflare':
-        return [
-          {
+        return cloudflareEntries({
+          dir,
+          dist,
+          fs,
+          entry: {
             filePath: path.join(dir, 'sveltekit-lite-cloudflare.js'),
             code: readRuntime(fs, 'cloudflare.js'),
-            distEntry: path.join(dist, 'worker.js'),
-            target: {
-              // Resolves packages' `workerd` exports, imports built-ins with `node:`, outputs ES
-              // modules, and `parcel run` runs it with wrangler.
-              environment: 'workerd',
-              includeNodeModules: true,
-              defines,
-              environments: {
-                browser: {distDir: path.join(dist, 'client'), publicUrl: '/', defines: browserDefines},
-              },
-            },
           },
-        ];
+          target: {
+            includeNodeModules: true,
+            defines,
+            environments: {browser: {defines: browserDefines}},
+          },
+        });
       default:
         throw new Error(
           `Unknown SVELTEKIT_LITE_PRESET ${JSON.stringify(preset)}: expected "node" or "cloudflare"`,
