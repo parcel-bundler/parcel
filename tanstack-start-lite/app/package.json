@@ -9,6 +9,7 @@
     "build:cloudflare": "TANSTACK_START_LITE_PRESET=cloudflare ../../target/debug/parcel build",
     "start": "node dist/server.js",
     "dev": "../../target/debug/parcel run",
+    "dev:cloudflare": "TANSTACK_START_LITE_PRESET=cloudflare ../../target/debug/parcel run",
     "preview:cloudflare": "npx wrangler dev --port ${PORT:-3200}",
     "typecheck": "tsc --noEmit"
   },
@@ -23,6 +24,7 @@
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
     "tanstack-start-lite-plugin": "file:../plugin",
-    "typescript": "^5.9.0"
+    "typescript": "^5.9.0",
+    "wrangler": "^4.176.0"
   }
 }

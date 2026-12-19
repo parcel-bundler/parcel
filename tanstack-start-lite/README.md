@@ -129,9 +129,12 @@ route modules), the bundles of its split component. The route's id is read from 
   `npm start` runs it, on `PORT`.
 - `cloudflare`: `dist/worker.js`, a Worker exporting a `fetch` handler (`runtime/cloudflare.ts`).
   The browser's files are in `dist/client`, at the site's root, which Cloudflare serves from the
-  worker's assets (see `app/wrangler.jsonc`). It's built for Node: Workers run it with
+  worker's assets (see `app/wrangler.jsonc`). Its target's environment is `workerd`, so packages resolve
+  to their Workers builds and built-ins are imported with `node:`, and Workers run it with
   `nodejs_compat`, for `node:async_hooks`. `npm run build:cloudflare` builds it, and
-  `npm run preview:cloudflare` runs it in workerd.
+  `npm run preview:cloudflare` runs it in workerd. `npm run dev:cloudflare` hot reloads it in
+  workerd: `parcel run` runs it with the app's wrangler, and reloads the worker in place when code
+  changes.
 
 ## Hot reloading
 
@@ -154,8 +157,8 @@ Module state is reset when its module is updated: editing `src/server/db.ts` res
 
 ## Tests
 
-With the app running on port 3200 (`PORT=3200 npm start`, `npm run dev` or `npm run
-preview:cloudflare`), from `app/`:
+With the app running on port 3200 (`PORT=3200 npm start`, `npm run dev`, `npm run dev:cloudflare`
+or `npm run preview:cloudflare`), from `app/`:
 
 ```sh
 node ../tests/hydrate-test.mjs           # the home page hydrates the server's HTML
@@ -257,5 +260,5 @@ npm run build              # or build:dev, without optimizing
 PORT=3200 npm start
 ```
 
-Or `PORT=3200 npm run dev` to hot reload, and `npm run build:cloudflare && npm run
-preview:cloudflare` for Workers.
+Or `PORT=3200 npm run dev` to hot reload, and `PORT=3200 npm run dev:cloudflare` (or `npm run
+build:cloudflare && npm run preview:cloudflare`) for Workers.

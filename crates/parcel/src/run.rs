@@ -7,7 +7,7 @@ use std::{
 };
 
 use fixedbitset::FixedBitSet;
-use parcel_core::{AssetType, BundleFlags, BundleGraph, PathId};
+use parcel_core::{AssetType, Bundle, BundleFlags, BundleGraph, Environment, PathId};
 use parcel_js::hmr::HmrUpdate;
 
 use crate::server::{HmrServer, RunnerEvent, RunnerMessage};
@@ -56,9 +56,31 @@ fn install_signal_handlers() {
   });
 }
 
-/// Runs the Node entry of a build. With HMR, updates are applied to the running process, which is
-/// restarted when it doesn't accept them. Otherwise it is restarted whenever code it runs changes.
-pub struct NodeRunner {
+/// Runs workerd targets with wrangler's local dev server: see the script.
+const WORKERD_HOST: &str = include_str!("workerd-host.mjs");
+
+/// What `parcel run` runs: a server entry bundle, with the environment its target runs in.
+#[derive(Clone, PartialEq, Debug)]
+pub struct RunEntry {
+  pub path: PathId,
+  pub dist_dir: PathId,
+  pub environment: Environment,
+}
+
+impl RunEntry {
+  pub fn new(bundle: &Bundle) -> Self {
+    RunEntry {
+      path: bundle.dist_path(),
+      dist_dir: bundle.target.dist_dir.clone(),
+      environment: bundle.target.environment,
+    }
+  }
+}
+
+/// Runs the server entry of a build in its target's environment. With HMR, updates are applied to
+/// the running process, which is restarted when it doesn't accept them. Otherwise it is restarted
+/// whenever code it runs changes.
+pub struct Runner {
   child: Option<Child>,
   hmr: Option<RunnerHmr>,
   /// The NODE_ENV the build used, which may be a default the parent process doesn't have.
@@ -73,14 +95,14 @@ struct RunnerHmr {
   token: String,
 }
 
-impl NodeRunner {
+impl Runner {
   pub fn new(
     hmr: Option<(HmrServer, SocketAddr, Receiver<RunnerEvent>)>,
     node_env: Option<String>,
   ) -> Self {
     #[cfg(unix)]
     install_signal_handlers();
-    NodeRunner {
+    Runner {
       child: None,
       node_env,
       hmr: hmr.map(|(server, address, events)| {
@@ -102,7 +124,7 @@ impl NodeRunner {
 
   /// Starts `entry`, stopping the running process first. With HMR, waits until the new process
   /// has run its entry, so that pages reloaded afterwards reach it.
-  pub fn restart(&mut self, entry: PathId) {
+  pub fn restart(&mut self, entry: &RunEntry) {
     self.stop();
     if let Some(hmr) = &mut self.hmr {
       hmr.token = format!(
@@ -110,14 +132,18 @@ impl NodeRunner {
         std::collections::hash_map::RandomState::new().hash_one(std::time::SystemTime::now())
       );
     }
-    match self.command(entry).spawn() {
+    let mut command = self.command(entry);
+    match command.spawn() {
       Ok(child) => {
         #[cfg(unix)]
         CHILD_PID.store(child.id() as i32, std::sync::atomic::Ordering::SeqCst);
         self.child = Some(child);
       }
       Err(err) => {
-        eprintln!("Could not start node: {err}");
+        eprintln!(
+          "Could not start {}: {err}",
+          command.get_program().to_string_lossy()
+        );
         return;
       }
     }
@@ -126,12 +152,35 @@ impl NodeRunner {
   }
 
   /// The command that runs `entry`. The process inherits Parcel's environment, as if it was run
-  /// with node directly.
-  fn command(&self, entry: PathId) -> Command {
-    let mut command = Command::new("node");
-    command
-      .arg("--enable-source-maps")
-      .arg(&*entry.to_path_buf().to_string_lossy());
+  /// in its environment directly.
+  fn command(&self, entry: &RunEntry) -> Command {
+    let path = entry.path.to_path_buf();
+    let mut command = match entry.environment {
+      Environment::Bun => {
+        let mut command = Command::new("bun");
+        command.arg(&path);
+        command
+      }
+      Environment::Deno => {
+        let mut command = Command::new("deno");
+        command.args(["run", "--allow-all"]).arg(&path);
+        command
+      }
+      // Code in workerd can't connect to Parcel, so a Node process that runs it does.
+      Environment::Workerd => {
+        let mut command = Command::new("node");
+        command
+          .args(["--input-type=module", "--eval", WORKERD_HOST])
+          .arg(&path)
+          .arg(entry.dist_dir.to_path_buf());
+        command
+      }
+      _ => {
+        let mut command = Command::new("node");
+        command.arg("--enable-source-maps").arg(&path);
+        command
+      }
+    };
     if let Some(node_env) = &self.node_env {
       command.env("NODE_ENV", node_env);
     }
@@ -148,8 +197,10 @@ impl NodeRunner {
 
   /// Applies `update` to the running process, and restarts it with `entry` if the process doesn't
   /// accept it. Returns once the process is running the new code.
-  pub fn update(&mut self, entry: PathId, update: &HmrUpdate) {
-    let sent = matches!(update, HmrUpdate::Update { .. })
+  pub fn update(&mut self, entry: &RunEntry, update: &HmrUpdate) {
+    // workerd's host reloads the worker in place, without restarting wrangler.
+    let reloads_in_place = entry.environment == Environment::Workerd;
+    let sent = (matches!(update, HmrUpdate::Update { .. }) || reloads_in_place)
       && self
         .hmr
         .as_ref()
@@ -225,14 +276,14 @@ impl NodeRunner {
   }
 }
 
-impl Drop for NodeRunner {
+impl Drop for Runner {
   fn drop(&mut self) {
     self.stop();
   }
 }
 
 /// The index of the bundle `parcel run` executes.
-pub fn node_entry(bundle_graph: &BundleGraph) -> Option<usize> {
+pub fn server_entry(bundle_graph: &BundleGraph) -> Option<usize> {
   bundle_graph.bundles.iter().position(|b| {
     b.flags.contains(BundleFlags::ENTRY) && b.ty == AssetType::Js && b.target.environment.is_node()
   })
@@ -258,14 +309,53 @@ mod tests {
 
   use super::*;
 
+  fn entry(environment: Environment) -> RunEntry {
+    RunEntry {
+      path: PathId::new(Path::new("/dist/index.js")),
+      dist_dir: PathId::new(Path::new("/dist")),
+      environment,
+    }
+  }
+
   #[test]
   fn command_sets_build_node_env() {
-    let runner = NodeRunner::new(None, Some("development".into()));
-    let command = runner.command(PathId::new(Path::new("/dist/index.js")));
+    let runner = Runner::new(None, Some("development".into()));
+    let command = runner.command(&entry(Environment::Node));
     let envs: Vec<_> = command.get_envs().collect();
     assert_eq!(
       envs,
       vec![(OsStr::new("NODE_ENV"), Some(OsStr::new("development")))]
+    );
+  }
+
+  #[test]
+  fn command_runs_the_entry_with_its_runtime() {
+    let runner = Runner::new(None, None);
+    let command = |environment| {
+      let command = runner.command(&entry(environment));
+      let mut args = vec![command.get_program().to_string_lossy().into_owned()];
+      args.extend(
+        command
+          .get_args()
+          .map(|arg| arg.to_string_lossy().into_owned()),
+      );
+      args
+    };
+    let index = Path::new("/dist/index.js").to_string_lossy().into_owned();
+    assert_eq!(
+      command(Environment::Node),
+      ["node", "--enable-source-maps", &index]
+    );
+    assert_eq!(command(Environment::Bun), ["bun", &index]);
+    assert_eq!(
+      command(Environment::Deno),
+      ["deno", "run", "--allow-all", &index]
+    );
+    let workerd = command(Environment::Workerd);
+    assert_eq!(workerd[..3], ["node", "--input-type=module", "--eval"]);
+    assert_eq!(
+      workerd[4..],
+      [index, Path::new("/dist").to_string_lossy().into_owned()]
     );
   }
 }

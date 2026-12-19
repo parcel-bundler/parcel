@@ -228,8 +228,8 @@ mod tests {
   use std::sync::Arc;
 
   use crate::{
-    AssetRequest, AssetType, ExportsCondition, FileContent, FileSystem, ImportType, OsFileSystem,
-    PathId, SourceLocation, SourceUrl,
+    AssetRequest, AssetType, FileContent, FileSystem, ImportType, OsFileSystem, PathId,
+    SourceLocation, SourceUrl,
   };
 
   use super::*;
@@ -321,10 +321,9 @@ mod tests {
       placeholder: None,
       resolve_from: None,
       range: None,
-      conditions: ExportsCondition::empty(),
+      conditions: Default::default(),
       resolution: crate::DependencyResolution::None,
       concurrent_group: 0,
-      custom_conditions: Default::default(),
     };
 
     let fs: Arc<dyn FileSystem> = Arc::new(OsFileSystem {});
@@ -393,10 +392,9 @@ mod tests {
       placeholder: None,
       resolve_from: None,
       range: None,
-      conditions: ExportsCondition::empty(),
+      conditions: Default::default(),
       resolution: crate::DependencyResolution::None,
       concurrent_group: 0,
-      custom_conditions: Default::default(),
     };
 
     let fs: Arc<dyn FileSystem> = Arc::new(OsFileSystem {});

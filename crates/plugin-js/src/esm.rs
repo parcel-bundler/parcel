@@ -43,7 +43,7 @@ impl ModuleResolver {
   pub fn new(project_root: PathId, fs: Arc<dyn FileSystem>) -> Self {
     let mut resolver = parcel_resolver::Resolver::node_esm(project_root);
     resolver.flags |= parcel_resolver::Flags::TYPESCRIPT;
-    resolver.conditions |= ExportsCondition::SOURCE;
+    resolver.conditions.flags |= ExportsCondition::SOURCE;
 
     ModuleResolver {
       resolver: Rc::new(resolver),

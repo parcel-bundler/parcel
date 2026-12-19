@@ -34,10 +34,8 @@ pub struct Dependency {
   pub placeholder: Option<Box<str>>,
   pub resolve_from: Option<SourceUrl>,
   pub range: Option<Box<str>>,
-  pub conditions: ExportsCondition,
-  /// Package `exports` conditions with no [`ExportsCondition`] flag, e.g. ones a plugin asks for
-  /// by name. Almost always empty, which costs no allocation.
-  pub custom_conditions: Box<[String]>,
+  /// Package `exports` conditions to resolve with, besides the target's.
+  pub conditions: Conditions,
   pub resolution: DependencyResolution,
 }
 
@@ -281,30 +279,171 @@ impl Default for ExportsCondition {
   }
 }
 
+/// Each condition with a flag, by its name in package.json `exports`.
+const EXPORTS_CONDITION_NAMES: [(ExportsCondition, &str); 18] = [
+  (ExportsCondition::IMPORT, "import"),
+  (ExportsCondition::REQUIRE, "require"),
+  (ExportsCondition::MODULE, "module"),
+  (ExportsCondition::NODE, "node"),
+  (ExportsCondition::BROWSER, "browser"),
+  (ExportsCondition::WORKER, "worker"),
+  (ExportsCondition::WORKLET, "worklet"),
+  (ExportsCondition::ELECTRON, "electron"),
+  (ExportsCondition::DEVELOPMENT, "development"),
+  (ExportsCondition::PRODUCTION, "production"),
+  (ExportsCondition::TYPES, "types"),
+  (ExportsCondition::DEFAULT, "default"),
+  (ExportsCondition::STYLE, "style"),
+  (ExportsCondition::SASS, "sass"),
+  (ExportsCondition::LESS, "less"),
+  (ExportsCondition::STYLUS, "stylus"),
+  (ExportsCondition::REACT_SERVER, "react-server"),
+  (ExportsCondition::SOURCE, "source"),
+];
+
+impl ExportsCondition {
+  /// The names of the conditions set, in the order of their flags.
+  pub fn names(self) -> impl Iterator<Item = &'static str> {
+    EXPORTS_CONDITION_NAMES
+      .into_iter()
+      .filter(move |(flag, _)| self.contains(*flag))
+      .map(|(_, name)| name)
+  }
+}
+
 impl TryFrom<&str> for ExportsCondition {
   type Error = ();
   fn try_from(value: &str) -> Result<Self, Self::Error> {
-    Ok(match value {
-      "import" => ExportsCondition::IMPORT,
-      "require" => ExportsCondition::REQUIRE,
-      "module" => ExportsCondition::MODULE,
-      "node" => ExportsCondition::NODE,
-      "browser" => ExportsCondition::BROWSER,
-      "worker" => ExportsCondition::WORKER,
-      "worklet" => ExportsCondition::WORKLET,
-      "electron" => ExportsCondition::ELECTRON,
-      "development" => ExportsCondition::DEVELOPMENT,
-      "production" => ExportsCondition::PRODUCTION,
-      "types" => ExportsCondition::TYPES,
-      "default" => ExportsCondition::DEFAULT,
-      "style" => ExportsCondition::STYLE,
-      "sass" => ExportsCondition::SASS,
-      "less" => ExportsCondition::LESS,
-      "stylus" => ExportsCondition::STYLUS,
-      "react-server" => ExportsCondition::REACT_SERVER,
-      "source" => ExportsCondition::SOURCE,
-      _ => return Err(()),
-    })
+    EXPORTS_CONDITION_NAMES
+      .iter()
+      .find(|(_, name)| *name == value)
+      .map(|(flag, _)| *flag)
+      .ok_or(())
+  }
+}
+
+/// Package `exports` (and `imports`) conditions: flags for those Parcel knows, and names for the
+/// rest. Serialized as a list of names.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Conditions {
+  pub flags: ExportsCondition,
+  /// Conditions without a flag, sorted and without duplicates. Almost always empty, which costs no
+  /// allocation.
+  custom: Box<[String]>,
+}
+
+impl Conditions {
+  pub fn new(flags: ExportsCondition) -> Self {
+    Conditions {
+      flags,
+      custom: Box::new([]),
+    }
+  }
+
+  /// Conditions by name: flags for the ones Parcel knows, and the others as custom conditions.
+  pub fn from_names<S: AsRef<str>>(names: impl IntoIterator<Item = S>) -> Self {
+    let mut conditions = Conditions::default();
+    let mut custom = Vec::new();
+    for name in names {
+      let name = name.as_ref();
+      match ExportsCondition::try_from(name) {
+        Ok(flag) => conditions.flags |= flag,
+        Err(()) => custom.push(name.to_string()),
+      }
+    }
+    conditions.set_custom(custom);
+    conditions
+  }
+
+  /// Adds the condition `name`.
+  pub fn insert(&mut self, name: &str) {
+    match ExportsCondition::try_from(name) {
+      Ok(flag) => self.flags |= flag,
+      Err(()) => {
+        if let Err(index) = self
+          .custom
+          .binary_search_by(|custom| custom.as_str().cmp(name))
+        {
+          let mut custom = std::mem::take(&mut self.custom).into_vec();
+          custom.insert(index, name.to_string());
+          self.custom = custom.into_boxed_slice();
+        }
+      }
+    }
+  }
+
+  /// These conditions and `other`'s.
+  pub fn union(&self, other: &Conditions) -> Conditions {
+    let custom = if other.custom.is_empty() {
+      self.custom.clone()
+    } else if self.custom.is_empty() {
+      other.custom.clone()
+    } else {
+      let mut custom = Vec::with_capacity(self.custom.len() + other.custom.len());
+      custom.extend(self.custom.iter().cloned());
+      custom.extend(other.custom.iter().cloned());
+      custom.sort_unstable();
+      custom.dedup();
+      custom.into_boxed_slice()
+    };
+    Conditions {
+      flags: self.flags | other.flags,
+      custom,
+    }
+  }
+
+  pub fn is_empty(&self) -> bool {
+    self.flags.is_empty() && self.custom.is_empty()
+  }
+
+  /// Whether every one of `flags` is set.
+  pub fn contains(&self, flags: ExportsCondition) -> bool {
+    self.flags.contains(flags)
+  }
+
+  /// Whether the condition `name` is set, with a flag or not.
+  pub fn contains_name(&self, name: &str) -> bool {
+    match ExportsCondition::try_from(name) {
+      Ok(flag) => self.flags.contains(flag),
+      Err(()) => self.custom.iter().any(|custom| custom == name),
+    }
+  }
+
+  /// The conditions without a flag, sorted.
+  pub fn custom(&self) -> &[String] {
+    &self.custom
+  }
+
+  /// Every condition's name: those with flags in the order of their flags, then the others.
+  pub fn names<'a>(&'a self) -> impl Iterator<Item = &'a str> + 'a {
+    let flags = self.flags.names().map(|name| -> &'a str { name });
+    flags.chain(self.custom.iter().map(String::as_str))
+  }
+
+  fn set_custom(&mut self, mut custom: Vec<String>) {
+    custom.sort_unstable();
+    custom.dedup();
+    self.custom = custom.into_boxed_slice();
+  }
+}
+
+impl From<ExportsCondition> for Conditions {
+  fn from(flags: ExportsCondition) -> Self {
+    Conditions::new(flags)
+  }
+}
+
+impl Serialize for Conditions {
+  fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.collect_seq(self.names())
+  }
+}
+
+impl<'de> Deserialize<'de> for Conditions {
+  fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+    Ok(Conditions::from_names(Vec::<String>::deserialize(
+      deserializer,
+    )?))
   }
 }
 
@@ -418,5 +557,44 @@ mod tests {
     assert_eq!(url_suffix("page.html?tab=api", true), Some("?tab=api"));
     // A `?` in the fragment isn't a query.
     assert_eq!(url_suffix("page.html#a?b", true), Some("#a?b"));
+  }
+
+  #[test]
+  fn conditions_are_flags_and_sorted_custom_names() {
+    let conditions = Conditions::from_names(["workerd", "node", "custom", "workerd", "import"]);
+    assert_eq!(
+      conditions.flags,
+      ExportsCondition::NODE | ExportsCondition::IMPORT
+    );
+    assert_eq!(conditions.custom(), ["custom", "workerd"]);
+    assert!(conditions.contains_name("node"));
+    assert!(conditions.contains_name("workerd"));
+    assert!(!conditions.contains_name("browser"));
+    assert_eq!(
+      conditions.names().collect::<Vec<_>>(),
+      ["import", "node", "custom", "workerd"]
+    );
+    // The order names are given in doesn't matter.
+    assert_eq!(
+      conditions,
+      Conditions::from_names(["import", "custom", "node", "workerd"])
+    );
+
+    let mut inserted = Conditions::from(ExportsCondition::IMPORT);
+    for name in ["workerd", "node", "custom", "custom"] {
+      inserted.insert(name);
+    }
+    assert_eq!(inserted, conditions);
+
+    let union = Conditions::from_names(["browser", "b"]).union(&Conditions::from_names(["a", "b"]));
+    assert_eq!(union, Conditions::from_names(["browser", "a", "b"]));
+    assert!(Conditions::default().is_empty());
+
+    let json = serde_json::to_string(&conditions).unwrap();
+    assert_eq!(json, r#"["import","node","custom","workerd"]"#);
+    assert_eq!(
+      serde_json::from_str::<Conditions>(&json).unwrap(),
+      conditions
+    );
   }
 }

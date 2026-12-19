@@ -559,6 +559,75 @@ flags!(
   ExportsConditions,
 );
 
+/// Package `exports` (and `imports`) conditions: flags for those Parcel knows, and names for the
+/// rest, e.g. a framework's.
+///
+/// ```rust,ignore
+/// let conditions = Conditions::from(ExportsConditions::STYLE).custom("my-framework");
+/// ```
+#[derive(Default, Debug, Clone, PartialEq, Eq)]
+pub struct Conditions {
+  pub flags: ExportsConditions,
+  /// Conditions without a flag. Parcel reads a name that has one (e.g. `node`) as its flag.
+  pub custom: Vec<String>,
+}
+
+impl Conditions {
+  /// Adds the condition `name`, which has no flag.
+  pub fn custom(mut self, name: impl Into<String>) -> Self {
+    self.custom.push(name.into());
+    self
+  }
+
+  pub fn is_empty(&self) -> bool {
+    self.flags.is_empty() && self.custom.is_empty()
+  }
+
+  /// Whether every one of `flags` is set.
+  pub fn contains(&self, flags: ExportsConditions) -> bool {
+    self.flags.contains(flags)
+  }
+
+  /// The custom conditions as Parcel reads them: they borrow from `self`.
+  fn raw_custom(&self) -> Vec<ffi::CustomCondition> {
+    self
+      .custom
+      .iter()
+      .map(|name| ffi::CustomCondition {
+        name: name.as_ptr(),
+        name_len: name.len(),
+      })
+      .collect()
+  }
+
+  /// The custom conditions Parcel reports through a count and an indexed getter, if it has them.
+  fn read_custom(
+    count: Option<unsafe extern "C" fn(u64) -> usize>,
+    get: Option<unsafe extern "C" fn(*mut Buffer, u64, usize)>,
+    raw: u64,
+  ) -> Vec<String> {
+    let (Some(count), Some(get)) = (count, get) else {
+      return Vec::new();
+    };
+    (0..unsafe { count(raw) })
+      .filter_map(|index| {
+        let mut buf = Buffer::default();
+        unsafe { get(&mut buf, raw, index) };
+        buf.to_string()
+      })
+      .collect()
+  }
+}
+
+impl From<ExportsConditions> for Conditions {
+  fn from(flags: ExportsConditions) -> Self {
+    Conditions {
+      flags,
+      custom: Vec::new(),
+    }
+  }
+}
+
 /// A dependency to be added to an asset from a transformer.
 ///
 /// Non-exhaustive, so Parcel can add options: build one with [`new`](Self::new)
@@ -572,7 +641,8 @@ pub struct DependencyOptions {
   pub priority: Priority,
   pub bundle_behavior: BundleBehavior,
   pub flags: DependencyFlags,
-  pub conditions: ExportsConditions,
+  /// Conditions to resolve package `exports` with, besides the target's.
+  pub conditions: Conditions,
   pub import_type: ImportType,
   /// The environment the dependency is resolved and built in. Defaults to the asset's.
   pub environment: Option<Environment>,
@@ -614,7 +684,13 @@ impl DependencyOptions {
   /// Sets `conditions` for resolving package `exports`, in addition to any
   /// already set.
   pub fn conditions(mut self, conditions: ExportsConditions) -> Self {
-    self.conditions.insert(conditions);
+    self.conditions.flags.insert(conditions);
+    self
+  }
+
+  /// Resolves package `exports` with the condition `name`, which has no flag, too.
+  pub fn custom_condition(mut self, name: impl Into<String>) -> Self {
+    self.conditions.custom.push(name.into());
     self
   }
 
@@ -635,6 +711,7 @@ impl DependencyOptions {
 
   fn with_raw<R>(&self, f: impl FnOnce(*const ffi::DependencyOptions) -> R) -> R {
     let specifier = self.specifier.as_bytes();
+    let custom_conditions = self.conditions.raw_custom();
     with_sized(|raw: &mut ffi::DependencyOptions| {
       raw.specifier = specifier.as_ptr();
       raw.specifier_len = specifier.len();
@@ -642,7 +719,11 @@ impl DependencyOptions {
       raw.priority = self.priority;
       raw.bundle_behavior = self.bundle_behavior;
       raw.flags = self.flags;
-      raw.conditions = self.conditions;
+      raw.conditions = self.conditions.flags;
+      if !custom_conditions.is_empty() {
+        raw.custom_conditions = custom_conditions.as_ptr();
+        raw.custom_conditions_len = custom_conditions.len();
+      }
       raw.import_type = self.import_type;
       if let Some(environment) = self.environment {
         raw.has_environment = true;
@@ -2233,6 +2314,20 @@ impl<'a> Target<'a> {
     unsafe { host!(target_get_environment)(self.raw) }
   }
 
+  /// Returns the conditions packages' `exports` are resolved with, besides the environment's.
+  /// Empty when Parcel is too old to know.
+  pub fn conditions(&self) -> Conditions {
+    Conditions {
+      flags: host_opt!(target_get_conditions)
+        .map_or(ExportsConditions::empty(), |get| unsafe { get(self.raw) }),
+      custom: Conditions::read_custom(
+        host_opt!(target_get_custom_condition_count),
+        host_opt!(target_get_custom_condition),
+        self.raw,
+      ),
+    }
+  }
+
   /// Returns the output module format.
   pub fn output_format(&self) -> OutputFormat {
     unsafe { host!(target_get_output_format)(self.raw) }
@@ -2395,9 +2490,17 @@ impl<'a> Dependency<'a> {
     unsafe { host!(dep_get_flags)(self.raw) }
   }
 
-  /// Returns the package `exports` and `imports` conditions bitfield.
-  pub fn conditions(&self) -> ExportsConditions {
-    unsafe { host!(dep_get_conditions)(self.raw) }
+  /// Returns the package `exports` and `imports` conditions the dependency is resolved with,
+  /// besides the target's. Custom ones are empty when Parcel is too old to report them.
+  pub fn conditions(&self) -> Conditions {
+    Conditions {
+      flags: unsafe { host!(dep_get_conditions)(self.raw) },
+      custom: Conditions::read_custom(
+        host_opt!(dep_get_custom_condition_count),
+        host_opt!(dep_get_custom_condition),
+        self.raw,
+      ),
+    }
   }
 
   /// Returns how the importing asset uses the resolved one.
@@ -3129,6 +3232,7 @@ mod tests {
       .priority(Priority::Lazy)
       .conditions(ExportsConditions::SASS)
       .conditions(ExportsConditions::STYLE)
+      .custom_condition("my-framework")
       .import_type(ImportType::StyleSheet);
     assert_eq!(dep.specifier, "./a.css");
     assert_eq!(dep.priority, Priority::Lazy);
@@ -3137,6 +3241,14 @@ mod tests {
         .conditions
         .contains(ExportsConditions::SASS | ExportsConditions::STYLE)
     );
+    assert_eq!(dep.conditions.custom, ["my-framework"]);
+    dep.with_raw(|raw| {
+      let raw = unsafe { &*raw };
+      let custom =
+        unsafe { std::slice::from_raw_parts(raw.custom_conditions, raw.custom_conditions_len) };
+      let name = unsafe { std::slice::from_raw_parts(custom[0].name, custom[0].name_len) };
+      assert_eq!((custom.len(), name), (1, &b"my-framework"[..]));
+    });
     assert_eq!(dep.import_type, ImportType::StyleSheet);
 
     assert_eq!(

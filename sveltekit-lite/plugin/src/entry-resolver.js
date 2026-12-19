@@ -44,8 +44,9 @@ export default new EntryResolver({
             code: readRuntime(fs, 'cloudflare.js'),
             distEntry: path.join(dist, 'worker.js'),
             target: {
-              environment: 'node',
-              outputFormat: 'esmodule',
+              // Resolves packages' `workerd` exports, imports built-ins with `node:`, outputs ES
+              // modules, and `parcel run` runs it with wrangler.
+              environment: 'workerd',
               includeNodeModules: true,
               defines,
               environments: {

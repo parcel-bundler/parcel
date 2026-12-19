@@ -111,8 +111,11 @@ it still rebuilds from scratch, as it restarts Vite's server.
   `/client/`. `npm start` runs it, on `PORT`.
 - `cloudflare`: `dist/worker.js`, a Cloudflare Worker (`plugin/runtime/cloudflare.js`). Cloudflare
   serves the browser's files in `dist/client` from the site's root, before the worker runs (see
-  `app/wrangler.jsonc`). It's built for Node, and runs with `nodejs_compat`.
+  `app/wrangler.jsonc`). Its target's environment is `workerd`, so packages resolve to their Workers
+  builds, built-ins are imported with `node:`, and it runs with `nodejs_compat`.
   `npm run build:cloudflare` builds it, and `npm run preview:cloudflare` runs it in workerd.
+  `npm run dev:cloudflare` hot reloads it in workerd: `parcel run` runs it with the app's
+  wrangler, and reloads the worker in place when code changes.
 
 ## Hot reloading
 
@@ -212,8 +215,8 @@ npm run build              # builds the plugin's lib/kit.js, then the app
 PORT=3300 npm start
 ```
 
-Or `npm run dev` to hot reload, and `npm run build:cloudflare && npm run preview:cloudflare` for
-Workers. `--legacy-peer-deps` skips Vite, which SvelteKit lists as a peer dependency.
+Or `npm run dev` to hot reload, and `npm run dev:cloudflare` (or `npm run build:cloudflare && npm
+run preview:cloudflare`) for Workers. `--legacy-peer-deps` skips Vite, which SvelteKit lists as a peer dependency.
 
 The tests take the server's origin, with playwright-core from `PLAYWRIGHT_DIR`:
 

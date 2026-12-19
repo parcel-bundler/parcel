@@ -184,7 +184,11 @@ export type EnvironmentContext =
   | 'electron-main'
   | 'electron-renderer'
   | 'react-client'
-  | 'react-server';
+  | 'react-server'
+  | 'bun'
+  | 'deno'
+  /** Cloudflare Workers. */
+  | 'workerd';
 
 /** The JS module format for the bundle output */
 export type OutputFormat = 'esmodule' | 'commonjs' | 'global';
@@ -212,6 +216,8 @@ export interface Target {
   readonly environment: EnvironmentContext;
   readonly outputFormat: OutputFormat;
   readonly sourceType: SourceType;
+  /** Conditions packages' `exports` resolve with, besides the environment's. */
+  readonly conditions: ReadonlyArray<string>;
 
   /** Whether this is a library build (e.g. less loaders) */
   readonly isLibrary: boolean;
@@ -1049,6 +1055,12 @@ export type TargetDescriptor = {
    * this one have them too, unless they set their own.
    */
   readonly defines?: {readonly [name: string]: string};
+  /**
+   * Conditions to resolve packages' `exports` with, besides the environment's, e.g.
+   * `['react-server']`. Targets of other environments of the same kind (server or browser) derived
+   * from this one have them too, unless they set their own.
+   */
+  readonly conditions?: ReadonlyArray<string>;
   readonly isLibrary?: boolean;
   /**
    * The targets of other environments the entry's code switches to, keyed by environment, e.g.

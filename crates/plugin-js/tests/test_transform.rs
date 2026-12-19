@@ -903,8 +903,7 @@ impl parcel_core::Resolver for NodeResolver {
         _ => parcel_resolver::SpecifierType::Esm,
       };
       let options = parcel_resolver::ResolveOptions {
-        conditions: dep.conditions,
-        custom_conditions: dep.custom_conditions.to_vec(),
+        conditions: dep.conditions.clone(),
       };
       match resolver.resolve_with_options(specifier, from, specifier_type, &**ctx.fs, options) {
         Ok(parcel_resolver::ResolutionAndQuery {

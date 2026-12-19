@@ -54,6 +54,8 @@ const RUNTIME_REQUIRE: &str = "r";
 const RUNTIME_DIST_DIR: &str = "d";
 const RUNTIME_PUBLIC_URL: &str = "u";
 const RUNTIME_BUNDLE_URL: &str = "l";
+/// The bundle's CommonJS `module`, or `undefined` in other output formats.
+const RUNTIME_COMMONJS_MODULE: &str = "c";
 /// The table of a bundle's modules numbered within it (see `LocalModules`).
 const RUNTIME_LOCAL_MODULES: &str = "h";
 const NODE_PATH: &str = "$parcel$path";
@@ -420,12 +422,7 @@ fn package_script(
     .contains(EnvironmentFlags::SHOULD_OPTIMIZE);
   let mut ast = content.ast()?.clone();
   insert_node_replacements(&mut ast, content, asset, bundle, should_optimize);
-  insert_node_replacement_helpers(
-    &mut ast,
-    content,
-    bundle.target.output_format,
-    should_optimize,
-  );
+  insert_node_replacement_helpers(&mut ast, content, &bundle.target, should_optimize);
   if !dependencies.is_empty() {
     link_script(&mut ast, dependencies, "parcelRequire".into());
   }
@@ -505,7 +502,9 @@ fn write_external_imports(
         && bundle_graph.dependency_resolution(*asset_index, dependency_index)
           == BundleGraphDependencyResolution::External
       {
-        externals.insert((*dependency.specifier).to_string());
+        externals.insert(
+          dependencies::external_specifier(&dependency.specifier, &bundle.target).into_owned(),
+        );
       }
     }
   }
@@ -924,7 +923,8 @@ fn write_node_replacement_helpers(
   let path = runtime_name(should_optimize, NODE_PATH, RUNTIME_NODE_PATH);
   let bundle_dir = runtime_name(should_optimize, BUNDLE_DIR, RUNTIME_BUNDLE_DIR);
   if bundle.target.output_format == OutputFormat::Esmodule {
-    writeln!(printer, "import * as {path} from 'path';")?;
+    let specifier = dependencies::external_specifier("path", &bundle.target);
+    writeln!(printer, "import * as {path} from '{specifier}';")?;
     printer.write_var(bundle_dir, "import.meta.dirname", true)?;
   } else {
     printer.write_var(path, "module.require('path')", true)?;
@@ -1009,7 +1009,7 @@ fn insert_node_replacement_decls(
 pub(super) fn insert_node_replacement_helpers(
   ast: &mut Ast,
   content: &JsContent,
-  output_format: OutputFormat,
+  target: &Target,
   should_optimize: bool,
 ) {
   if !content.needs_filename && !content.needs_dirname {
@@ -1031,9 +1031,10 @@ pub(super) fn insert_node_replacement_helpers(
     );
     let mut items = Vec::new();
 
-    if output_format == OutputFormat::Esmodule {
+    if target.output_format == OutputFormat::Esmodule {
+      let specifier = dependencies::external_specifier("path", target);
       items.push(ModuleItem::ModuleDecl(ModuleDecl::Import(ImportDecl {
-        src: Box::new("path".into()),
+        src: Box::new(specifier.as_ref().into()),
         phase: Default::default(),
         span: DUMMY_SP,
         specifiers: vec![ImportSpecifier::Namespace(ImportStarAsSpecifier {
@@ -1241,7 +1242,11 @@ fn write_runtime_globals(
     // files rather than public URLs, so the runtime resolves them against this bundle's file URL.
     // Any bundle that joins this root's runtime may reference URLs, so roots always set it.
     let bundle_url = match bundle.target.environment {
-      Environment::Node | Environment::ElectronMain => {
+      Environment::Node
+      | Environment::ElectronMain
+      | Environment::Bun
+      | Environment::Deno
+      | Environment::Workerd => {
         if bundle.target.output_format == OutputFormat::Esmodule {
           "import.meta.url"
         } else {
@@ -1253,6 +1258,19 @@ fn write_runtime_globals(
     printer.write_var(
       runtime_name(should_optimize, "bundleUrl", RUNTIME_BUNDLE_URL),
       bundle_url,
+      true,
+    )?;
+
+    // The runtime reads `module` through this rather than by name, since Bun runs a file that
+    // mentions a free `module` as CommonJS, even with `import` statements.
+    let commonjs_module = if bundle.target.output_format == OutputFormat::Commonjs {
+      "typeof module==='undefined'?undefined:module"
+    } else {
+      "undefined"
+    };
+    printer.write_var(
+      runtime_name(should_optimize, "commonjsModule", RUNTIME_COMMONJS_MODULE),
+      commonjs_module,
       true,
     )?;
 

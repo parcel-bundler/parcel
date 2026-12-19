@@ -3,10 +3,10 @@
 use std::sync::Arc;
 
 use parcel_core::{
-  Asset as CoreAsset, Dependency as CoreDependency, DependencyFlags as CoreDependencyFlags,
-  DependencyResolution, Diagnostic as CoreDiagnostic, ExportsCondition as CoreExportsCondition,
-  ImportType as CoreImportType, Priority as CorePriority, SourceUrl,
-  SpecifierType as CoreSpecifierType,
+  Asset as CoreAsset, Conditions as CoreConditions, Dependency as CoreDependency,
+  DependencyFlags as CoreDependencyFlags, DependencyResolution, Diagnostic as CoreDiagnostic,
+  ExportsCondition as CoreExportsCondition, ImportType as CoreImportType, Priority as CorePriority,
+  SourceUrl, SpecifierType as CoreSpecifierType,
 };
 
 use crate::{
@@ -136,6 +136,42 @@ pub enum ExportsConditions {
 
 pub type ExportsConditionsFFI = u32;
 
+/// The name of a package `exports` condition without a `PARCEL_EXPORTS_CONDITION_*` flag, e.g. a
+/// runtime's (`workerd`) or a framework's. Not NUL-terminated.
+#[repr(C)]
+pub struct CustomCondition {
+  pub name: *const u8,
+  pub name_len: usize,
+}
+
+/// The conditions in `flags` (`PARCEL_EXPORTS_CONDITION_*` bits) and the `len` at `custom`, which
+/// may be NULL when `len` is 0. `None` for flags this build doesn't know, or names that aren't
+/// UTF-8.
+///
+/// # Safety
+///
+/// `custom` must point to `len` of them, whose names point to as many bytes as their lengths.
+pub(crate) unsafe fn read_conditions(
+  flags: ExportsConditionsFFI,
+  custom: *const CustomCondition,
+  len: usize,
+) -> Option<CoreConditions> {
+  let flags = CoreExportsCondition::from_bits(flags)?;
+  let mut conditions = if len == 0 {
+    CoreConditions::default()
+  } else if custom.is_null() {
+    return None;
+  } else {
+    let names = unsafe { std::slice::from_raw_parts(custom, len) }
+      .iter()
+      .map(|condition| unsafe { plugin_str(condition.name, condition.name_len) })
+      .collect::<Option<Vec<_>>>()?;
+    CoreConditions::from_names(names)
+  };
+  conditions.flags |= flags;
+  Some(conditions)
+}
+
 assert_flag_values! {
   core = CoreDependencyFlags,
   abi = DependencyFlags,
@@ -210,6 +246,11 @@ pub struct DependencyOptions {
   /// `PARCEL_ENV_*`: the environment the dependency is resolved and built in, as with the
   /// `with {env: '...'}` import attribute, e.g. to include server code from a browser module.
   pub environment: EnvironmentFFI,
+  /// Conditions without a `PARCEL_EXPORTS_CONDITION_*` flag to resolve the dependency with, besides
+  /// `conditions`: an array of `custom_conditions_len`. Check
+  /// `PARCEL_HAS_FIELD(dep, custom_conditions_len)` before setting them.
+  pub custom_conditions: *const CustomCondition,
+  pub custom_conditions_len: usize,
 }
 
 impl_extensible!(
@@ -287,10 +328,16 @@ impl DependencyOptions {
       placeholder: None,
       resolve_from: Some(resolve_from),
       range: None,
-      conditions: CoreExportsCondition::from_bits_truncate(options.conditions),
+      // Unknown flags are dropped, as they always have been.
+      conditions: unsafe {
+        read_conditions(
+          CoreExportsCondition::from_bits_truncate(options.conditions).bits(),
+          options.custom_conditions,
+          options.custom_conditions_len,
+        )
+      }?,
       resolution: DependencyResolution::None,
       concurrent_group: 0,
-      custom_conditions: Default::default(),
     })
   }
 }
@@ -462,7 +509,30 @@ pub extern "C" fn parcel_dep_get_conditions(dep: Dependency) -> ExportsCondition
     return 0;
   }
   let dep: &CoreDependency = unsafe { &*(dep as *const CoreDependency) };
-  dep.conditions.bits()
+  dep.conditions.flags.bits()
+}
+
+/// Returns how many conditions without a `PARCEL_EXPORTS_CONDITION_*` flag the dependency is
+/// resolved with, besides those `parcel_dep_get_conditions()` returns.
+pub extern "C" fn parcel_dep_get_custom_condition_count(dep: Dependency) -> usize {
+  if dep == 0 {
+    return 0;
+  }
+  let dep: &CoreDependency = unsafe { &*(dep as *const CoreDependency) };
+  dep.conditions.custom().len()
+}
+
+/// Returns the name of one of the dependency's conditions without a flag into `*buf`, or leaves
+/// `buf->data == NULL` when `index` is out of bounds. Caller must `parcel_buffer_free(buf)` when
+/// `data != NULL`.
+pub extern "C" fn parcel_dep_get_custom_condition(buf: *mut Buffer, dep: Dependency, index: usize) {
+  if buf.is_null() || dep == 0 {
+    return;
+  }
+  let dep: &CoreDependency = unsafe { &*(dep as *const CoreDependency) };
+  if let Some(name) = dep.conditions.custom().get(index) {
+    unsafe { write_buffer(buf, name.as_bytes().to_vec(), true) };
+  }
 }
 
 /// Returns how the importing asset uses the resolved one (`PARCEL_IMPORT_TYPE_*`).

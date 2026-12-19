@@ -12,6 +12,16 @@ use super::{
 };
 use crate::{JsContent, packager::tree_shake::ResolvedSymbol, runtime_modules::EsmHelpers};
 
+/// The specifier a bundle imports an external module by: with the `node:` scheme for a Node
+/// built-in when the target's environment requires it (Deno and workerd).
+pub(super) fn external_specifier<'a>(specifier: &'a str, target: &Target) -> Cow<'a, str> {
+  if target.environment.requires_node_scheme() && parcel_resolver::is_bare_builtin(specifier) {
+    Cow::Owned(format!("node:{specifier}"))
+  } else {
+    Cow::Borrowed(specifier)
+  }
+}
+
 pub(super) fn is_inline_bundle_dependency(dependency: &Dependency, bundle: &Bundle) -> bool {
   dependency.bundle_behavior == BundleBehavior::Inline
     || bundle.bundle_behavior == BundleBehavior::Inline
@@ -463,7 +473,7 @@ pub fn asset_dependencies<'a>(
         } else {
           dependencies.insert(
             (&**placeholder).into(),
-            Resolution::External(Cow::Borrowed(&dep.specifier)),
+            Resolution::External(external_specifier(&dep.specifier, &asset.target)),
           );
         }
       }

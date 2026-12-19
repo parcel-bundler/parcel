@@ -32,6 +32,7 @@ const RUNTIME_GLOBALS: &[(&str, &str)] = &[
   ("distDir", "d"),
   ("publicUrl", "u"),
   ("bundleUrl", "l"),
+  ("commonjsModule", "c"),
   ("$parcel$path", "v"),
   ("$parcel$bundleDir", "w"),
   // The ESM helpers' functions (see `ESM_HELPER_FUNCTIONS` in src/runtime_modules.rs).

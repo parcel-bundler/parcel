@@ -7,13 +7,14 @@ use parcel_core::{
   Asset as CoreAsset, AssetFlags as CoreAssetFlags, AssetGraph, AssetIndex as CoreAssetIndex,
   AssetNode, AssetNodeIndex, AssetRequest, AssetType, Browsers, BufferContent,
   Bundle as CoreBundle, BundleBehavior as CoreBundleBehavior, BundleFlags as CoreBundleFlags,
-  BundleGraph as CoreBundleGraph, Content, ContentWithSourceMap, Dependency as CoreDependency,
-  DependencyFlags as CoreDependencyFlags, DependencyId, DependencyResolution, DiagnosticList,
-  Engines as CoreEngines, Environment as CoreEnvironment, EnvironmentFlags as CoreEnvironmentFlags,
-  ExportsCondition as CoreExportsCondition, FileSystem, ImportType, LoadContent, MemoryFileSystem,
-  OutputFormat as CoreOutputFormat, ParcelOptions, PathId, PluginContext, Priority as CorePriority,
-  Resolver, SourceLocation, SourceType as CoreSourceType, SourceUrl,
-  SpecifierType as CoreSpecifierType, Target as CoreTarget, TrackingFileSystem,
+  BundleGraph as CoreBundleGraph, Conditions as CoreConditions, Content, ContentWithSourceMap,
+  Dependency as CoreDependency, DependencyFlags as CoreDependencyFlags, DependencyId,
+  DependencyResolution, DiagnosticList, Engines as CoreEngines, Environment as CoreEnvironment,
+  EnvironmentFlags as CoreEnvironmentFlags, ExportsCondition as CoreExportsCondition, FileSystem,
+  ImportType, LoadContent, MemoryFileSystem, OutputFormat as CoreOutputFormat, ParcelOptions,
+  PathId, PluginContext, Priority as CorePriority, Resolver, SourceLocation,
+  SourceType as CoreSourceType, SourceUrl, SpecifierType as CoreSpecifierType,
+  Target as CoreTarget, TrackingFileSystem,
 };
 
 use super::*;
@@ -59,10 +60,9 @@ fn dependency_fixture(target: Arc<CoreTarget>) -> CoreDependency {
     placeholder: None,
     resolve_from: Some(SourceUrl::from_path(&path("/project/src/resolve-from.js"))),
     range: None,
-    conditions: CoreExportsCondition::IMPORT | CoreExportsCondition::BROWSER,
+    conditions: CoreConditions::from_names(["import", "browser", "custom"]),
     resolution: DependencyResolution::None,
     concurrent_group: 0,
-    custom_conditions: Default::default(),
   }
 }
 
@@ -563,8 +563,18 @@ fn dependency_accessors_return_values_and_map_every_enum_variant() {
   );
   assert_eq!(
     parcel_dep_get_conditions(handle),
-    dependency.conditions.bits()
+    (CoreExportsCondition::IMPORT | CoreExportsCondition::BROWSER).bits()
   );
+  assert_eq!(parcel_dep_get_custom_condition_count(handle), 1);
+  assert_eq!(
+    string_output(|buffer| parcel_dep_get_custom_condition(buffer, handle, 0)).as_deref(),
+    Some("custom")
+  );
+  assert_eq!(
+    string_output(|buffer| parcel_dep_get_custom_condition(buffer, handle, 1)),
+    None
+  );
+  assert_eq!(parcel_dep_get_custom_condition_count(0), 0);
   for (core, abi) in [
     (
       ImportType::JavaScript,
@@ -1758,7 +1768,7 @@ fn asset_resolve_runs_the_resolver_chain() {
 
   let seen = recorder.seen.lock().unwrap();
   assert!(Arc::ptr_eq(&seen[0].target, &asset.target));
-  assert_eq!(seen[0].conditions, CoreExportsCondition::SASS);
+  assert_eq!(seen[0].conditions, CoreExportsCondition::SASS.into());
   assert_eq!(seen[0].import_type, ImportType::StyleSheet);
   assert_eq!(
     seen[1].resolve_from,
@@ -1844,11 +1854,18 @@ fn add_dependency_reads_what_the_plugin_passed() {
   let before = asset.dependencies.len();
   let handle = asset_mut_handle(&mut asset);
 
+  let custom = ["workerd", "custom", "node"].map(|name| CustomCondition {
+    name: name.as_ptr(),
+    name_len: name.len(),
+  });
   let dep = DependencyOptions {
     priority: Priority::PARCEL_PRIORITY_LAZY as u8,
     import_type: crate::ImportType::PARCEL_IMPORT_TYPE_URL as u8,
     // Unknown bits are dropped, as they always have been.
     flags: 0xffff,
+    conditions: CoreExportsCondition::IMPORT.bits() | 1 << 31,
+    custom_conditions: custom.as_ptr(),
+    custom_conditions_len: custom.len(),
     ..dependency_options("./a.js")
   };
   assert!(parcel_asset_add_dependency(handle, &dep));
@@ -1863,6 +1880,12 @@ fn add_dependency_reads_what_the_plugin_passed() {
     added.flags.bits(),
     CoreDependencyFlags::from_bits_truncate(0xff).bits()
   );
+  // A known condition passed by name is a flag like any other.
+  assert_eq!(
+    added.conditions,
+    CoreConditions::from_names(["import", "node", "custom", "workerd"])
+  );
+  assert_eq!(added.conditions.custom(), ["custom", "workerd"]);
 }
 
 #[test]
@@ -1932,6 +1955,11 @@ fn add_dependency_rejects_what_it_cannot_honor() {
     DependencyOptions {
       has_environment: true,
       environment: 200,
+      ..dependency_options("./a.js")
+    },
+    // Custom conditions without the array they say there are.
+    DependencyOptions {
+      custom_conditions_len: 1,
       ..dependency_options("./a.js")
     },
   ];
@@ -3015,13 +3043,22 @@ fn entries_add_resolves_targets_from_what_is_set_and_the_defaults() {
     value_len: value.len(),
   };
   let defines = [define("__DEV__", "false")];
+  let condition = "custom";
+  let conditions = [CustomCondition {
+    name: condition.as_ptr(),
+    name_len: condition.len(),
+  }];
   let target = TargetOptions {
-    environment: Environment::PARCEL_ENV_NODE as u8,
+    environment: Environment::PARCEL_ENV_WORKERD as u8,
     flags: TargetOptionFlags::PARCEL_TARGET_HAS_OUTPUT_FORMAT as u8
       | TargetOptionFlags::PARCEL_TARGET_HAS_INCLUDE_NODE_MODULES as u8
-      | TargetOptionFlags::PARCEL_TARGET_HAS_DEFINES as u8,
+      | TargetOptionFlags::PARCEL_TARGET_HAS_DEFINES as u8
+      | TargetOptionFlags::PARCEL_TARGET_HAS_CONDITIONS as u8,
     defines: defines.as_ptr(),
     defines_len: defines.len(),
+    conditions: CoreExportsCondition::REACT_SERVER.bits(),
+    custom_conditions: conditions.as_ptr(),
+    custom_conditions_len: conditions.len(),
     output_format: OutputFormat::PARCEL_OUTPUT_FORMAT_COMMONJS as u8,
     include_node_modules: false,
     engines: &engines,
@@ -3047,8 +3084,9 @@ fn entries_add_resolves_targets_from_what_is_set_and_the_defaults() {
   assert_eq!(default.target.public_url, "/");
   assert!(default.is_file());
   assert!(default.target.defines.is_empty());
+  assert!(default.target.conditions.is_empty());
 
-  assert_eq!(server.target.environment, CoreEnvironment::Node);
+  assert_eq!(server.target.environment, CoreEnvironment::Workerd);
   assert_eq!(server.target.output_format, CoreOutputFormat::Commonjs);
   assert_eq!(server.target.engines.node.map(|v| v.major()), Some(18));
   assert_eq!(server.target.dist_dir, path("/out"));
@@ -3061,6 +3099,24 @@ fn entries_add_resolves_targets_from_what_is_set_and_the_defaults() {
   assert_eq!(
     server.target.defines.iter().collect::<Vec<_>>(),
     [(&"__DEV__".to_string(), &"false".to_string())]
+  );
+  assert_eq!(
+    server.target.conditions,
+    CoreConditions::from_names(["react-server", "custom"])
+  );
+  let handle = &*server.target as *const CoreTarget as Target;
+  assert_eq!(
+    parcel_target_get_conditions(handle),
+    CoreExportsCondition::REACT_SERVER.bits()
+  );
+  assert_eq!(parcel_target_get_custom_condition_count(handle), 1);
+  assert_eq!(
+    string_output(|buffer| parcel_target_get_custom_condition(buffer, handle, 0)).as_deref(),
+    Some("custom")
+  );
+  assert_eq!(
+    parcel_target_get_environment(handle),
+    Environment::PARCEL_ENV_WORKERD
   );
   assert_eq!(
     server.content.as_ref().unwrap().read().unwrap().to_vec(),
@@ -3097,6 +3153,26 @@ fn entries_add_rejects_what_it_cannot_honor() {
   // An environment this build doesn't know.
   let target = TargetOptions {
     environment: 200,
+    ..TargetOptions::default()
+  };
+  assert!(!parcel_entries_add(
+    context.handle(),
+    &entry_options(file_path, &target)
+  ));
+  // Conditions without the array they say there are.
+  let target = TargetOptions {
+    flags: TargetOptionFlags::PARCEL_TARGET_HAS_CONDITIONS as u8,
+    custom_conditions_len: 1,
+    ..TargetOptions::default()
+  };
+  assert!(!parcel_entries_add(
+    context.handle(),
+    &entry_options(file_path, &target)
+  ));
+  // A condition flag this build doesn't know.
+  let target = TargetOptions {
+    flags: TargetOptionFlags::PARCEL_TARGET_HAS_CONDITIONS as u8,
+    conditions: 1 << 31,
     ..TargetOptions::default()
   };
   assert!(!parcel_entries_add(

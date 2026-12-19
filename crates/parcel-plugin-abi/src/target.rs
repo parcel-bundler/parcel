@@ -9,7 +9,7 @@ use parcel_core::{
 };
 
 use crate::{
-  AssetRef, Buffer, Options, Target,
+  AssetRef, Buffer, ExportsConditionsFFI, Options, Target,
   extensible::{Extensible, write_extensible},
   write_buffer,
 };
@@ -27,6 +27,10 @@ pub enum Environment {
   PARCEL_ENV_ELECTRON_RENDERER = 6,
   PARCEL_ENV_REACT_CLIENT = 7,
   PARCEL_ENV_REACT_SERVER = 8,
+  PARCEL_ENV_BUN = 9,
+  PARCEL_ENV_DENO = 10,
+  /// Cloudflare Workers.
+  PARCEL_ENV_WORKERD = 11,
 }
 
 pub type EnvironmentFFI = u8;
@@ -42,6 +46,9 @@ impl_enum_conversion! {
     CoreEnvironment::ElectronRenderer => Environment::PARCEL_ENV_ELECTRON_RENDERER,
     CoreEnvironment::ReactClient => Environment::PARCEL_ENV_REACT_CLIENT,
     CoreEnvironment::ReactServer => Environment::PARCEL_ENV_REACT_SERVER,
+    CoreEnvironment::Bun => Environment::PARCEL_ENV_BUN,
+    CoreEnvironment::Deno => Environment::PARCEL_ENV_DENO,
+    CoreEnvironment::Workerd => Environment::PARCEL_ENV_WORKERD,
   }
 }
 
@@ -183,6 +190,42 @@ pub extern "C" fn parcel_target_get_environment(target: Target) -> Environment {
   }
   let target: &parcel_core::Target = unsafe { &*(target as *const parcel_core::Target) };
   target.environment.into()
+}
+
+/// Returns the conditions packages' `exports` are resolved with besides the environment's that
+/// have a flag (`PARCEL_EXPORTS_CONDITION_*` bits).
+pub extern "C" fn parcel_target_get_conditions(target: Target) -> ExportsConditionsFFI {
+  if target == 0 {
+    return 0;
+  }
+  let target: &parcel_core::Target = unsafe { &*(target as *const parcel_core::Target) };
+  target.conditions.flags.bits()
+}
+
+/// Returns how many of the target's conditions have no `PARCEL_EXPORTS_CONDITION_*` flag.
+pub extern "C" fn parcel_target_get_custom_condition_count(target: Target) -> usize {
+  if target == 0 {
+    return 0;
+  }
+  let target: &parcel_core::Target = unsafe { &*(target as *const parcel_core::Target) };
+  target.conditions.custom().len()
+}
+
+/// Returns the name of one of the target's conditions without a flag into `*buf`, or leaves
+/// `buf->data == NULL` when `index` is out of bounds. Caller must `parcel_buffer_free(buf)` when
+/// `data != NULL`.
+pub extern "C" fn parcel_target_get_custom_condition(
+  buf: *mut Buffer,
+  target: Target,
+  index: usize,
+) {
+  if buf.is_null() || target == 0 {
+    return;
+  }
+  let target: &parcel_core::Target = unsafe { &*(target as *const parcel_core::Target) };
+  if let Some(name) = target.conditions.custom().get(index) {
+    unsafe { write_buffer(buf, name.as_bytes().to_vec(), true) };
+  }
 }
 
 /// Returns the output format (`PARCEL_OUTPUT_FORMAT_*`).

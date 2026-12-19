@@ -172,6 +172,10 @@ func TestConstantsMatchHeader(t *testing.T) {
 		{"EnvironmentElectronRenderer", "PARCEL_ENV_ELECTRON_RENDERER", int(parcel.EnvironmentElectronRenderer)},
 		{"EnvironmentReactClient", "PARCEL_ENV_REACT_CLIENT", int(parcel.EnvironmentReactClient)},
 		{"EnvironmentReactServer", "PARCEL_ENV_REACT_SERVER", int(parcel.EnvironmentReactServer)},
+		{"EnvironmentBun", "PARCEL_ENV_BUN", int(parcel.EnvironmentBun)},
+		{"EnvironmentDeno", "PARCEL_ENV_DENO", int(parcel.EnvironmentDeno)},
+		{"EnvironmentWorkerd", "PARCEL_ENV_WORKERD", int(parcel.EnvironmentWorkerd)},
+
 		// OutputFormat
 		{"OutputFormatGlobal", "PARCEL_OUTPUT_FORMAT_GLOBAL", int(parcel.OutputFormatGlobal)},
 		{"OutputFormatCommonJS", "PARCEL_OUTPUT_FORMAT_COMMONJS", int(parcel.OutputFormatCommonJS)},
@@ -213,6 +217,7 @@ func TestConstantsMatchHeader(t *testing.T) {
 		"PARCEL_RESOLUTION_", // switched on as C constants by writeResolveResult and Resolve
 		"PARCEL_EVENT_",      // switched on as C constants by parcel_plugin_report
 		"PARCEL_IO_",         // switched on as C constants by the file system wrappers
+		"PARCEL_TARGET_HAS_", // entry resolvers' target flags; this SDK has no entry resolvers
 	} {
 		for name := range defs {
 			if strings.HasPrefix(name, prefix) {

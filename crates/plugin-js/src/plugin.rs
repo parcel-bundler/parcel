@@ -9,12 +9,12 @@ use std::{
 
 use parcel_core::{
   Asset, AssetFlags, AssetIndex, AssetRequest, AssetTag, AssetTags, AssetType, BufferContent,
-  Bundle, BundleBehavior, BundleFlags, BundleGraph, BundleGraphDependencyResolution, Content,
-  ContentWithSourceMap, DependencyFlags, DependencyResolution, Entry, EntryResolver, Environment,
-  EnvironmentFlags, ExportsCondition, FileContent, FileSystem, GenerateDependency, ImportType,
-  LinkCode, LinkDependency, LinkedCode, LinkedModule, Linker, LoadContent, LogMessage, Namer,
-  Optimizer, OutputFormat, PathId, PluginContext, Priority, Reporter, ReporterEvent, Resolver,
-  SourceLocation, SourceType, SourceUrl, SpecifierType, Target, TargetOptions, Transformer,
+  Bundle, BundleBehavior, BundleFlags, BundleGraph, BundleGraphDependencyResolution, Conditions,
+  Content, ContentWithSourceMap, DependencyFlags, DependencyResolution, Entry, EntryResolver,
+  Environment, EnvironmentFlags, FileContent, FileSystem, GenerateDependency, ImportType, LinkCode,
+  LinkDependency, LinkedCode, LinkedModule, Linker, LoadContent, LogMessage, Namer, Optimizer,
+  OutputFormat, PathId, PluginContext, Priority, Reporter, ReporterEvent, Resolver, SourceLocation,
+  SourceType, SourceUrl, SpecifierType, Target, TargetOptions, Transformer,
 };
 use rquickjs::{
   Class, Coerced, Ctx, FromJs, Function, IntoJs, JsLifetime, Object, Symbol, TypedArray,
@@ -531,12 +531,11 @@ fn resolve<'js>(
 ) -> rquickjs::Result<rquickjs::Promise<'js>> {
   let mut specifier_type = SpecifierType::Esm;
   let mut import_type = ImportType::JavaScript;
-  let mut conditions = ExportsCondition::empty();
-  let mut custom_conditions = Vec::new();
+  let mut conditions = Conditions::default();
   if let Some(options) = options.0 {
     specifier_type = dependency_enum(&ctx, &options, "specifierType", SpecifierType::Esm)?;
     import_type = self::import_type(&ctx, &options, ImportType::JavaScript)?;
-    (conditions, custom_conditions) = package_conditions(
+    conditions = Conditions::from_names(
       options
         .get::<_, Option<Vec<String>>>("packageConditions")?
         .unwrap_or_default(),
@@ -557,7 +556,6 @@ fn resolve<'js>(
     resolve_from: Some(SourceUrl::from_path(&PathId::new(Path::new(&from)))),
     range: None,
     conditions,
-    custom_conditions: custom_conditions.into(),
     resolution: DependencyResolution::None,
   };
 
@@ -787,6 +785,7 @@ struct JsTargetOptions {
   include_node_modules: Option<parcel_core::IncludeNodeModules>,
   should_optimize: Option<bool>,
   defines: Option<std::collections::HashMap<String, String>>,
+  conditions: Option<Conditions>,
   #[serde(default)]
   is_library: bool,
   /// Keyed by environment.
@@ -807,6 +806,7 @@ struct JsEnvironmentTargetOptions {
   include_node_modules: Option<parcel_core::IncludeNodeModules>,
   should_optimize: Option<bool>,
   defines: Option<std::collections::HashMap<String, String>>,
+  conditions: Option<Conditions>,
 }
 
 impl JsEnvironmentTargetOptions {
@@ -821,6 +821,7 @@ impl JsEnvironmentTargetOptions {
       include_node_modules: self.include_node_modules,
       should_optimize: self.should_optimize,
       defines: self.defines,
+      conditions: self.conditions,
       ..Default::default()
     }
   }
@@ -838,6 +839,7 @@ impl From<JsTargetOptions> for TargetOptions {
       include_node_modules: target.include_node_modules,
       should_optimize: target.should_optimize,
       defines: target.defines,
+      conditions: target.conditions,
       is_library: target.is_library,
       environments: target
         .environments
@@ -1269,19 +1271,6 @@ fn import_type<'js>(
   )
 }
 
-/// Splits package conditions into the ones Parcel knows, which are flags, and custom ones.
-fn package_conditions(values: Vec<String>) -> (ExportsCondition, Vec<String>) {
-  let mut conditions = ExportsCondition::empty();
-  let mut custom_conditions = Vec::new();
-  for value in values {
-    match ExportsCondition::try_from(value.as_str()) {
-      Ok(condition) => conditions |= condition,
-      Err(_) => custom_conditions.push(value),
-    }
-  }
-  (conditions, custom_conditions)
-}
-
 fn source_url(ctx: &Ctx<'_>, value: &str) -> rquickjs::Result<SourceUrl> {
   if Path::new(value).is_absolute() {
     Ok(SourceUrl::from_path(&PathId::new(Path::new(value))))
@@ -1321,7 +1310,7 @@ fn dependency_from_js<'js>(
     ),
     None => target,
   };
-  let (conditions, custom_conditions) = package_conditions(
+  let conditions = Conditions::from_names(
     options
       .get::<_, Option<Vec<String>>>("packageConditions")?
       .unwrap_or_default(),
@@ -1380,7 +1369,6 @@ fn dependency_from_js<'js>(
     import_type,
     flags,
     concurrent_group: 0,
-    custom_conditions: custom_conditions.into(),
     target,
     loc,
     placeholder: None,
@@ -2189,7 +2177,15 @@ impl JsTarget {
       Environment::ElectronRenderer => "electron-renderer",
       Environment::ReactClient => "react-client",
       Environment::ReactServer => "react-server",
+      Environment::Bun => "bun",
+      Environment::Deno => "deno",
+      Environment::Workerd => "workerd",
     }
+  }
+
+  #[qjs(get)]
+  fn conditions(&self) -> Vec<String> {
+    self.target.conditions.names().map(String::from).collect()
   }
 
   #[qjs(get)]
@@ -2411,37 +2407,7 @@ impl JsDependency {
 
   #[qjs(get)]
   pub fn package_conditions(&self) -> rquickjs::Result<Vec<String>> {
-    self.with_dependency(|dep| {
-      [
-        (ExportsCondition::IMPORT, "import"),
-        (ExportsCondition::REQUIRE, "require"),
-        (ExportsCondition::MODULE, "module"),
-        (ExportsCondition::NODE, "node"),
-        (ExportsCondition::BROWSER, "browser"),
-        (ExportsCondition::WORKER, "worker"),
-        (ExportsCondition::WORKLET, "worklet"),
-        (ExportsCondition::ELECTRON, "electron"),
-        (ExportsCondition::DEVELOPMENT, "development"),
-        (ExportsCondition::PRODUCTION, "production"),
-        (ExportsCondition::TYPES, "types"),
-        (ExportsCondition::DEFAULT, "default"),
-        (ExportsCondition::STYLE, "style"),
-        (ExportsCondition::SASS, "sass"),
-        (ExportsCondition::LESS, "less"),
-        (ExportsCondition::STYLUS, "stylus"),
-        (ExportsCondition::REACT_SERVER, "react-server"),
-        (ExportsCondition::SOURCE, "source"),
-      ]
-      .into_iter()
-      .filter_map(|(flag, name)| dep.conditions.contains(flag).then(|| name.to_owned()))
-      .chain(
-        dep
-          .custom_conditions
-          .iter()
-          .map(|condition| condition.to_string()),
-      )
-      .collect()
-    })
+    self.with_dependency(|dep| dep.conditions.names().map(String::from).collect())
   }
 
   #[qjs(get)]

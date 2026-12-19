@@ -1,4 +1,4 @@
-/* global parcelRequireName, modules, mainEntry, entries, awaitedBundles, externals, manifest, distDir, publicUrl, bundleUrl, HMR_ENABLED, HMR_HOST, HMR_PORT, $parcel$importMeta, $parcel$path, $parcel$bundleDir */
+/* global parcelRequireName, modules, mainEntry, entries, awaitedBundles, externals, manifest, distDir, publicUrl, bundleUrl, commonjsModule, HMR_ENABLED, HMR_HOST, HMR_PORT, $parcel$importMeta, $parcel$path, $parcel$bundleDir */
 
 // Save the require from previous bundle to this closure if any
 var previousRequire =
@@ -27,9 +27,9 @@ var cache = previousRequire.cache || {};
 
 // Do not use `require` to prevent Webpack from trying to bundle this call
 var nodeRequire =
-  typeof module !== 'undefined' &&
-  typeof module.require === 'function' &&
-  module.require.bind(module);
+  commonjsModule &&
+  typeof commonjsModule.require === 'function' &&
+  commonjsModule.require.bind(commonjsModule);
 
 function parcelRequire(name, jumped) {
   if (!cache[name]) {
@@ -300,8 +300,8 @@ function runEntries() {
     var mainExports = parcelRequire(mainEntry);
 
     // CommonJS
-    if (typeof exports === 'object' && typeof module !== 'undefined') {
-      module.exports = mainExports;
+    if (commonjsModule) {
+      commonjsModule.exports = mainExports;
 
       // RequireJS
     } else if (typeof define === 'function' && define.amd) {
