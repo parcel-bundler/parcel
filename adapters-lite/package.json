@@ -3,8 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Deployment adapters for frameworks built on Parcel: the entries and generated config files a hosting platform needs, called from frameworks' entry resolvers and linkers.",
+  "description": "Deployment adapters for frameworks built on Parcel: the entries and generated files a hosting platform needs, called from frameworks' entry resolvers.",
   "exports": {
-    "./cloudflare": "./src/cloudflare.mjs"
+    "./cloudflare": "./src/cloudflare.mjs",
+    "./vercel": "./src/vercel.mjs"
   }
 }

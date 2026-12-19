@@ -3,6 +3,7 @@
 import {EntryResolver} from '@parcel/plugin';
 import path from 'node:path';
 import {cloudflareEntries, cloudflareOutputs} from 'adapters-lite/cloudflare';
+import {vercelEntries, vercelOutputs} from 'adapters-lite/vercel';
 import {runtime} from './shared.mjs';
 
 export default new EntryResolver({
@@ -35,24 +36,38 @@ export default new EntryResolver({
           },
           target: {includeNodeModules: true, defines},
         });
+      // A Vercel function, in `.vercel/output`, with the browser's files as its static files.
+      case 'vercel':
+        return vercelEntries({
+          dir,
+          entry: {filePath: vercelServer(dir), code: runtime(fs, 'vercel.ts')},
+          target: {includeNodeModules: true, defines},
+        });
       default:
         throw new Error(
-          `Unknown TANSTACK_START_LITE_PRESET ${JSON.stringify(preset)}: expected "node" or "cloudflare"`,
+          `Unknown TANSTACK_START_LITE_PRESET ${JSON.stringify(preset)}: expected "node", "cloudflare" or "vercel"`,
         );
     }
   },
 
-  // The cloudflare preset's wrangler config, naming the worker's bundles.
+  // The platform's config, naming the server's bundles.
   generateOutputs({path: dir, options, bundleGraph, fs}) {
-    if (options.env.TANSTACK_START_LITE_PRESET !== 'cloudflare') {
-      return null;
+    switch (options.env.TANSTACK_START_LITE_PRESET) {
+      case 'cloudflare':
+        return cloudflareOutputs({dir, worker: cloudflareWorker(dir), bundleGraph, fs});
+      case 'vercel':
+        return vercelOutputs({dir, server: vercelServer(dir), bundleGraph, fs});
     }
-    return cloudflareOutputs({dir, worker: cloudflareWorker(dir), bundleGraph, fs});
+    return null;
   },
 });
 
 function cloudflareWorker(dir) {
   return path.join(dir, 'tanstack-start-lite-cloudflare.ts');
+}
+
+function vercelServer(dir) {
+  return path.join(dir, 'tanstack-start-lite-vercel.ts');
 }
 
 /**

@@ -120,6 +120,14 @@ it still rebuilds from scratch, as it restarts Vite's server.
   `npm run build:cloudflare` builds it, and `npm run preview:cloudflare` runs it in workerd.
   `npm run dev:cloudflare` hot reloads it in workerd: `parcel run` runs it with the app's
   wrangler, and reloads the worker in place when code changes.
+- `vercel`: Vercel's [Build Output API](https://vercel.com/docs/build-output-api/v3) in
+  `app/.vercel/output`, through the shared Vercel adapter (`../adapters-lite`): a Node.js function,
+  `functions/index.func`, whose entry exports a `fetch` handler (`plugin/runtime/vercel.js`), and the browser's
+  files in `static`, which Vercel serves from the site's root before the function. The adapter
+  generates the routes, the function's `.vc-config.json`, and its `package.json`, since the
+  bundles are ES modules. `npm run build:vercel` builds it, and `npm run deploy:vercel` deploys it
+  with `vercel deploy --prebuilt`. There's no `dev:vercel`: `npm run dev` runs the same code in
+  Node.
 
 ## Hot reloading
 

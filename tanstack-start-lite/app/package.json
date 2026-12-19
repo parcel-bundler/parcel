@@ -11,6 +11,8 @@
     "dev": "../../target/debug/parcel run",
     "dev:cloudflare": "TANSTACK_START_LITE_PRESET=cloudflare ../../target/debug/parcel run",
     "preview:cloudflare": "npx wrangler dev --port ${PORT:-3200}",
+    "build:vercel": "TANSTACK_START_LITE_PRESET=vercel ../../target/debug/parcel build",
+    "deploy:vercel": "npx vercel deploy --prebuilt",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

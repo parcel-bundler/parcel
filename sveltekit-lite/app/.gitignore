@@ -1,3 +1,4 @@
 .wrangler/
+.vercel/
 # The app's `#lib` modules, which the repository's `lib/` rule (for build output) would ignore.
 !src/lib/

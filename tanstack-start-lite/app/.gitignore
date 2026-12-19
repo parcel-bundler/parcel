@@ -1,3 +1,4 @@
 dist/
 .parcel-cache/
 .wrangler/
+.vercel/

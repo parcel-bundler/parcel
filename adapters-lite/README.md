@@ -29,4 +29,30 @@ export default new EntryResolver({
 - `.wrangler/deploy/config.json`: points wrangler's commands in the app at the generated config, as
   Cloudflare's Vite plugin does.
 
-Used by `tanstack-start-lite` and `sveltekit-lite`.
+## Vercel (`adapters-lite/vercel`)
+
+```js
+export default new EntryResolver({
+  resolve({path: dir}) {
+    return vercelEntries({dir, entry: {filePath: server, code}, target: {defines}});
+  },
+  generateOutputs({path: dir, bundleGraph, fs}) {
+    return vercelOutputs({dir, server, bundleGraph, fs});
+  },
+});
+```
+
+Writes Vercel's [Build Output API](https://vercel.com/docs/build-output-api/v3) in
+`.vercel/output`, which `vercel deploy --prebuilt` uploads:
+
+- `functions/index.func/index.js`: the framework's server entry, built for Node.js as ES modules,
+  exporting a web handler (`export default {fetch(request)}`), which Vercel's Node.js runtime calls
+  for every method. The server's other bundles go next to it.
+- `static/`: the browser's files, which Vercel serves from the site's root.
+- `config.json`: routes that serve the static files first, then the function.
+- `functions/index.func/.vc-config.json`: the function's runtime (`nodejs22.x`) and handler, with
+  `regions` from the app's `vercel.json`, and `memory` and `maxDuration` from its
+  `functions["index"]`, read through `fs`.
+- `functions/index.func/package.json`: `{"type": "module"}`, for the bundles' `.js` names.
+
+Both adapters are used by `tanstack-start-lite` and `sveltekit-lite`.

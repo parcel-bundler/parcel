@@ -5,6 +5,7 @@
 import {EntryResolver} from '@parcel/plugin';
 import path from 'path';
 import {cloudflareEntries, cloudflareOutputs} from 'adapters-lite/cloudflare';
+import {vercelEntries, vercelOutputs} from 'adapters-lite/vercel';
 import {kit, loadProject, readRuntime} from './shared.js';
 
 export default new EntryResolver({
@@ -51,24 +52,42 @@ export default new EntryResolver({
             environments: {browser: {defines: browserDefines}},
           },
         });
+      // A Vercel function, in `.vercel/output`, with the browser's files as its static files.
+      case 'vercel':
+        return vercelEntries({
+          dir,
+          entry: {filePath: vercelServer(dir), code: readRuntime(fs, 'vercel.js')},
+          target: {
+            includeNodeModules: true,
+            defines,
+            environments: {browser: {defines: browserDefines}},
+          },
+        });
       default:
         throw new Error(
-          `Unknown SVELTEKIT_LITE_PRESET ${JSON.stringify(preset)}: expected "node" or "cloudflare"`,
+          `Unknown SVELTEKIT_LITE_PRESET ${JSON.stringify(preset)}: expected "node", "cloudflare" or "vercel"`,
         );
     }
   },
 
-  // The cloudflare preset's wrangler config, naming the worker's bundles.
+  // The platform's config, naming the server's bundles.
   generateOutputs({path: dir, options, bundleGraph, fs}) {
-    if (options.env.SVELTEKIT_LITE_PRESET !== 'cloudflare') {
-      return null;
+    switch (options.env.SVELTEKIT_LITE_PRESET) {
+      case 'cloudflare':
+        return cloudflareOutputs({dir, worker: cloudflareWorker(dir), bundleGraph, fs});
+      case 'vercel':
+        return vercelOutputs({dir, server: vercelServer(dir), bundleGraph, fs});
     }
-    return cloudflareOutputs({dir, worker: cloudflareWorker(dir), bundleGraph, fs});
+    return null;
   },
 });
 
 function cloudflareWorker(dir) {
   return path.join(dir, 'sveltekit-lite-cloudflare.js');
+}
+
+function vercelServer(dir) {
+  return path.join(dir, 'sveltekit-lite-vercel.js');
 }
 
 /**
