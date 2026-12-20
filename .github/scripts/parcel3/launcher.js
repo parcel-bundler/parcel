@@ -197,9 +197,9 @@ function run() {
   const args = process.argv.slice(2);
 
   // Replacing this process rather than forking one keeps signals, the exit code
-  // and terminal handling native. Node gained execve in 23.11 and never has it
-  // on Windows, hence the fallback.
-  if (typeof process.execve === 'function') {
+  // and terminal handling native. Node gained execve in 23.11, but calling it
+  // on Windows throws even when the function is present.
+  if (process.platform !== 'win32' && typeof process.execve === 'function') {
     process.execve(binPath, [binPath, ...args], process.env);
   }
 
