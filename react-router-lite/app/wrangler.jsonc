@@ -11,6 +11,13 @@
   "no_bundle": true,
   "base_dir": "dist",
   "find_additional_modules": true,
-  "rules": [{"type": "ESModule", "globs": ["worker.js", "server/*.js"]}],
+  "rules": [
+    {"type": "ESModule", "globs": ["worker.js", "server/*.js"]},
+    // Replace wrangler's default rules, which would attach the assets' HTML (pre-rendered pages),
+    // text, data and WebAssembly files to the worker as modules too.
+    {"type": "Text", "globs": []},
+    {"type": "Data", "globs": []},
+    {"type": "CompiledWasm", "globs": []}
+  ],
   "assets": {"directory": "dist/client"}
 }

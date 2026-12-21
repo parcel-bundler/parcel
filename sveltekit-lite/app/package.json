@@ -8,11 +8,12 @@
   },
   "scripts": {
     "build:plugin": "npm --prefix ../plugin run build",
-    "build": "npm run build:plugin && ../../target/debug/parcel build",
+    "build": "npm run build:plugin && ../../target/debug/parcel build && npm run prerender -- dist/server.js --out dist/prerendered",
+    "prerender": "SVELTEKIT_LITE_PRERENDER=1 prerender-crawler --flat --no-redirect-stubs --continue",
     "build:dev": "npm run build:plugin && ../../target/debug/parcel build --no-optimize",
     "start": "node dist/server.js",
     "dev": "npm run build:plugin && ../../target/debug/parcel run",
-    "build:cloudflare": "npm run build:plugin && SVELTEKIT_LITE_PRESET=cloudflare ../../target/debug/parcel build",
+    "build:cloudflare": "npm run build:plugin && SVELTEKIT_LITE_PRESET=cloudflare ../../target/debug/parcel build && npm run prerender -- dist/worker.js --out dist/client",
     "dev:cloudflare": "npm run build:plugin && SVELTEKIT_LITE_PRESET=cloudflare ../../target/debug/parcel run",
     "preview:cloudflare": "npx wrangler dev",
     "build:vercel": "npm run build:plugin && SVELTEKIT_LITE_PRESET=vercel ../../target/debug/parcel build",
@@ -23,6 +24,7 @@
     "svelte": "5.61.0"
   },
   "devDependencies": {
+    "prerender-crawler": "0.3.0",
     "sveltekit-lite-plugin": "file:../plugin",
     "wrangler": "^4.176.0"
   }

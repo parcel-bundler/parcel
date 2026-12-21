@@ -129,6 +129,33 @@ it still rebuilds from scratch, as it restarts Vite's server.
   with `vercel deploy --prebuilt`. There's no `dev:vercel`: `npm run dev` runs the same code in
   Node.
 
+## Pre-rendering
+
+`npm run build` and `npm run build:cloudflare` pre-render the pages that set
+`export const prerender = true` after Parcel's build, with Solid's framework-agnostic crawler
+([`prerender-crawler`](https://github.com/solidjs/prerender-crawler/tree/main/packages/crawler)).
+Neither the plugin nor Parcel is involved: the crawler imports the server bundle the build wrote, in
+Node, and calls its `default.fetch` for each page, so no HTTP server starts. The `node` runtime
+exports its handler, and only starts its server when run (`import.meta.main`). The Cloudflare
+worker's bundle also runs in Node, without its bindings.
+
+The app's `prerender` script sets `SVELTEKIT_LITE_PRERENDER`, so the server renders as SvelteKit
+does in `vite build`: `building` is true, and SvelteKit itself decides which pages are
+pre-renderable. It answers 204 for the others, which the runtime turns into a 404 for the crawler to
+skip (`--continue`), rather than writing an empty page. The crawler starts at `/` and follows links,
+and writes `/path` as `path.html`:
+
+- `node`: in `dist/prerendered`, which the server serves before rendering, except in development.
+- `cloudflare`: in `dist/client`, the worker's assets, which Cloudflare serves at `/path` before
+  the worker runs.
+
+The app pre-renders `/` and `/about`. The posts pages aren't pre-rendered, since a form action adds
+posts. `kit.prerender` in `svelte.config.js` (`entries`, `crawl`) isn't read: the crawler's flags
+take its place. The `vercel` preset doesn't pre-render yet: Vercel only serves `static/about.html`
+at `/about` through `overrides` in `config.json`, which is generated before the crawler runs. Only
+pages are written, not their `__data.json`: navigating in the browser still loads data from the
+server.
+
 ## Hot reloading
 
 `npm run dev` builds in watch mode and runs the server with `parcel run`.

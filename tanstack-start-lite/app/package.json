@@ -4,9 +4,10 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "build": "../../target/debug/parcel build",
+    "build": "../../target/debug/parcel build && npm run prerender -- dist/server.js --out dist/prerendered",
+    "prerender": "prerender-crawler --flat --no-redirect-stubs --no-links -p / -p /posts -p /posts/1 -p /posts/2 -p /posts/3",
     "build:dev": "../../target/debug/parcel build --no-optimize",
-    "build:cloudflare": "TANSTACK_START_LITE_PRESET=cloudflare ../../target/debug/parcel build",
+    "build:cloudflare": "TANSTACK_START_LITE_PRESET=cloudflare ../../target/debug/parcel build && npm run prerender -- dist/worker.js --out dist/client",
     "start": "node dist/server.js",
     "dev": "../../target/debug/parcel run",
     "dev:cloudflare": "TANSTACK_START_LITE_PRESET=cloudflare ../../target/debug/parcel run",
@@ -25,6 +26,7 @@
   "devDependencies": {
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
+    "prerender-crawler": "0.3.0",
     "tanstack-start-lite-plugin": "file:../plugin",
     "typescript": "^5.9.0",
     "wrangler": "^4.176.0"

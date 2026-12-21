@@ -5,11 +5,11 @@
   "type": "module",
   "scripts": {
     "build:plugin": "cargo build --manifest-path ../plugin/Cargo.toml",
-    "build": "npm run build:plugin && ../../target/debug/parcel build",
+    "build": "npm run build:plugin && ../../target/debug/parcel build && NODE_ENV=production prerender-crawler dist/server.js --out dist/prerendered --flat --no-redirect-stubs --no-links -p / -p /about -p /posts -p /posts/hello -p /posts/loaders",
     "build:dev": "npm run build:plugin && ../../target/debug/parcel build --no-optimize",
     "start": "NODE_ENV=production node dist/server.js",
     "dev": "npm run build:plugin && ../../target/debug/parcel run",
-    "build:cloudflare": "npm run build:plugin && REACT_ROUTER_LITE_PRESET=cloudflare ../../target/debug/parcel build",
+    "build:cloudflare": "npm run build:plugin && REACT_ROUTER_LITE_PRESET=cloudflare ../../target/debug/parcel build && NODE_ENV=production prerender-crawler dist/worker.js --out dist/client --flat --no-redirect-stubs --no-links -p / -p /about -p /posts -p /posts/hello -p /posts/loaders",
     "preview:cloudflare": "npx wrangler dev"
   },
   "dependencies": {
@@ -23,7 +23,9 @@
     "@react-router/dev": "8.5.4",
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
+    "prerender-crawler": "0.3.0",
     "react-router-lite-plugin": "file:../plugin",
-    "typescript": "^5.9.0"
+    "typescript": "^5.9.0",
+    "wrangler": "^4.176.0"
   }
 }

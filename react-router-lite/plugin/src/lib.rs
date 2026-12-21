@@ -96,13 +96,23 @@ impl Plugin for ReactRouterPlugin {
         .public_url(public_url)
     };
     let entry = match Preset::from_options(options)? {
-      // `dist/server.js`, which serves the browser's files at `/client/`.
+      // `dist/server.js`, which serves the browser's files at `/client/`, and pages pre-rendered
+      // to `dist/prerendered`, except in development builds.
       Preset::Node => EntryOptions::file(path.join("react-router-node.ts"))
         .code(include_str!("../runtime/node.ts"))
         .dist_entry(dist.join("server.js"))
         .target(
           TargetOptions::new(Environment::Node)
             .include_node_modules(true)
+            // A string, as environment variables are.
+            .define(
+              "process.env.REACT_ROUTER_LITE_DEV_BUILD",
+              if options.mode() == BuildMode::Production {
+                "\"false\""
+              } else {
+                "\"true\""
+              },
+            )
             .environment_target(browser("/client/")),
         ),
       // `dist/worker.js`. Cloudflare serves the browser's files from the site's root (see

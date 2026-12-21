@@ -30,6 +30,7 @@ Parcel, to compare with `solid-start-lite`, which was designed for it.
    it. The server process isn't restarted (see below).
 6. ✅ Presets: the same app deploys to Node or Cloudflare Workers.
 7. ✅ Source maps point to the code as written, through the plugin's transform.
+8. ✅ Pre-rendering: `npm run build` renders some pages to static HTML after building (see below).
 
 ## The server build
 
@@ -137,6 +138,37 @@ data from the new code and keeps its state.
 An app can have its own `app/entry.server.tsx` and `app/entry.client.tsx`. Otherwise the plugin uses
 React Router's defaults, copied into `plugin/runtime/`.
 
+## Pre-rendering
+
+Pre-rendering is a step after the build, not a Parcel or framework feature: `npm run build` runs
+[`prerender-crawler`](https://www.npmjs.com/package/prerender-crawler) on the server bundle Parcel
+wrote. It imports the bundle in Node, calls its `default.fetch` for each page, and writes the HTML:
+
+```sh
+prerender-crawler dist/server.js --out dist/prerendered --flat --no-redirect-stubs --no-links \
+  -p / -p /about -p /posts -p /posts/hello -p /posts/loaders
+```
+
+- The pages are listed rather than crawled, as the crawler has no way to exclude `/todos`, whose
+  action changes the data it shows. `--flat` writes `/about` as `about.html`, and
+  `--no-redirect-stubs` leaves redirects to the server.
+- `node`: `runtime/node.ts` exports `{fetch}`, and only starts its HTTP server when it's the module
+  Node runs (`import.meta.main`, which Parcel keeps in ES module output), so importing it doesn't.
+  It sends `dist/prerendered/path.html` for `GET /path` before rendering, except in development
+  builds (Parcel defines `process.env.REACT_ROUTER_LITE_DEV_BUILD`), which ignore an earlier build's
+  pages.
+- `cloudflare`: `npm run build:cloudflare` crawls `dist/worker.js` into `dist/client`, the
+  worker's assets, which Cloudflare serves at `/path` from `path.html` before the worker runs. The
+  worker is rendered in Node, not workerd, without `env` or `ctx`, which it doesn't use.
+  `wrangler.jsonc` replaces wrangler's default Text module rule, so the pages aren't also attached
+  to the worker as modules.
+
+Only HTML is written, not React Router's `.data` files, as the server stays deployed: navigating to
+a pre-rendered page in the browser gets its data from the server's loaders, while loading it gets
+the data it was rendered with (`/` shows the build's time). React Router's handler renders the pages
+as any other with `ssr: true`, so the server has no pre-rendering mode. `prerender` in
+`react-router.config.ts` isn't supported: the pages are the crawler's arguments.
+
 ## Core changes
 
 - **Browser bundles export their entry's exports** when no Parcel-built page loads them, such as
@@ -185,8 +217,9 @@ React Router's defaults, copied into `plugin/runtime/`.
   `Route.LoaderArgs`, `Route.ComponentProps` and so on, which the app's `import type` statements use.
   They're not generated here, so the app doesn't type check (`tsconfig.json` is set up for them).
   Type imports are erased, so it builds and runs.
-- **Prerendering, SPA mode (`ssr: false`) and React Server Components** are out of scope;
-  `config.mjs` reports an error for `ssr: false` or `prerender`.
+- **SPA mode (`ssr: false`), React Router's `prerender` config and React Server Components** are
+  out of scope; `config.mjs` reports an error for `ssr: false` or `prerender`. Pages are
+  pre-rendered after the build instead (see above).
 - **`routeDiscovery: {mode: "initial"}`**, which needs the whole manifest as a file (`manifest.url`),
   isn't supported. Lazy discovery is.
 - **Hot updates match routes by their exports' identity**, rather than by route id, which the Vite

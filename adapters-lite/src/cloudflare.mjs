@@ -66,6 +66,9 @@ export function cloudflareOutputs({dir, worker, bundleGraph, fs}) {
     main: main.name,
     rules: [
       {type: 'ESModule', globs: modules.filter(bundle => bundle !== main).map(bundle => bundle.name)},
+      // Replace wrangler's default rules, which would attach the assets' HTML (pre-rendered pages),
+      // text, data and WebAssembly files to the worker as modules too.
+      ...['Text', 'Data', 'CompiledWasm'].map(type => ({type, globs: []})),
     ],
     ...owned,
     compatibility_flags: flags.includes('nodejs_compat') ? flags : [...flags, 'nodejs_compat'],

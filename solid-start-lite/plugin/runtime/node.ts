@@ -1,10 +1,19 @@
 // The server entry for Node (the `node` preset, the default): an HTTP server that serves the
-// browser's files, and passes every other request to the app's handler (`framework:server`).
+// browser's files and pre-rendered pages, and passes every other request to the app's handler
+// (`framework:server`). It also exports the handler, which `prerender-crawler` imports after
+// `npm run build`, and only starts the server when it's run (`import.meta.main`).
 import {createReadStream, existsSync, statSync} from 'node:fs';
 import {createServer, type IncomingMessage, type ServerResponse} from 'node:http';
 import {dirname, extname, join, normalize} from 'node:path';
 import {Readable} from 'node:stream';
 import handle from 'framework:server';
+
+declare global {
+  interface ImportMeta {
+    /** Whether this module is the one Node ran, rather than imported. Node 24.2+. */
+    main: boolean;
+  }
+}
 
 // With `parcel run`, Parcel updates the modules this process runs when they change. Each request
 // goes to the handler afresh, so updates to it are accepted rather than restarting the server.
@@ -15,10 +24,11 @@ if (module.hot) {
 const port = Number(process.env.PORT ?? 3000);
 // The dist directory, where this file is: Parcel writes the browser's files to `client/` in it, and
 // the server's other bundles to `server/`. Parcel replaces `import.meta.url` with the source file's
-// URL, so it's found from the script Node runs instead.
-const distDir = dirname(process.argv[1]);
+// URL, so it's found from the script Node runs instead. Imported, it only handles requests.
+const distDir = import.meta.main ? dirname(process.argv[1]) : '';
 
 const types: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript',
   '.css': 'text/css',
   '.map': 'application/json',
@@ -56,21 +66,54 @@ function send(response: Response, res: ServerResponse) {
   }
 }
 
-createServer(async (req, res) => {
-  const pathname = new URL(`http://localhost${req.url ?? '/'}`).pathname;
-  const file = join(distDir, normalize(pathname));
-  // Only the browser's files are public.
-  if (file.startsWith(join(distDir, 'client/')) && existsSync(file) && statSync(file).isFile()) {
-    res.writeHead(200, {'content-type': types[extname(file)] ?? 'application/octet-stream'});
-    createReadStream(file).pipe(res);
-    return;
+/** A file in `dir`, if `pathname` names one in it. */
+function fileIn(dir: string, pathname: string): string | undefined {
+  const file = join(dir, normalize(pathname));
+  if (file.startsWith(dir + '/') && existsSync(file) && statSync(file).isFile()) {
+    return file;
   }
-  try {
-    send(await handle(toRequest(req)), res);
-  } catch (error) {
-    console.error(error);
-    res.writeHead(500, {'content-type': 'text/plain'}).end('Internal server error');
+}
+
+/** The page pre-rendered for `pathname` by a production build, if any. */
+function prerendered(pathname: string): string | undefined {
+  // A development build's server renders every page, ignoring an earlier build's. The entry
+  // resolver defines `__SOLID_START_LITE_DEV__`. (Declaring it here with `declare const` would stop
+  // Parcel replacing it, as a declared variable.)
+  // @ts-expect-error
+  if (__SOLID_START_LITE_DEV__) {
+    return undefined;
   }
-}).listen(port, () => {
-  console.log(`solid-start-lite listening on http://localhost:${port}`);
-});
+  return fileIn(join(distDir, 'prerendered'), pathname === '/' ? '/index.html' : `${pathname}.html`);
+}
+
+export default {
+  fetch(request: Request): Promise<Response> {
+    return handle(request);
+  },
+};
+
+// Only when it's run, not when `prerender-crawler` imports it for its handler.
+if (import.meta.main) {
+  createServer(async (req, res) => {
+    const pathname = new URL(`http://localhost${req.url ?? '/'}`).pathname;
+    // Only the browser's files, and pre-rendered pages, are public.
+    const file = pathname.startsWith('/client/')
+      ? fileIn(join(distDir, 'client'), pathname.slice('/client'.length))
+      : req.method === 'GET' || req.method === 'HEAD'
+        ? prerendered(pathname)
+        : undefined;
+    if (file) {
+      res.writeHead(200, {'content-type': types[extname(file)] ?? 'application/octet-stream'});
+      createReadStream(file).pipe(res);
+      return;
+    }
+    try {
+      send(await handle(toRequest(req)), res);
+    } catch (error) {
+      console.error(error);
+      res.writeHead(500, {'content-type': 'text/plain'}).end('Internal server error');
+    }
+  }).listen(port, () => {
+    console.log(`solid-start-lite listening on http://localhost:${port}`);
+  });
+}

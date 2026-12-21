@@ -29,6 +29,7 @@ environments.
 6. ✅ Hot reloading: `npm run dev` runs the server with `parcel run`, which updates its modules in
    place, and browsers hot reload components (see below).
 7. ✅ Presets: the same app deploys to Node or Cloudflare Workers (see below).
+8. ✅ Pre-rendering: `npm run build` renders some pages to static HTML (see below).
 
 ## Entries
 
@@ -56,6 +57,29 @@ resolves it again. This app has its own `entry-client.tsx`, and uses the default
   `npm run preview:cloudflare` runs it locally in workerd.
 
 A preset is about 10 to 70 lines: the entry, and the target options the resolver gives it.
+
+## Pre-rendering
+
+`npm run build` pre-renders pages as static HTML after `parcel build`, with Solid's
+framework-agnostic [`prerender-crawler`](https://www.npmjs.com/package/prerender-crawler). It's a
+build step of the app's, not a Parcel feature or plugin: the crawler imports the built server
+module in Node, and calls its exported `fetch` handler for each page, in-process. No HTTP server
+starts: `runtime/node.ts` only listens when it's run (`import.meta.main`).
+
+The pages are listed (`-p / -p /about -p /posts/1 -p /posts/2`, with `--no-links`) rather than
+crawled from `/`, because the crawler can't exclude a page, and `/server-functions` is left to the
+server: it's about mutable server state. SolidStart would configure the same with
+`server: {prerender: {routes, crawlLinks}}` in `app.config`. Other pages, such as `/posts/3`, are
+rendered on request as before. Only the HTML is pre-rendered: the server stays deployed, for the
+other pages and server functions. Pre-rendered pages hydrate as server-rendered ones do.
+
+- `node`: `dist/server.js` is crawled into `dist/prerendered` (`/about` as `about.html`, `/` as
+  `index.html`), which the server serves for `GET` and `HEAD` before rendering, except in
+  development builds.
+- `cloudflare`: `dist/worker.js` is crawled into `dist/client`, the worker's assets, which
+  Cloudflare serves at `/path` from `path.html` before the worker runs. The worker runs in Node
+  for this, not workerd: it's built for the `node` environment, and its handler doesn't use `env`
+  or `ctx`.
 
 ## Hot reloading
 
@@ -141,6 +165,9 @@ Found along the way and left for later.
   packages need the `worker` or `workerd` export conditions) would.
 - **The JS transformer running twice.** Naming Parcel's JS transformer explicitly in a pipeline runs
   it twice. The app's `.parcelrc` avoids it with `"..."`.
+- **Defines and `declare`.** A target's defines aren't replaced where TypeScript declares the name
+  (`declare const __DEV__: boolean`): it counts as a declared variable, which defines leave alone.
+  `runtime/node.ts` uses `__SOLID_START_LITE_DEV__` undeclared instead.
 - **Native plugins in Go and Swift** have no wrappers for linkers, `generate` or asset tags yet;
   Rust and JS do, and C can call the functions in `plugin.h`.
 - **URLs between environments with different dist directories.** A `type: 'url'` import of a
@@ -166,4 +193,4 @@ PORT=3000 npm start
 ```
 
 Or `npm run dev` to hot reload, and `npm run build:cloudflare && npm run preview:cloudflare` for
-Workers.
+Workers. `npm run build` also pre-renders pages (see Pre-rendering).

@@ -97,11 +97,19 @@ impl Plugin for SolidTransformer {
     let preset = options.env("SOLID_START_LITE_PRESET");
     let dist = options.dist_dir().unwrap_or_else(|| path.join("dist"));
     let entry = match preset.as_deref().unwrap_or("node") {
-      // `dist/server.js`, with the browser's files in `dist/client`.
+      // `dist/server.js`, with the browser's files in `dist/client`. It serves pages pre-rendered
+      // by a production build, but not by an earlier build in development.
       "node" => EntryOptions::file(path.join("framework-node.ts"))
         .code(include_str!("../runtime/node.ts"))
         .dist_entry(dist.join("server.js"))
-        .target(TargetOptions::new(Environment::Node).include_node_modules(true)),
+        .target(
+          TargetOptions::new(Environment::Node)
+            .include_node_modules(true)
+            .define(
+              "__SOLID_START_LITE_DEV__",
+              (options.mode() == BuildMode::Development).to_string(),
+            ),
+        ),
       // `dist/worker.js`, with the browser's files in `dist/client`, which Cloudflare serves from
       // the site's root (see `wrangler.jsonc`).
       "cloudflare" => EntryOptions::file(path.join("framework-cloudflare.ts"))

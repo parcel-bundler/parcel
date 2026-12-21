@@ -5,11 +5,11 @@
   "type": "module",
   "scripts": {
     "build:plugin": "cargo build --manifest-path ../plugin/Cargo.toml",
-    "build": "npm run build:plugin && ../../target/debug/parcel build",
+    "build": "npm run build:plugin && ../../target/debug/parcel build && prerender-crawler dist/server.js --out dist/prerendered --flat --no-redirect-stubs --no-links -p / -p /about -p /posts/1 -p /posts/2",
     "build:dev": "npm run build:plugin && ../../target/debug/parcel build --no-optimize",
     "start": "node dist/server.js",
     "dev": "npm run build:plugin && ../../target/debug/parcel run",
-    "build:cloudflare": "npm run build:plugin && SOLID_START_LITE_PRESET=cloudflare ../../target/debug/parcel build",
+    "build:cloudflare": "npm run build:plugin && SOLID_START_LITE_PRESET=cloudflare ../../target/debug/parcel build && prerender-crawler dist/worker.js --out dist/client --flat --no-redirect-stubs --no-links -p / -p /about -p /posts/1 -p /posts/2",
     "preview:cloudflare": "npx wrangler dev"
   },
   "dependencies": {
@@ -18,6 +18,8 @@
     "solid-js": "2.0.4"
   },
   "devDependencies": {
-    "solid-start-lite-plugin": "file:../plugin"
+    "solid-start-lite-plugin": "file:../plugin",
+    "wrangler": "^4.176.0",
+    "prerender-crawler": "0.3.0"
   }
 }

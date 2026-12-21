@@ -148,6 +148,29 @@ route modules), the bundles of its split component. The route's id is read from 
   with `vercel deploy --prebuilt`. There's no `dev:vercel`: `npm run dev` runs the same code in
   Node.
 
+## Pre-rendering
+
+`npm run build` and `npm run build:cloudflare` pre-render pages as static HTML after Parcel's build,
+with Solid's framework-agnostic crawler ([`prerender-crawler`](https://github.com/solidjs/prerender-crawler/tree/main/packages/crawler)),
+as TanStack Start's `prerender` option does with Vite. Neither the plugin nor Parcel is involved: the
+crawler imports the server bundle the build wrote, in Node, and calls its `default.fetch` for each
+page, so no HTTP server starts. The `node` runtime exports its handler, and only starts its server
+when run (`import.meta.main`). The Cloudflare worker's bundle also runs in Node, without its
+bindings.
+
+The app's `prerender` script lists the pages, with `--no-links`: the crawler can follow links, but
+can't leave a page out, and `/todos` must stay server-rendered, since its server functions change
+what it shows. Each page is written as `path.html`:
+
+- `node`: in `dist/prerendered`, which the server serves before rendering, except in development.
+- `cloudflare`: in `dist/client`, the worker's assets, which Cloudflare serves at `/path` before
+  the worker runs.
+
+The `vercel` preset doesn't pre-render yet: Vercel only serves `static/posts.html` at `/posts`
+through `overrides` in `config.json`, which is generated before the crawler runs. Pre-rendered pages
+embed the loader data they were rendered with. Navigating in the browser still calls the server's
+functions.
+
 ## Hot reloading
 
 `npm run dev` builds in watch mode and runs the server with `parcel run`.
