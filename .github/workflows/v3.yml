@@ -56,6 +56,7 @@ jobs:
           cache-on-failure: true
       - run: yarn --immutable
       - run: yarn gulp
+      - run: node --test packages-v3/create-parcel/test/create-parcel.test.mjs
       - run: cargo test --workspace --tests --no-fail-fast
         env:
           # QuickJS allows 10 MiB of stack; Windows test threads otherwise
