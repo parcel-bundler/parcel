@@ -1572,26 +1572,31 @@ enum UrlBase {
   Filename,
 }
 
+/// `prop` of the bundle's `import.meta`, for ES module output.
+fn import_meta_prop(base: UrlBase, prop: &str) -> ast::Expr {
+  use ast::*;
+
+  let obj = match base {
+    UrlBase::BundleImportMeta(ctxt) => {
+      Expr::Member(member_expr!(ctxt, DUMMY_SP, module.bundle.importMeta))
+    }
+    _ => Expr::MetaProp(MetaPropExpr {
+      kind: MetaPropKind::ImportMeta,
+      span: DUMMY_SP,
+    }),
+  };
+  Expr::Member(MemberExpr {
+    span: DUMMY_SP,
+    obj: Box::new(obj),
+    prop: MemberProp::Ident(IdentName::new(prop.into(), DUMMY_SP)),
+  })
+}
+
 fn create_url_constructor(url: ast::Expr, base: UrlBase, to_string: bool) -> ast::Expr {
   use ast::*;
 
-  let import_meta = |obj: Expr| {
-    Expr::Member(MemberExpr {
-      span: DUMMY_SP,
-      obj: Box::new(obj),
-      prop: MemberProp::Ident(IdentName::new("url".into(), DUMMY_SP)),
-    })
-  };
   let expr = match base {
-    UrlBase::ImportMeta => import_meta(Expr::MetaProp(MetaPropExpr {
-      kind: MetaPropKind::ImportMeta,
-      span: DUMMY_SP,
-    })),
-    UrlBase::BundleImportMeta(ctxt) => import_meta(Expr::Member(member_expr!(
-      ctxt,
-      DUMMY_SP,
-      module.bundle.importMeta
-    ))),
+    UrlBase::ImportMeta | UrlBase::BundleImportMeta(_) => import_meta_prop(base, "url"),
     UrlBase::Filename => Expr::Bin(BinExpr {
       span: DUMMY_SP,
       left: Box::new(Expr::Lit(Lit::Str("file:".into()))),
@@ -1873,6 +1878,12 @@ impl<'a> DependencyCollector<'a> {
                 span,
                 module.bundle.publicUrl
               )))
+            }
+            // Whether the bundle was run as the program's entry, rather than imported: the
+            // bundle's own `import.meta.main`, in ES module output. A module evaluated outside of
+            // the entry bundle sees its bundle's.
+            "main" if self.config.is_esm_output() => {
+              Some(import_meta_prop(self.url_base(), "main"))
             }
             "devServer" => {
               if self.config.is_library() {
@@ -2783,5 +2794,32 @@ document.body.appendChild(img);
       Some(&hash),
       DependencyFlags::empty(),
     );
+  }
+
+  #[test]
+  fn test_import_meta_main() {
+    let mut items = vec![];
+    let mut diagnostics = vec![];
+    let mut config = make_config();
+    config.target = Target {
+      output_format: OutputFormat::Esmodule,
+      ..(*config.target).clone()
+    }
+    .into();
+    let input_code = r#"
+if (import.meta.main) {
+  listen();
+}
+    "#;
+
+    let RunVisitResult { output_code, .. } = run_fold(input_code, |context| {
+      make_dependency_collector(context, &mut items, &mut diagnostics, &config)
+    });
+
+    assert_eq!(
+      output_code.trim(),
+      "if (import.meta.main) {\n    listen();\n}"
+    );
+    assert_eq!(diagnostics, []);
   }
 }
