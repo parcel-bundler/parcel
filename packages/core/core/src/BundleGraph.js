@@ -1853,13 +1853,15 @@ export default class BundleGraph {
     asset: Asset,
     boundary: ?Bundle,
   ): Array<InternalExportSymbolResolution> {
-    if (!asset.symbols) {
+    let assetSymbols = asset.symbols;
+    if (!assetSymbols) {
       return [];
     }
 
     let symbols = [];
+    let starBindings = new Map<Symbol, Set<string>>();
 
-    for (let symbol of asset.symbols.keys()) {
+    for (let symbol of assetSymbols.keys()) {
       symbols.push({
         ...this.getSymbolResolution(asset, symbol, boundary),
         exportAs: symbol,
@@ -1874,12 +1876,24 @@ export default class BundleGraph {
       if (depSymbols.get('*')?.local === '*') {
         let resolved = this.getResolvedAsset(dep, boundary);
         if (!resolved) continue;
-        let exported = this.getExportedSymbols(resolved, boundary)
-          .filter(s => s.exportSymbol !== 'default')
-          .map(s =>
-            s.exportSymbol !== '*' ? {...s, exportAs: s.exportSymbol} : s,
-          );
-        symbols.push(...exported);
+        for (let exported of this.getExportedSymbols(resolved, boundary)) {
+          let {exportAs, symbol} = exported;
+          // Explicit exports always win, and a star never forwards a default.
+          if (exportAs === 'default' || assetSymbols.has(exportAs)) continue;
+
+          if (typeof symbol === 'string' && exportAs !== '*') {
+            let bindings = starBindings.get(exportAs);
+            if (bindings == null) {
+              bindings = new Set();
+              starBindings.set(exportAs, bindings);
+            }
+            let binding = `${exported.asset.id}:${symbol}`;
+            if (bindings.has(binding)) continue;
+            bindings.add(binding);
+          }
+
+          symbols.push(exported);
+        }
       }
     }
 
