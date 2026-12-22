@@ -70,6 +70,7 @@ pub struct Collect {
   pub this_exprs: HashMap<JsWord, Span>,
   /// exported name -> descriptor
   pub exports: HashMap<JsWord, Export>,
+  cjs_assignments: HashSet<JsWord>,
   /// local variable binding -> exported name
   pub exports_locals: HashMap<Id, JsWord>,
   /// source of the export-all --> location
@@ -148,6 +149,7 @@ impl Collect {
       imports: HashMap::new(),
       this_exprs: HashMap::new(),
       exports: HashMap::new(),
+      cjs_assignments: HashSet::new(),
       exports_locals: HashMap::new(),
       exports_all: HashMap::new(),
       used_imports: HashSet::new(),
@@ -259,6 +261,17 @@ impl Visit for Collect {
       }
     }
     self.in_module_this = false;
+
+    // A static CJS member without an assignment has no hoisted binding.
+    // Keep the namespace so a read still has ordinary property semantics.
+    if self.static_cjs_exports
+      && self
+        .exports
+        .iter()
+        .any(|(name, export)| !export.is_esm && !self.cjs_assignments.contains(name))
+    {
+      self.static_cjs_exports = false;
+    }
 
     for (key, span) in std::mem::take(&mut self.this_exprs) {
       if self.exports.contains_key(&key) {
@@ -821,6 +834,22 @@ impl Visit for Collect {
     // if lhs is `exports`, mark as CJS exports re-assigned
     // if lhs is `module.exports`
     // if lhs is `module.exports.XXX` or `exports.XXX`, record static export
+
+    if let AssignTarget::Simple(SimpleAssignTarget::Member(member)) = &node.left {
+      let is_exports = match &*member.obj {
+        Expr::Ident(ident) => ident.sym == "exports" && is_unresolved(ident, self.unresolved_mark),
+        Expr::Member(member) => {
+          match_member_expr(member, vec!["module", "exports"], self.unresolved_mark)
+        }
+        Expr::This(_) => self.in_module_this && !self.is_module,
+        _ => false,
+      };
+      if is_exports {
+        if let Some((name, _)) = match_property_name(member) {
+          self.cjs_assignments.insert(name);
+        }
+      }
+    }
 
     self.in_assign = true;
     node.left.visit_with(self);

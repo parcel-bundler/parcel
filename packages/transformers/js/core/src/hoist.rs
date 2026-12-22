@@ -3245,6 +3245,24 @@ mod tests {
   }
 
   #[test]
+  fn keeps_namespace_for_cjs_members_without_assignments() {
+    for source in [
+      "exports.start = () => exports.onStart?.();",
+      "module.exports.start = () => module.exports.debug;",
+      "this.start = this.debug;",
+    ] {
+      let (collect, code, hoist) = parse(source);
+      assert!(!collect.static_cjs_exports);
+      assert!(hoist.self_references.iter().all(|name| name == "*"));
+      assert!(code.contains("$abc$exports."));
+    }
+
+    let (collect, _code, hoist) = parse("console.log(exports.value); exports.value = 1;");
+    assert!(collect.static_cjs_exports);
+    assert!(hoist.self_references.contains(&JsWord::from("value")));
+  }
+
+  #[test]
   fn test_parse_module_exports() {
     let (_collect, code, hoist) = parse(
       r#"
