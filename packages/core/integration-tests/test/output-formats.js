@@ -636,6 +636,26 @@ describe('output formats', function () {
       await assertESMExports(b, {a: 2, c: 5});
     });
 
+    it('prefers explicit exports to star exports with the same public name', async function () {
+      let b = await bundle(
+        path.join(__dirname, '/integration/formats/esm/star-shadow-entry.js'),
+      );
+
+      await assertESMExports(b, {
+        alias: 'dependency',
+        renamed: 'default',
+        value: 'entry',
+      });
+    });
+
+    it('exports the same binding once when reached through two stars', async function () {
+      let b = await bundle(
+        path.join(__dirname, '/integration/formats/esm/star-diamond-entry.js'),
+      );
+
+      await assertESMExports(b, {alias: 'dependency', diamond: 'dependency'});
+    });
+
     it.skip('should support esmodule output (re-export namespace as)', async function () {
       let b = await bundle(
         path.join(
