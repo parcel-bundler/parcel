@@ -158,20 +158,11 @@ Found along the way and left for later.
 - **Incremental linking.** The linker phase links the whole graph on every build, which adds about
   20ms to rebuilds of a large app. It should re-link only what changed, tracking what each linker
   read from the bundle graph.
-- **Imports across environments with no linker.** If no linker handles an import that crosses
-  environments, what the importer gets is undefined. It should be a build error, or an empty module.
-- **Custom environments.** Environments are a fixed set (`node`, `browser`, ...). Frameworks may want
-  their own, such as React Server Components. Cloudflare Workers didn't need one: the `node`
-  environment's output runs there with `nodejs_compat`. A runtime without Node's APIs (or one whose
-  packages need the `worker` or `workerd` export conditions) would.
 - **The JS transformer running twice.** Naming Parcel's JS transformer explicitly in a pipeline runs
   it twice if the glob doesn't match the JavaScript it outputs (e.g. `*.tsx`), or if `"..."` includes
   it too. The preset avoids it with `"..."` alone.
-- **Defines and `declare`.** A target's defines aren't replaced where TypeScript declares the name
-  (`declare const __DEV__: boolean`): it counts as a declared variable, which defines leave alone.
-  `runtime/node.ts` uses `__SOLID_START_LITE_DEV__` undeclared instead.
-- **Native plugins in Go and Swift** have no wrappers for linkers, `generate` or asset tags yet;
-  Rust and JS do, and C can call the functions in `plugin.h`.
+- **Custom environments.** Environments are a fixed set (`node`, `browser`, `workerd`, ...).
+  Frameworks may want to name their own, e.g. for React Server Components.
 - **URLs between environments with different dist directories.** A `type: 'url'` import of a
   browser file from Node code resolves to a file URL in the importer's dist directory, which is
   wrong when the browser's target has a dist directory of its own (the `cloudflare` preset's).

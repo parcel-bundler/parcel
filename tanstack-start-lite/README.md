@@ -251,14 +251,14 @@ a server-only edit in about 15ms.
 
 Start's Vite plugin does these, and this doesn't:
 
-- Prerendering, SPA mode (`TSS_SHELL`), sitemaps, and `vite preview`.
+- SPA mode (`TSS_SHELL`), sitemaps, and `vite preview`.
 - Import protection (`*.server.*` / `*.client.*` files, and the warnings for importing server-only
   modules in browsers). `@tanstack/react-start/server-only` is resolved as Start's package defines it.
 - Stylesheets in server rendering during development (`TSS_DEV_SSR_STYLES_*`): the manifest's
   stylesheets are used, in development too, and CSS inlining.
-- Start's configuration (`tanstackStart({...})` options: a custom `srcDirectory`, router options
-  such as `routesDirectory`, code-split groupings set in the plugin, `tsr.config.json`), virtual
-  route configs, and custom server function id generation.
+- Most of Start's configuration (`tanstackStart({...})` options other than those above, such as
+  code-split groupings, and `tsr.config.json`), virtual route configs, and custom server function id
+  generation.
 - Server function ids are hashes in development too, rather than readable.
 - Route trees other than React's, and React Server Components.
 

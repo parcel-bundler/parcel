@@ -214,7 +214,6 @@ Found along the way and left for later.
   - the `static` directory
   - preprocessors other than Svelte's own TypeScript stripping
   - remote functions
-  - prerendering
   - service workers
   - `$types` generation (type-only imports of `./$types` are erased, so builds work)
   - version polling
