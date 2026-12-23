@@ -1,3 +1,4 @@
+mod ambient;
 pub mod async_module;
 mod collect;
 mod comments;
@@ -27,6 +28,7 @@ use std::{
   sync::Arc,
 };
 
+use ambient::AmbientNames;
 use collect::{Collect, import_namespace};
 use define_replacer::DefineReplacer;
 pub use dependency_collector::{DependencyKind, dependency_collector};
@@ -574,8 +576,17 @@ pub fn transform_to_ast(
 
           let global_mark = result.ast.global_mark;
           let unresolved_mark = result.ast.unresolved_mark;
+          module.mutate(&mut resolver(
+            unresolved_mark,
+            global_mark,
+            config.is_type_script(),
+          ));
+          let ambient_names = if config.is_type_script() && code.contains("declare") {
+            AmbientNames::collect(&module)
+          } else {
+            AmbientNames::default()
+          };
           module.mutate(&mut (
-            resolver(unresolved_mark, global_mark, config.is_type_script()),
             // Decorators can use type information, so must run before the TypeScript pass.
             Optional::new(
               decorators::decorators(decorators::Config {
@@ -606,6 +617,7 @@ pub fn transform_to_ast(
               config.is_type_script() && !config.is_jsx(),
             ),
           ));
+          ambient_names.unresolve(&mut module, unresolved_mark);
 
           let mut is_module = module.is_module();
           // If it's a script, convert into module. This needs to happen after

@@ -6,7 +6,7 @@
   "bundles": [
     {"assets": ["server.js"], "context": "node"},
     {
-      "assets": ["client.js"],
+      "assets": ["client.ts"],
       "context": "browser",
       "contains": ["\"app-name\"", "typeof __CONFIG__"],
       "notContains": ["CLIENT_HAS_SERVER_CODE"]

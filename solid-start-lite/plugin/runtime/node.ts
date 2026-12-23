@@ -8,6 +8,8 @@ import {dirname, extname, join, normalize} from 'node:path';
 import {Readable} from 'node:stream';
 import handle from 'framework:server';
 
+declare const __SOLID_START_LITE_DEV__: boolean;
+
 declare global {
   interface ImportMeta {
     /** Whether this module is the one Node ran, rather than imported. Node 24.2+. */
@@ -77,9 +79,7 @@ function fileIn(dir: string, pathname: string): string | undefined {
 /** The page pre-rendered for `pathname` by a production build, if any. */
 function prerendered(pathname: string): string | undefined {
   // A development build's server renders every page, ignoring an earlier build's. The entry
-  // resolver defines `__SOLID_START_LITE_DEV__`. (Declaring it here with `declare const` would stop
-  // Parcel replacing it, as a declared variable.)
-  // @ts-expect-error
+  // resolver defines `__SOLID_START_LITE_DEV__`.
   if (__SOLID_START_LITE_DEV__) {
     return undefined;
   }
