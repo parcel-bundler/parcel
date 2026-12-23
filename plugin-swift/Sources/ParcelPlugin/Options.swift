@@ -32,6 +32,23 @@ public struct Options: Sendable {
     scope.shared("Options") { parcel_options_get_hmr(raw) }
   }
 
+  /// The absolute path of the build's dist directory, which an entry's target
+  /// defaults to, if it was given one. Otherwise targets default to `dist` in the
+  /// project root.
+  public var distDir: String? {
+    scope.shared("Options") { hostString { parcel_options_get_dist_dir($0, raw) } }
+  }
+
+  /// The build's public URL, which an entry's target defaults to.
+  public var publicURL: String {
+    scope.shared("Options") { hostString { parcel_options_get_public_url($0, raw) } ?? "" }
+  }
+
+  /// Whether the build optimizes its output, which an entry's target defaults to.
+  public var shouldOptimize: Bool {
+    scope.shared("Options") { parcel_options_get_should_optimize(raw) }
+  }
+
   /// The build's log level. Messages below it are dropped, so a plugin can skip
   /// formatting them.
   public var logLevel: LogLevel {
@@ -87,9 +104,10 @@ public struct EnvironmentVariables: Sendable {
 /// Reads files through Parcel.
 ///
 /// Read files through this rather than `FileManager`: Parcel records every path,
-/// so a change to a file re-runs the transform that read it, and a file that was
-/// missing re-runs it when created. Only available while transforming or
-/// resolving.
+/// so a change to a file re-runs the call that read it, and a file that was
+/// missing re-runs it when created. Only available while initializing,
+/// transforming, resolving, loading, resolving entries, or generating outputs:
+/// anywhere else, reading throws, and ``kind(of:)`` is empty.
 public struct FileSystem: Sendable {
   let options: Options
 
@@ -131,6 +149,25 @@ public struct FileSystem: Sendable {
     }
     try check(status, &buffer, path)
     return takeString(&buffer) ?? ""
+  }
+
+  /// The paths matching the absolute glob `pattern`, such as
+  /// `/app/routes/**/*.{js,jsx}`, sorted within each directory.
+  ///
+  /// Tracked for the pattern rather than each path: a new file matching it re-runs
+  /// the call that globbed, as does deleting a match.
+  public func glob(_ pattern: String) throws(FileSystemError) -> [String] {
+    // The wrapper reports success, with no matches, when Parcel lacks it.
+    guard parcel_api_has_fs_glob() else {
+      throw .failed(path: pattern, message: "this version of Parcel does not support globbing")
+    }
+    var buffer = CParcelABI.Buffer()
+    let status = options.scope.shared("Options") {
+      withBytes(pattern) { parcel_fs_glob(&buffer, options.raw, $0, $1) }
+    }
+    try check(status, &buffer, pattern)
+    // Each path is followed by a NUL byte.
+    return (takeString(&buffer) ?? "").split(separator: "\0").map(String.init)
   }
 
   private func check(

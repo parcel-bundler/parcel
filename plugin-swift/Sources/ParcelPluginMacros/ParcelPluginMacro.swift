@@ -81,6 +81,34 @@ public struct ParcelPluginMacro: DeclarationMacro {
       }
       """,
       """
+      @_cdecl("parcel_plugin_resolve_entry")
+      public func __parcel_plugin_resolve_entry(
+        _ path: UnsafePointer<UInt8>?,
+        _ pathLength: Int,
+        _ options: UInt64,
+        _ entries: UInt64,
+        _ state: UnsafeMutableRawPointer?,
+        _ diagnostic: UnsafeMutableRawPointer?
+      ) -> Bool {
+        \(raw: exports).resolveEntry(path, pathLength, options, entries, state, diagnostic)
+      }
+      """,
+      """
+      @_cdecl("parcel_plugin_generate_outputs")
+      public func __parcel_plugin_generate_outputs(
+        _ path: UnsafePointer<UInt8>?,
+        _ pathLength: Int,
+        _ bundleGraph: UInt64,
+        _ options: UInt64,
+        _ outputs: UInt64,
+        _ state: UnsafeMutableRawPointer?,
+        _ diagnostic: UnsafeMutableRawPointer?
+      ) {
+        \(raw: exports).generateOutputs(
+          path, pathLength, bundleGraph, options, outputs, state, diagnostic)
+      }
+      """,
+      """
       @_cdecl("parcel_plugin_name")
       public func __parcel_plugin_name(
         _ bundleGraph: UInt64,
@@ -91,6 +119,45 @@ public struct ParcelPluginMacro: DeclarationMacro {
         _ diagnostic: UnsafeMutableRawPointer?
       ) {
         \(raw: exports).name(bundleGraph, bundle, options, result, state, diagnostic)
+      }
+      """,
+      """
+      @_cdecl("parcel_plugin_link")
+      public func __parcel_plugin_link(
+        _ bundleGraph: UInt64,
+        _ dependency: UnsafeRawPointer?,
+        _ options: UInt64,
+        _ result: UnsafeMutableRawPointer?,
+        _ state: UnsafeMutableRawPointer?,
+        _ diagnostic: UnsafeMutableRawPointer?
+      ) {
+        \(raw: exports).link(bundleGraph, dependency, options, result, state, diagnostic)
+      }
+      """,
+      """
+      @_cdecl("parcel_plugin_generate")
+      public func __parcel_plugin_generate(
+        _ bundleGraph: UInt64,
+        _ dependency: UnsafeRawPointer?,
+        _ options: UInt64,
+        _ result: UnsafeMutableRawPointer?,
+        _ state: UnsafeMutableRawPointer?,
+        _ diagnostic: UnsafeMutableRawPointer?
+      ) {
+        \(raw: exports).generate(bundleGraph, dependency, options, result, state, diagnostic)
+      }
+      """,
+      """
+      @_cdecl("parcel_plugin_link_entry")
+      public func __parcel_plugin_link_entry(
+        _ bundleGraph: UInt64,
+        _ bundle: Int,
+        _ options: UInt64,
+        _ result: UnsafeMutableRawPointer?,
+        _ state: UnsafeMutableRawPointer?,
+        _ diagnostic: UnsafeMutableRawPointer?
+      ) {
+        \(raw: exports).linkEntry(bundleGraph, bundle, options, result, state, diagnostic)
       }
       """,
       """

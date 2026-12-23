@@ -3,6 +3,8 @@
 //! Skipped unless Swift 6.2 or later is installed.
 
 mod common;
+#[path = "common/linker.rs"]
+mod linker;
 
 use std::{
   path::{Path, PathBuf},
@@ -31,6 +33,7 @@ const EXAMPLES: &[&str] = &[
   "CustomContentTransformer",
   "AsyncPlugin",
   "PrependTransformer",
+  "ServerFunctionLinker",
 ];
 
 /// Builds every example once, and copies the libraries into a temporary
@@ -546,4 +549,18 @@ fn swift_async_plugin() {
     content.contains(r#""!""#),
     "suffix module missing:\n{content}"
   );
+}
+
+#[test]
+fn test_swift_linker_plugin() {
+  if let Some(dir) = plugin_dir() {
+    linker::check_linker(&dir.join(format!("ServerFunctionLinker.{LIB_EXT}")));
+  }
+}
+
+#[test]
+fn test_swift_entry_resolver() {
+  if let Some(dir) = plugin_dir() {
+    linker::check_entry_resolver(&dir.join(format!("ServerFunctionLinker.{LIB_EXT}")));
+  }
 }

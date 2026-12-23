@@ -1,8 +1,8 @@
 # Parcel plugins in Go
 
 `github.com/parcel-bundler/parcel/plugin-go/v3` builds native [Parcel](https://parceljs.org)
-plugins in Go: transformers, resolvers, namers, optimizers and reporters, compiled to a shared
-library that Parcel loads directly.
+plugins in Go: transformers, resolvers, namers, optimizers, reporters, linkers and entry resolvers,
+compiled to a shared library that Parcel loads directly.
 
 ```sh
 go get github.com/parcel-bundler/parcel/plugin-go/v3
@@ -10,13 +10,19 @@ go get github.com/parcel-bundler/parcel/plugin-go/v3
 
 ## A plugin
 
-A plugin is any value implementing one or more of `parcel.Transformer`, `parcel.Resolver`,
-`parcel.Namer` and `parcel.Optimizer`, returned by the factory passed to `parcel.RegisterPlugin`.
-Parcel calls the method for the role the `.parcelrc` gives the plugin. A reporter implements one
-interface per kind of event it handles: any of `parcel.BuildStartReporter`,
-`parcel.BuildSuccessReporter`, `parcel.BuildFailureReporter` and `parcel.LogReporter`. A resolver
-that returns `parcel.Virtual` results also implements `parcel.Loader`, whose `Load` generates each
-virtual module's contents when it's transformed.
+A plugin is any value implementing the interfaces for one or more roles, returned by the factory
+passed to `parcel.RegisterPlugin`. Parcel calls the methods for the role the `.parcelrc` gives the
+plugin:
+
+| `.parcelrc` | Interfaces |
+| --- | --- |
+| `transformers` | `parcel.Transformer` |
+| `resolvers` | `parcel.Resolver`, and `parcel.Loader` if it returns `parcel.Virtual` results, whose `Load` generates each virtual module's contents when it's transformed |
+| `namers` | `parcel.Namer` |
+| `optimizers` | `parcel.Optimizer` |
+| `reporters` | One per kind of event it handles: any of `parcel.BuildStartReporter`, `parcel.BuildSuccessReporter`, `parcel.BuildFailureReporter` and `parcel.LogReporter` |
+| `linkers` | One per kind of module it generates: any of `parcel.Linker`, `parcel.ModuleGenerator` and `parcel.EntryLinker` |
+| `entryResolvers` | `parcel.EntryResolver`, and optionally `parcel.OutputGenerator` |
 
 ```go
 package main
@@ -65,6 +71,82 @@ func main() {}
 
 More are in [examples](examples), one per kind of plugin.
 
+## Entry resolvers
+
+An entry resolver resolves an entry the build was given, such as the project directory, to the
+entries to build, with a target for each. It can generate an entry the project doesn't have with
+`Code`. Return `nil` to leave the path to the next entry resolver.
+
+```go
+func (*Framework) ResolveEntry(path string, options *parcel.Options) ([]parcel.EntryOptions, error) {
+	// Through Parcel, so creating the directory later resolves the entries again.
+	if options.FileKind(filepath.Join(path, "app"))&parcel.FileKindDir == 0 {
+		return nil, nil
+	}
+	return []parcel.EntryOptions{{
+		FilePath: filepath.Join(path, "server.js"),
+		Code:     parcel.Ptr("export {default} from './app/root.js';"),
+		Target: parcel.TargetOptions{
+			Environment:        parcel.EnvironmentNode,
+			OutputFormat:       parcel.Ptr(parcel.OutputFormatESModule),
+			IncludeNodeModules: parcel.Ptr(true),
+			Defines:            map[string]string{"__SERVER__": "true"},
+			// The target of code the server's switches to the browser.
+			Environments: []parcel.TargetOptions{{
+				Environment: parcel.EnvironmentBrowser,
+				PublicURL:   parcel.Ptr("/static/"),
+			}},
+		},
+	}}, nil
+}
+```
+
+What a target leaves unset is filled in as for any entry. Fields whose zero value is a setting of its
+own are pointers, which `parcel.Ptr` makes from a value.
+
+An entry resolver that implements `parcel.OutputGenerator` also generates files from the finished
+build, once every bundle has its final name, such as a deployment platform's configuration.
+
+## Linkers
+
+Linkers run once the bundle graph is complete, before packaging, and generate modules from it:
+
+- `Link` replaces what an importer sees for a dependency, such as a server function with a reference
+  to it. It's called for every dependency, so return `nil` quickly for those it doesn't handle.
+- `Generate` generates the module for a dependency a resolver resolved as `parcel.Linked()`, such as
+  one listing every route's bundle.
+- `LinkEntry` generates a module that runs when a bundle starts, before its entries.
+
+The IDs and names of assets and bundles aren't known until the module is packaged, so its code is a
+`parcel.LinkedCode`, which Parcel fills them in to. It's an `io.Writer` for the rest:
+
+```go
+func (*Framework) Link(graph *parcel.BundleGraph, dependency *parcel.LinkDependency, _ *parcel.Options) (*parcel.LinkResult, error) {
+	target, ok := graph.Asset(dependency.Target)
+	if !ok || !target.HasTag(serverFunctions) {
+		return nil, nil
+	}
+	var code parcel.LinkedCode
+	for _, name := range graph.UsedExports(dependency.Target) {
+		fmt.Fprintf(&code, "exports[%q] = {id: ", name)
+		code.WriteAssetID(dependency.Target)
+		code.WriteString("};\n")
+	}
+	return &parcel.LinkResult{Code: &code}, nil
+}
+```
+
+`serverFunctions` is a tag, a marker a transformer puts on an asset with `asset.AddTag`, or a resolver
+with `parcel.Resolved(path, "").WithTag(tag)`, for a linker to find it by. Tags are namespaced by the
+plugin's module path. Declare your own with `parcel.NewTag`, and name another plugin's with
+`parcel.TagOf`:
+
+```go
+var serverFunctions = parcel.NewTag("server-functions")
+```
+
+[server-function-linker](examples/server-function-linker) uses all of these together.
+
 ## Building and loading it
 
 Build a shared library with cgo:
@@ -105,7 +187,7 @@ package per platform and removes `devLibrary`.
 ## Things to know
 
 - **Threads.** Parcel calls one plugin from many goroutines at once: transforms and resolves run in
-  parallel, as do optimizers. Guard any state that changes with a mutex or atomics.
+  parallel, as do linkers and optimizers. Guard any state that changes with a mutex or atomics.
 - **Lifetimes.** Everything a method receives, such as `*Asset`, `*Options` and `*BundleGraph`, and
   everything obtained from them, is valid only until the method returns. Never keep one, or use it
   from a goroutine that outlives the call.

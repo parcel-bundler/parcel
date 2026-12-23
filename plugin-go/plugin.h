@@ -36,6 +36,12 @@
 #include <stdbool.h>
 
 /**
+ * A bundle index no bundle has, where there is no bundle to point at. Index 0 is
+ * a valid bundle, so it can't serve.
+ */
+#define PARCEL_INVALID_BUNDLE_INDEX SIZE_MAX
+
+/**
  * The plugin ABI implemented by this build of Parcel.
  *
  * Bumped whenever a change would make an existing plugin binary unsafe to load:
@@ -989,6 +995,12 @@ typedef struct ResolveResult {
    * `parcel_asset_resolve()`. Check `PARCEL_HAS_FIELD(result, load)` before writing it.
    */
   bool load;
+  /**
+   * Whether `code` is the asset's contents even if it's unset, for a generated module that's
+   * empty: buffers hold no bytes as NULL. Implied by any other `code`. Check
+   * `PARCEL_HAS_FIELD(result, has_code)` before writing it.
+   */
+  bool has_code;
 } ResolveResult;
 
 /**

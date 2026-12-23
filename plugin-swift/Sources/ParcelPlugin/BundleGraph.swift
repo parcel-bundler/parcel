@@ -1,7 +1,7 @@
 internal import CParcelABI
 
-/// Read-only access to the bundle graph while naming, optimizing, packaging, or
-/// reporting.
+/// Read-only access to the bundle graph while naming, linking, optimizing,
+/// packaging, generating outputs, or reporting.
 ///
 /// It and everything obtained from it are valid only for the duration of the
 /// plugin call it was passed to. Reads are safe from several tasks at once, so a
@@ -36,6 +36,12 @@ public struct BundleGraph: Sendable {
     (0..<assetCount).compactMap { asset(at: AssetIndex($0)) }
   }
 
+  /// The assets that have `tag`, in index order, e.g. those a transformer marked
+  /// for a linker to find. See ``Tag``.
+  public func assets(tagged tag: Tag) -> [AssetView] {
+    assets.filter { $0.hasTag(tag) }
+  }
+
   public var bundleCount: Int {
     host { Int(parcel_bundle_graph_get_bundle_count(raw)) }
   }
@@ -51,6 +57,38 @@ public struct BundleGraph: Sendable {
   /// Every bundle in the graph.
   public var bundles: [OutputBundle] {
     (0..<bundleCount).compactMap { bundle(at: $0) }
+  }
+
+  /// The indices of the bundles that loading the bundle at index `bundle` loads:
+  /// `bundle` itself first, then those it references, transitively, in pre-order.
+  /// Siblings keep their reference order, which is cascade order for CSS. Empty
+  /// for an index out of range, and on a Parcel too old to provide it.
+  public func referencedBundles(of bundle: BundleIndex) -> [BundleIndex] {
+    guard bundle >= 0 else { return [] }
+    var bundles: [BundleIndex] = []
+    var cursor: UInt64 = 0
+    var referenced: UInt = 0
+    while host({
+      parcel_bundle_graph_get_next_referenced_bundle(&referenced, raw, UInt(bundle), &cursor)
+    }) {
+      bundles.append(BundleIndex(referenced))
+    }
+    return bundles
+  }
+
+  /// The names of the exports of the asset at index `asset` that something in the
+  /// graph uses, including those it re-exports. Empty for an index out of range,
+  /// and on a Parcel too old to provide it.
+  public func usedExports(of asset: AssetIndex) -> [String] {
+    var exports: [String] = []
+    var cursor: UInt64 = 0
+    while true {
+      var buffer = CParcelABI.Buffer()
+      guard
+        host({ parcel_bundle_graph_get_next_used_export(&buffer, raw, asset, &cursor) })
+      else { return exports }
+      exports.append(host { takeString(&buffer) } ?? "")
+    }
   }
 
   /// What the dependency at `dependencyIndex` of the asset at `asset` resolved to.
@@ -77,6 +115,7 @@ public struct BundleGraph: Sendable {
       return BundleIndex(exactly: resolution.bundle).map { .bundle($0, asset: resolution.asset) }
         ?? .invalid
     case 7: return .internalized(resolution.asset)
+    case 8: return .linked
     default: return .invalid
     }
   }
@@ -170,6 +209,9 @@ public enum DependencyResolution: Hashable, Sendable {
   case bundle(BundleIndex, asset: AssetIndex)
   /// An asset in a bundle that was inlined into this one.
   case internalized(AssetIndex)
+  /// A module a linker generates (see ``Linker/generate(_:in:options:)``). There's
+  /// no asset.
+  case linked
 }
 
 /// Read-only access to an asset in a ``BundleGraph``.
@@ -242,6 +284,11 @@ public struct AssetView: Sendable {
 
   public var uniqueKey: String? {
     host { hostString { parcel_asset_get_unique_key($0, raw) } }
+  }
+
+  /// Whether the asset has `tag`. See ``Tag``.
+  public func hasTag(_ tag: Tag) -> Bool {
+    host { tag.withRaw { parcel_asset_has_tag(raw, $0) } }
   }
 
   public var target: Target {

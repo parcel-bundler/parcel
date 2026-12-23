@@ -9,7 +9,7 @@ import (
 
 func TestDependencyImportType(t *testing.T) {
 	withAccessorHost(func() {
-		for _, importType := range []ImportType{ImportTypeJavaScript, ImportTypeStyleSheet, ImportTypeURL, ImportTypeText, ImportTypeBytes} {
+		for _, importType := range []ImportType{ImportTypeJavaScript, ImportTypeStyleSheet, ImportTypeURL, ImportTypeText, ImportTypeBytes, ImportTypeNone, ImportTypeAssets} {
 			if got := dependencyWithHandle(uint64(importType)).ImportType(); got != importType {
 				t.Errorf("expected import type %d, got %d", importType, got)
 			}

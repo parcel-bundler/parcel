@@ -12,6 +12,11 @@ public struct DependencyOptions: Hashable, Sendable {
   /// with, e.g. a framework's.
   public var customConditions: [String]
   public var importType: ImportType
+  /// The environment the dependency is resolved and built in, as with the
+  /// `with {env: '...'}` import attribute, or `nil` for the asset's. With
+  /// ``ImportType/none``, this includes code in another environment's build
+  /// without the asset loading it, e.g. a browser module's server functions.
+  public var environment: Environment?
 
   public init(
     _ specifier: String,
@@ -21,7 +26,8 @@ public struct DependencyOptions: Hashable, Sendable {
     flags: DependencyFlags = [],
     conditions: ExportsConditions = [],
     customConditions: [String] = [],
-    importType: ImportType = .javaScript
+    importType: ImportType = .javaScript,
+    environment: Environment? = nil
   ) {
     self.specifier = specifier
     self.specifierType = specifierType
@@ -31,46 +37,39 @@ public struct DependencyOptions: Hashable, Sendable {
     self.conditions = conditions
     self.customConditions = customConditions
     self.importType = importType
+    self.environment = environment
   }
 
   func withRaw<R>(_ body: (UnsafePointer<CParcelABI.DependencyOptions>) -> R) -> R {
-    withBytes(specifier) { pointer, count in
+    withCallMemory { memory in
       withSized(CParcelABI.DependencyOptions.self) { raw in
-        raw.pointee.specifier = pointer
-        raw.pointee.specifier_len = UInt(count)
+        (raw.pointee.specifier, raw.pointee.specifier_len) = memory.bytes(specifier)
         raw.pointee.specifier_type = specifierType.rawValue
         raw.pointee.priority = priority.rawValue
         raw.pointee.bundle_behavior = bundleBehavior.rawValue
         raw.pointee.flags = flags.rawValue
         raw.pointee.conditions = conditions.rawValue
         raw.pointee.import_type = importType.rawValue
-        return withCustomConditions(customConditions) { custom, count in
-          raw.pointee.custom_conditions = custom
-          raw.pointee.custom_conditions_len = count
-          return body(raw)
+        if let environment {
+          raw.pointee.has_environment = true
+          raw.pointee.environment = environment.rawValue
         }
+        (raw.pointee.custom_conditions, raw.pointee.custom_conditions_len) =
+          memory.customConditions(customConditions)
+        return body(raw)
       }
     }
   }
 }
 
-/// Calls `body` with `names` as Parcel reads them: an array of `CustomCondition`, or nil when
-/// there are none.
-private func withCustomConditions<R>(
-  _ names: [String], _ body: (UnsafePointer<CustomCondition>?, UInt) -> R
-) -> R {
-  if names.isEmpty {
-    return body(nil, 0)
-  }
-  let bytes = names.flatMap { Array($0.utf8) }
-  return bytes.withUnsafeBufferPointer { bytes in
-    var offset = 0
-    let custom = names.map { name -> CustomCondition in
-      let count = name.utf8.count
-      defer { offset += count }
-      return CustomCondition(name: bytes.baseAddress! + offset, name_len: UInt(count))
-    }
-    return custom.withUnsafeBufferPointer { body($0.baseAddress, UInt($0.count)) }
+extension CallMemory {
+  /// `names` as Parcel reads them: an array of `CustomCondition`, or nil when there are none.
+  func customConditions(_ names: [String]) -> (UnsafePointer<CustomCondition>?, UInt) {
+    array(
+      names.map { name in
+        let (pointer, count) = bytes(name)
+        return CustomCondition(name: pointer, name_len: count)
+      })
   }
 }
 
@@ -94,11 +93,23 @@ public enum ResolveResult: Hashable, Sendable {
   case external
   /// Silently excluded from the bundle.
   case excluded
+  /// A module a ``Linker`` generates with ``Linker/generate(_:in:options:)`` once
+  /// the bundle graph is complete, e.g. one listing assets a framework found in
+  /// it. There's no file.
+  case linked
 
   /// The file at the absolute `path`, optionally transformed with the named
-  /// `pipeline`.
-  public static func file(_ path: String, pipeline: String? = nil) -> Self {
-    .file(ResolvedFile(path: path, pipeline: pipeline))
+  /// `pipeline`, and tagged with `tags` (see ``Tag``).
+  ///
+  /// With `code`, it's a module the resolver generates, with that as its contents.
+  /// The path then only names it, as for ``virtual(_:pipeline:tags:)``. Prefer
+  /// that for a module that's costly to generate or reads files: `code` is
+  /// generated for every dependency that resolves to the module, and what the
+  /// resolver reads for it invalidates the assets with those dependencies.
+  public static func file(
+    _ path: String, pipeline: String? = nil, code: Content? = nil, tags: [Tag] = []
+  ) -> Self {
+    .file(ResolvedFile(path: path, pipeline: pipeline, code: code, tags: tags))
   }
 
   /// A virtual module at the absolute `path`, whose contents the plugin generates
@@ -107,8 +118,8 @@ public enum ResolveResult: Hashable, Sendable {
   /// in it from its directory, but never reads it, so the file need not exist.
   /// The contents are generated once however many dependencies resolve to the
   /// module, and what `load` reads invalidates only the module.
-  public static func virtual(_ path: String, pipeline: String? = nil) -> Self {
-    .file(ResolvedFile(path: path, pipeline: pipeline, isVirtual: true))
+  public static func virtual(_ path: String, pipeline: String? = nil, tags: [Tag] = []) -> Self {
+    .file(ResolvedFile(path: path, pipeline: pipeline, isVirtual: true, tags: tags))
   }
 }
 
@@ -124,11 +135,24 @@ public struct ResolvedFile: Hashable, Sendable {
   /// Whether the plugin's ``Loader`` generates the file's contents, rather than
   /// Parcel reading it: a virtual module.
   public var isVirtual: Bool
+  /// The file's contents, for a module the resolver generates, or `nil` to read
+  /// it. Can't be combined with ``isVirtual``. Always `nil` from
+  /// ``Asset/resolve(_:from:)-(DependencyOptions,_)``.
+  public var code: Content?
+  /// Tags for the resolved asset, e.g. to mark a module the resolver generates
+  /// for a linker to find. Always empty from
+  /// ``Asset/resolve(_:from:)-(DependencyOptions,_)``.
+  public var tags: [Tag]
 
-  public init(path: String, pipeline: String? = nil, isVirtual: Bool = false) {
+  public init(
+    path: String, pipeline: String? = nil, isVirtual: Bool = false, code: Content? = nil,
+    tags: [Tag] = []
+  ) {
     self.path = path
     self.pipeline = pipeline
     self.isVirtual = isVirtual
+    self.code = code
+    self.tags = tags
   }
 }
 
@@ -269,13 +293,23 @@ public struct Target: Sendable {
   }
 }
 
-/// The minimum engine versions a ``Target`` supports. `nil` for an engine the
-/// target does not specify.
+/// The minimum engine versions a ``Target`` supports, or that an entry's
+/// ``TargetOptions`` asks for. `nil` for an engine the target does not specify.
 public struct Engines: Hashable, Sendable {
   public var browsers: Browsers
   public var electron: Version?
   public var node: Version?
   public var parcel: Version?
+
+  public init(
+    browsers: Browsers = Browsers(), electron: Version? = nil, node: Version? = nil,
+    parcel: Version? = nil
+  ) {
+    self.browsers = browsers
+    self.electron = electron
+    self.node = node
+    self.parcel = parcel
+  }
 
   init(_ raw: CParcelABI.Engines) {
     browsers = Browsers(
@@ -292,6 +326,22 @@ public struct Engines: Hashable, Sendable {
     node = Version(raw: raw.node)
     parcel = Version(raw: raw.parcel)
   }
+
+  /// Fills in `raw`, which is zeroed apart from its size.
+  func write(to raw: UnsafeMutablePointer<CParcelABI.Engines>) {
+    raw.pointee.android = browsers.android?.raw ?? 0
+    raw.pointee.chrome = browsers.chrome?.raw ?? 0
+    raw.pointee.edge = browsers.edge?.raw ?? 0
+    raw.pointee.firefox = browsers.firefox?.raw ?? 0
+    raw.pointee.ie = browsers.ie?.raw ?? 0
+    raw.pointee.ios_saf = browsers.iosSaf?.raw ?? 0
+    raw.pointee.opera = browsers.opera?.raw ?? 0
+    raw.pointee.safari = browsers.safari?.raw ?? 0
+    raw.pointee.samsung = browsers.samsung?.raw ?? 0
+    raw.pointee.electron = electron?.raw ?? 0
+    raw.pointee.node = node?.raw ?? 0
+    raw.pointee.parcel = parcel?.raw ?? 0
+  }
 }
 
 /// The minimum browser versions a ``Target`` supports, resolved from its
@@ -306,6 +356,22 @@ public struct Browsers: Hashable, Sendable {
   public var opera: Version?
   public var safari: Version?
   public var samsung: Version?
+
+  public init(
+    android: Version? = nil, chrome: Version? = nil, edge: Version? = nil,
+    firefox: Version? = nil, ie: Version? = nil, iosSaf: Version? = nil, opera: Version? = nil,
+    safari: Version? = nil, samsung: Version? = nil
+  ) {
+    self.android = android
+    self.chrome = chrome
+    self.edge = edge
+    self.firefox = firefox
+    self.ie = ie
+    self.iosSaf = iosSaf
+    self.opera = opera
+    self.safari = safari
+    self.samsung = samsung
+  }
 }
 
 /// A `major.minor` engine version. Versions order by major, then minor.
@@ -323,6 +389,9 @@ public struct Version: Hashable, Comparable, Sendable, CustomStringConvertible {
     guard raw != 0 else { return nil }
     self.init(major: UInt8(raw >> 8), minor: UInt8(raw & 0xff))
   }
+
+  /// The version packed as the ABI's `major << 8 | minor`.
+  var raw: UInt16 { UInt16(major) << 8 | UInt16(minor) }
 
   public static func < (lhs: Version, rhs: Version) -> Bool {
     (lhs.major, lhs.minor) < (rhs.major, rhs.minor)

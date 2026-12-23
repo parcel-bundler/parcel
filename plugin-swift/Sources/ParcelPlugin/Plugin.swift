@@ -6,8 +6,8 @@
 
 /// A native Parcel plugin.
 ///
-/// Conform to one or more of ``Transformer``, ``Resolver``, ``Namer``,
-/// ``Optimizer``, and ``Reporter``, then export the type with
+/// Conform to one or more of ``Transformer``, ``Resolver``, ``EntryResolver``,
+/// ``Namer``, ``Linker``, ``Optimizer``, and ``Reporter``, then export the type with
 /// ``parcelPlugin(_:)`` once, at file scope:
 ///
 /// ```swift
@@ -103,7 +103,7 @@ public protocol Resolver: Plugin {
 }
 
 /// Generates the contents of the virtual modules a resolver resolves to with
-/// ``ResolveResult/virtual(_:pipeline:)``.
+/// ``ResolveResult/virtual(_:pipeline:tags:)``.
 public protocol Loader: Resolver {
   /// Called when a virtual module is transformed, before its transformers, once
   /// however many dependencies resolve to it: set its contents on `asset`. Files
@@ -112,12 +112,85 @@ public protocol Loader: Resolver {
   func load(_ asset: Asset, options: Options) async throws
 }
 
+/// Resolves the entries a build was given, e.g. a framework resolving the project
+/// directory to its server and browser entries.
+public protocol EntryResolver: Plugin {
+  /// Resolves the entry at the absolute `path`, a file or directory, to the entries
+  /// to build, generating any the project doesn't have (see ``EntryOptions/code``).
+  /// Return `nil` to leave it to the next entry resolver.
+  ///
+  /// Files read through `options` are tracked: a change to one resolves the entries
+  /// again, as does creating one that was missing.
+  func resolveEntry(_ path: String, options: Options) async throws -> [EntryOptions]?
+
+  /// Generates files from the finished build for the entry at `path`, which
+  /// ``resolveEntry(_:options:)`` resolved, e.g. a deployment platform's
+  /// configuration naming the server's modules and the browser's assets. Generates
+  /// none by default.
+  ///
+  /// Called once per build, after every bundle is written, so bundle names are
+  /// final. Parcel writes the files, skipping those whose contents didn't change,
+  /// and deletes those a later build no longer generates. Files read through
+  /// `options` are tracked: a change to one generates the files again.
+  func generateOutputs(for path: String, in bundleGraph: BundleGraph, options: Options)
+    async throws -> [OutputFile]
+}
+
+extension EntryResolver {
+  public func generateOutputs(for path: String, in bundleGraph: BundleGraph, options: Options)
+    async throws -> [OutputFile]
+  {
+    []
+  }
+}
+
 /// Names output bundles.
 public protocol Namer: Plugin {
   /// Returns the bundle's path relative to its target's dist directory, or `nil`
   /// to pass it to the next namer.
   func name(_ bundle: OutputBundle, in bundleGraph: BundleGraph, options: Options) async throws
     -> String?
+}
+
+/// Generates modules once the bundle graph is complete, before packaging: in place
+/// of what an importer sees for a dependency, for a dependency a resolver resolved
+/// as ``ResolveResult/linked``, or to run before a bundle's entries.
+///
+/// Every method generates nothing by default; implement those you need. Parcel
+/// calls them in parallel.
+public protocol Linker: Plugin {
+  /// Returns the module the importer of `dependency` sees in place of the asset it
+  /// resolved to, or `nil` to leave the dependency to the next linker.
+  ///
+  /// Called for every dependency of every bundled asset that resolves to an asset,
+  /// so return quickly for those the linker doesn't handle.
+  func link(_ dependency: LinkDependency, in bundleGraph: BundleGraph, options: Options)
+    async throws -> LinkedModule?
+
+  /// Returns the module for `dependency`, which a resolver resolved as
+  /// ``ResolveResult/linked``, generated from the bundle graph, or `nil` to leave
+  /// it to the next linker. It's an error if no linker generates it.
+  func generate(_ dependency: GenerateDependency, in bundleGraph: BundleGraph, options: Options)
+    async throws -> LinkedModule?
+
+  /// Returns a module that runs when the bundle at index `bundle` starts, before
+  /// its entries, or `nil` for none. Called once for each bundle.
+  func linkEntry(_ bundle: BundleIndex, in bundleGraph: BundleGraph, options: Options)
+    async throws -> LinkedModule?
+}
+
+extension Linker {
+  public func link(_ dependency: LinkDependency, in bundleGraph: BundleGraph, options: Options)
+    async throws -> LinkedModule?
+  { nil }
+
+  public func generate(
+    _ dependency: GenerateDependency, in bundleGraph: BundleGraph, options: Options
+  ) async throws -> LinkedModule? { nil }
+
+  public func linkEntry(_ bundle: BundleIndex, in bundleGraph: BundleGraph, options: Options)
+    async throws -> LinkedModule?
+  { nil }
 }
 
 /// The output of an ``Optimizer``.

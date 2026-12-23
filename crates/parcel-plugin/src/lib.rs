@@ -2689,6 +2689,10 @@ impl ResolveResult {
           }
           if let Some(code) = code {
             host!(buffer_write)(&mut (*raw).code, code.as_ptr(), code.len());
+            // An empty buffer is the same as none.
+            if code.is_empty() {
+              (*raw).has_code = true;
+            }
           }
           if !tags.is_empty() {
             let ids: Vec<u8> = tags.iter().flat_map(Tag::id).collect();

@@ -111,6 +111,10 @@ pub struct ResolveResult {
   /// those dependencies. Can't be combined with `code`. Parcel never sets it in
   /// `parcel_asset_resolve()`. Check `PARCEL_HAS_FIELD(result, load)` before writing it.
   pub load: bool,
+  /// Whether `code` is the asset's contents even if it's unset, for a generated module that's
+  /// empty: buffers hold no bytes as NULL. Implied by any other `code`. Check
+  /// `PARCEL_HAS_FIELD(result, has_code)` before writing it.
+  pub has_code: bool,
 }
 
 impl_extensible!(
@@ -592,7 +596,7 @@ impl Resolver for CPlugin {
     // Taken up front, so no early return leaks it. Only a file path has contents, but a resolver
     // may have filled it in regardless.
     let code = if result.code.data.is_null() {
-      None
+      result.has_code.then(Vec::new)
     } else {
       let code = unsafe { std::slice::from_raw_parts(result.code.data, result.code.len) }.to_vec();
       parcel_buffer_free(&mut result.code);
@@ -646,7 +650,6 @@ impl Resolver for CPlugin {
           Some(tags) => match read_resolved_tags(&tags) {
             Ok(tags) => tags,
             Err(message) => {
-              parcel_buffer_free(&mut result.pipeline);
               return Err(
                 CoreDiagnostic {
                   origin: Some(self.origin.clone()),
@@ -889,7 +892,9 @@ impl parcel_core::Namer for CPlugin {
   ) -> Result<Option<PathId>, DiagnosticList> {
     let name_fn = (self.entry_points.name).ok_or_else(|| self.missing("parcel_plugin_name"))?;
 
-    let context = OptionsContext::new(options);
+    let fs = options.bundle_fs();
+    let plugin_context = PluginContext::new(options, &fs);
+    let context = OptionsContext::with_plugin(&plugin_context);
     let mut name = Buffer::default();
     let mut diagnostic = context.out_param();
     name_fn(
@@ -1028,7 +1033,9 @@ impl Optimizer for CPlugin {
       .map(|contents| contents.source_map().to_vec());
     let contents = contents.read()?;
     let mut result = OptimizeResult::default();
-    let context = OptionsContext::new(options);
+    let fs = options.bundle_fs();
+    let plugin_context = PluginContext::new(options, &fs);
+    let context = OptionsContext::with_plugin(&plugin_context);
     let mut diagnostic = context.out_param();
 
     optimize(

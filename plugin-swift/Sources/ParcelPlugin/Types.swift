@@ -45,6 +45,17 @@ public struct ImportType: RawRepresentable, Hashable, Sendable {
   public static let url = Self(rawValue: 2)
   public static let text = Self(rawValue: 3)
   public static let bytes = Self(rawValue: 4)
+  /// Nothing: the file is built, as a bundle of its own in its environment, but
+  /// the importer never loads it, and no linker is asked about it. E.g. to
+  /// include a browser module's server functions in the server's build, with
+  /// ``DependencyOptions/environment``.
+  public static let none = Self(rawValue: 5)
+  /// The files that load the module in a page, for a server to render tags for:
+  /// an object with `scripts`, `preloads` and `styles`, each a list of objects
+  /// with the file's `url`. The importer never loads the module. In the
+  /// importer's own environment, make the dependency
+  /// ``BundleBehavior/isolated`` so the module gets a bundle group of its own.
+  public static let assets = Self(rawValue: 6)
 }
 
 /// How an asset's or dependency's bundle is output.

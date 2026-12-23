@@ -284,7 +284,9 @@ impl parcel_core::Linker for CPlugin {
     let Some(link) = self.entry_points.link else {
       return Ok(None);
     };
-    let context = OptionsContext::new(options);
+    let fs = options.bundle_fs();
+    let plugin_context = parcel_core::PluginContext::new(options, &fs);
+    let context = OptionsContext::with_plugin(&plugin_context);
     let raw = LinkDependency {
       size: size_of::<LinkDependency>(),
       importer: dependency.importer_index.0,
@@ -326,7 +328,9 @@ impl parcel_core::Linker for CPlugin {
     let Some(generate) = self.entry_points.generate else {
       return Ok(None);
     };
-    let context = OptionsContext::new(options);
+    let fs = options.bundle_fs();
+    let plugin_context = parcel_core::PluginContext::new(options, &fs);
+    let context = OptionsContext::with_plugin(&plugin_context);
     let raw = GenerateDependency {
       size: size_of::<GenerateDependency>(),
       importer: dependency.importer_index.0,
@@ -364,7 +368,9 @@ impl parcel_core::Linker for CPlugin {
     let Some(link_entry) = self.entry_points.link_entry else {
       return Ok(None);
     };
-    let context = OptionsContext::new(options);
+    let fs = options.bundle_fs();
+    let plugin_context = parcel_core::PluginContext::new(options, &fs);
+    let context = OptionsContext::with_plugin(&plugin_context);
     let mut result = LinkResult::default();
     let mut diagnostic = context.out_param();
     link_entry(

@@ -20,6 +20,8 @@ import Testing
     #expect(ImportType.url.rawValue == PARCEL_IMPORT_TYPE_URL.rawValue)
     #expect(ImportType.text.rawValue == PARCEL_IMPORT_TYPE_TEXT.rawValue)
     #expect(ImportType.bytes.rawValue == PARCEL_IMPORT_TYPE_BYTES.rawValue)
+    #expect(ImportType.none.rawValue == PARCEL_IMPORT_TYPE_NONE.rawValue)
+    #expect(ImportType.assets.rawValue == PARCEL_IMPORT_TYPE_ASSETS.rawValue)
 
     #expect(BundleBehavior.none.rawValue == PARCEL_BUNDLE_BEHAVIOR_NONE.rawValue)
     #expect(BundleBehavior.inline.rawValue == PARCEL_BUNDLE_BEHAVIOR_INLINE.rawValue)
@@ -34,6 +36,9 @@ import Testing
     #expect(Environment.electronRenderer.rawValue == PARCEL_ENV_ELECTRON_RENDERER.rawValue)
     #expect(Environment.reactClient.rawValue == PARCEL_ENV_REACT_CLIENT.rawValue)
     #expect(Environment.reactServer.rawValue == PARCEL_ENV_REACT_SERVER.rawValue)
+    #expect(Environment.bun.rawValue == PARCEL_ENV_BUN.rawValue)
+    #expect(Environment.deno.rawValue == PARCEL_ENV_DENO.rawValue)
+    #expect(Environment.workerd.rawValue == PARCEL_ENV_WORKERD.rawValue)
 
     #expect(OutputFormat.global.rawValue == PARCEL_OUTPUT_FORMAT_GLOBAL.rawValue)
     #expect(OutputFormat.commonJS.rawValue == PARCEL_OUTPUT_FORMAT_COMMONJS.rawValue)
@@ -114,6 +119,17 @@ import Testing
     #expect(FileKind.file.rawValue == PARCEL_FILE_KIND_FILE.rawValue)
     #expect(FileKind.directory.rawValue == PARCEL_FILE_KIND_DIR.rawValue)
     #expect(FileKind.symlink.rawValue == PARCEL_FILE_KIND_SYMLINK.rawValue)
+
+    #expect(
+      TargetOptionFlags.outputFormat.rawValue == PARCEL_TARGET_HAS_OUTPUT_FORMAT.rawValue)
+    #expect(TargetOptionFlags.sourceType.rawValue == PARCEL_TARGET_HAS_SOURCE_TYPE.rawValue)
+    #expect(
+      TargetOptionFlags.shouldOptimize.rawValue == PARCEL_TARGET_HAS_SHOULD_OPTIMIZE.rawValue)
+    #expect(
+      TargetOptionFlags.includeNodeModules.rawValue
+        == PARCEL_TARGET_HAS_INCLUDE_NODE_MODULES.rawValue)
+    #expect(TargetOptionFlags.defines.rawValue == PARCEL_TARGET_HAS_DEFINES.rawValue)
+    #expect(TargetOptionFlags.conditions.rawValue == PARCEL_TARGET_HAS_CONDITIONS.rawValue)
   }
 
   /// Raw values the SDK writes or switches on without a Swift type.
@@ -127,6 +143,7 @@ import Testing
     #expect(PARCEL_RESOLUTION_FILE_PATH.rawValue == 1)
     #expect(PARCEL_RESOLUTION_EXTERNAL.rawValue == 2)
     #expect(PARCEL_RESOLUTION_EXCLUDED.rawValue == 3)
+    #expect(PARCEL_RESOLUTION_LINKED.rawValue == 4)
     #expect(PARCEL_EVENT_BUILD_START.rawValue == 0)
     #expect(PARCEL_EVENT_BUILD_SUCCESS.rawValue == 1)
     #expect(PARCEL_EVENT_BUILD_FAILURE.rawValue == 2)
@@ -134,6 +151,18 @@ import Testing
     #expect(PARCEL_BUNDLE_GRAPH_RESOLUTION_NONE.rawValue == 1)
     #expect(PARCEL_BUNDLE_GRAPH_RESOLUTION_ASSET.rawValue == 5)
     #expect(PARCEL_BUNDLE_GRAPH_RESOLUTION_INTERNALIZED.rawValue == 7)
+    #expect(PARCEL_BUNDLE_GRAPH_RESOLUTION_LINKED.rawValue == 8)
+  }
+
+  @Test func linkCodeParts() {
+    #expect(Int32(LinkedCode.Part.text.rawValue) == PARCEL_LINK_CODE_TEXT)
+    #expect(Int32(LinkedCode.Part.require.rawValue) == PARCEL_LINK_CODE_REQUIRE)
+    #expect(Int32(LinkedCode.Part.assetID.rawValue) == PARCEL_LINK_CODE_ASSET_ID)
+    #expect(Int32(LinkedCode.Part.bundleName.rawValue) == PARCEL_LINK_CODE_BUNDLE_NAME)
+    #expect(Int32(LinkedCode.Part.bundleURL.rawValue) == PARCEL_LINK_CODE_BUNDLE_URL)
+    #expect(Int32(LinkedCode.Part.importMap.rawValue) == PARCEL_LINK_CODE_IMPORT_MAP)
+    #expect(Int32(LinkedCode.Part.quoteStart.rawValue) == PARCEL_LINK_CODE_QUOTE_START)
+    #expect(Int32(LinkedCode.Part.quoteEnd.rawValue) == PARCEL_LINK_CODE_QUOTE_END)
   }
 }
 
@@ -173,6 +202,87 @@ import Testing
       ContentTypeID("AST", fileID: "PluginA/AST.swift")
         == ContentTypeID("AST", fileID: "PluginA/Other.swift"))
     #expect(ContentTypeID("AST") == ContentTypeID(namespace: "ParcelPluginTests", name: "AST"))
+  }
+}
+
+@Suite struct TagTests {
+  /// Every SDK, and Parcel for JS plugins, derives ids the same way: the first 16
+  /// bytes of the SHA-256 of "parcel.tag.v1", the owner and the name, separated by
+  /// NUL bytes. Computed with `printf 'parcel.tag.v1\\0parcel-plugin\\0routes' | shasum -a 256`.
+  @Test func derivationMatchesTheOtherSDKs() {
+    #expect(Tag("routes", owner: "parcel-plugin").id == [
+        0x5d, 0x94, 0x2c, 0xd5, 0x71, 0xcb, 0xdb, 0x2c, 0x31, 0x5d, 0x7a, 0x3d, 0x96, 0xe1, 0xa6,
+        0xd9,
+      ])
+  }
+
+  @Test func namesAreNamespacedByTheOwner() {
+    #expect(Tag("bc", owner: "a") != Tag("c", owner: "ab"))
+    #expect(Tag("route") == Tag("route", owner: "ParcelPluginTests"))
+    #expect(Tag("route", fileID: "PluginA/A.swift") == Tag("route", fileID: "PluginA/B.swift"))
+    #expect(Tag("route", fileID: "PluginA/A.swift") != Tag("route", fileID: "PluginB/A.swift"))
+  }
+}
+
+@Suite struct LinkedCodeTests {
+  private func text(_ text: String) -> [UInt8] {
+    [0, UInt8(text.utf8.count), 0, 0, 0] + Array(text.utf8)
+  }
+
+  @Test func encodesTextAsOnePart() {
+    var code = LinkedCode()
+    #expect(code.encoded == [])
+    code.write("let é = ")
+    code += "\(1 + 1)"
+    code.append(";")
+    print("exports.a = 1;", to: &code)
+    #expect(code.encoded == text("let é = 2;exports.a = 1;\n"))
+    let string = "a"
+    #expect(LinkedCode(string).encoded == text("a"))
+  }
+
+  @Test func encodesReferences() {
+    let code: LinkedCode =
+      "a\(require: 1)b\(assetID: 0x0102_0304)\(bundleName: 2)\(bundleURL: 3)c"
+    let expected: [[UInt8]] = [
+      text("a"), [1, 1, 0, 0, 0], text("b"), [2, 4, 3, 2, 1], [3, 2, 0, 0, 0, 0, 0, 0, 0],
+      [4, 3, 0, 0, 0, 0, 0, 0, 0], text("c"),
+    ]
+    #expect(code.encoded == Array(expected.joined()))
+  }
+
+  @Test func encodesImportMaps() {
+    let code: LinkedCode = "\(importMap: [1, 2])"
+    #expect(
+      code.encoded == [5, 2, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0])
+    let empty: LinkedCode = "\(importMap: [])"
+    #expect(empty.encoded == [5, 0, 0, 0, 0])
+  }
+
+  @Test func encodesNestedQuotes() {
+    let inner: LinkedCode = "x\(assetID: 1)"
+    let outer: LinkedCode = "<\(quote: inner)>"
+    let code: LinkedCode = "f(\(quote: outer));"
+    let id: [UInt8] = [2, 1, 0, 0, 0]
+    let expected: [[UInt8]] = [
+      text("f("), [6], text("<"), [6], text("x"), id, [7], text(">"), [7], text(");"),
+    ]
+    #expect(code.encoded == Array(expected.joined()))
+  }
+
+  @Test func insertsOtherCode() {
+    let reference: LinkedCode = "\(require: 1).b"
+    let code = "a" + reference + " + \(reference)"
+    let expected: [[UInt8]] = [
+      text("a"), [1, 1, 0, 0, 0], text(".b"), text(" + "), [1, 1, 0, 0, 0], text(".b"),
+    ]
+    #expect(code.encoded == Array(expected.joined()))
+  }
+
+  /// Parcel reports a bundle that isn't in the graph; the SDK must not trap on one.
+  @Test func negativeBundlesReachParcel() {
+    let code: LinkedCode = "\(bundleURL: -1)"
+    #expect(code.encoded == [4] + Array(repeating: 0xff, count: 8))
   }
 }
 
@@ -236,5 +346,12 @@ import Testing
       ResolveResult.virtual("/a.js", pipeline: "url")
         == .file(ResolvedFile(path: "/a.js", pipeline: "url", isVirtual: true)))
     #expect(ResolveResult.file("/a.js") == .file(ResolvedFile(path: "/a.js", isVirtual: false)))
+    let tag = Tag("generated")
+    #expect(
+      ResolveResult.file("/a.js", code: .string("1;"), tags: [tag])
+        == .file(ResolvedFile(path: "/a.js", code: .string("1;"), tags: [tag])))
+    #expect(
+      ResolveResult.virtual("/a.js", tags: [tag])
+        == .file(ResolvedFile(path: "/a.js", isVirtual: true, tags: [tag])))
   }
 }
