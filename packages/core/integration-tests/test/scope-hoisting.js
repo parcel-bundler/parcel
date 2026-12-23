@@ -879,6 +879,25 @@ describe('scope hoisting', function () {
       assert.equal(await run(b), 123);
     });
 
+    it('runs an entry that is dynamically imported by an asset in the same bundle', async function () {
+      let b = await bundle(
+        path.join(
+          __dirname,
+          '/integration/scope-hoisting/es6/dynamic-import-entry/a.js',
+        ),
+        {targets: {main: {context: 'node', distDir}}},
+      );
+
+      let output;
+      await run(b, {
+        output(o) {
+          output = o;
+        },
+      });
+
+      assert.equal(await output, 2);
+    });
+
     it('supports named exports before the variable declaration', async function () {
       let b = await bundle(
         path.join(
