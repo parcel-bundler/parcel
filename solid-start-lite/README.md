@@ -165,7 +165,8 @@ Found along the way and left for later.
   environment's output runs there with `nodejs_compat`. A runtime without Node's APIs (or one whose
   packages need the `worker` or `workerd` export conditions) would.
 - **The JS transformer running twice.** Naming Parcel's JS transformer explicitly in a pipeline runs
-  it twice. The preset avoids it with `"..."`.
+  it twice if the glob doesn't match the JavaScript it outputs (e.g. `*.tsx`), or if `"..."` includes
+  it too. The preset avoids it with `"..."` alone.
 - **Defines and `declare`.** A target's defines aren't replaced where TypeScript declares the name
   (`declare const __DEV__: boolean`): it counts as a declared variable, which defines leave alone.
   `runtime/node.ts` uses `__SOLID_START_LITE_DEV__` undeclared instead.

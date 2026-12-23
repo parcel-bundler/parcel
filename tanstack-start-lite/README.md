@@ -14,11 +14,12 @@ is replaced.
   entries.
 - `app/`: a demo app: a home page with a loader, a `/posts` layout with a nested index and a dynamic
   `/posts/$postId` route, and `/todos`, with a mutation.
+- `tests/`: browser tests (Playwright) and build checks.
 
 The plugin is distributed as a preset, `plugin/parcelrc.json`, naming its plugins in each pipeline,
 so the app's whole `.parcelrc` is `{"extends": "tanstack-start-lite-plugin/parcelrc.json"}`. The
 app configures it as `tanstackStart({srcDirectory, router})` does with Vite, with the options it
-extends it with, which each of its plugins gets as its `config`:
+extends it with, which the preset gives to the plugins that use them with `configBindings`:
 
 ```json
 {
@@ -31,7 +32,9 @@ extends it with, which each of its plugins gets as its `config`:
 
 `srcDirectory` (`src`), and `router.routesDirectory` (`routes`) and `router.generatedRouteTree`
 (`routeTree.gen.ts`) in it, are supported.
-- `tests/`: browser tests (Playwright) and build checks.
+
+`react.compiler` turns on the React Compiler: `true`, or its options. It's an option of Parcel's own
+JS transformer (`reactCompiler`), which the preset gives it with `configBindings`.
 
 ## Status
 

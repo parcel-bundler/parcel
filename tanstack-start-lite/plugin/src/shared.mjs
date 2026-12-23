@@ -10,8 +10,8 @@ export function runtime(fs, name) {
 
 // The app's files are where the options say, as `tanstackStart({srcDirectory, router})` says with
 // Vite. The app gives them to the preset it extends, `{"plugin":
-// "tanstack-start-lite-plugin/parcelrc.json", "config": {...}}`, which gives them to each of its
-// plugins as their `config`.
+// "tanstack-start-lite-plugin/parcelrc.json", "config": {...}}`, whose `configBindings` give them
+// to the plugins that use them.
 
 /** The app's source directory: the `srcDirectory` option, `src` by default. */
 export function srcDir(options, config) {

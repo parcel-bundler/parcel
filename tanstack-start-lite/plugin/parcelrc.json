@@ -1,21 +1,22 @@
 {
   "extends": "@parcel/config-default",
-  "entryResolvers": [
-    "tanstack-start-lite-plugin/entry-resolver",
-    "..."
-  ],
+  "entryResolvers": ["tanstack-start-lite-plugin/entry-resolver", "..."],
   "resolvers": [
-    "tanstack-start-lite-plugin/resolver",
+    {
+      "plugin": "tanstack-start-lite-plugin/resolver",
+      "configBindings": {"/srcDirectory": "/srcDirectory", "/router": "/router"}
+    },
     "..."
   ],
   "transformers": {
     "*.{js,mjs,cjs,jsx,ts,tsx}": [
-      "tanstack-start-lite-plugin/transformer",
-      "..."
+      {
+        "plugin": "tanstack-start-lite-plugin/transformer",
+        "configBindings": {"/srcDirectory": "/srcDirectory", "/router": "/router"}
+      },
+      // Named rather than "...", to configure it with the app's options.
+      {"plugin": "@parcel/transformer-js", "configBindings": {"/reactCompiler": "/react/compiler"}}
     ]
   },
-  "linkers": [
-    "tanstack-start-lite-plugin/linker",
-    "..."
-  ]
+  "linkers": ["tanstack-start-lite-plugin/linker", "..."]
 }
