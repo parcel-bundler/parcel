@@ -1,3 +1,4 @@
+mod ambient;
 pub mod async_module;
 mod collect;
 mod comments;
@@ -26,6 +27,7 @@ use std::{
   sync::Arc,
 };
 
+use ambient::{ambient_values, unresolve};
 use collect::{Collect, import_namespace};
 pub use dependency_collector::{DependencyKind, dependency_collector};
 use env_replacer::*;
@@ -607,8 +609,13 @@ pub fn transform_to_ast(
 
           let global_mark = result.ast.global_mark;
           let unresolved_mark = result.ast.unresolved_mark;
+          module.mutate(&mut resolver(
+            unresolved_mark,
+            global_mark,
+            config.is_type_script(),
+          ));
+          let ambient_values = ambient_values(&module);
           module.mutate(&mut (
-            resolver(unresolved_mark, global_mark, config.is_type_script()),
             // Decorators can use type information, so must run before the TypeScript pass.
             Optional::new(
               decorators::decorators(decorators::Config {
@@ -639,6 +646,7 @@ pub fn transform_to_ast(
               config.is_type_script() && !config.is_jsx(),
             ),
           ));
+          unresolve(&mut module, ambient_values, unresolved_mark);
 
           let mut is_module = module.is_module();
           // If it's a script, convert into module. This needs to happen after
@@ -1446,5 +1454,46 @@ mod tests {
         .iter()
         .all(|context| *context != SyntaxContext::empty())
     );
+  }
+
+  #[test]
+  fn typescript_ambient_values_are_global() {
+    let dependencies = |asset_type: &AssetType, code: &str| -> Vec<String> {
+      let result = transform_to_ast(
+        Config {
+          filename: PathId::new(Path::new("index.ts")),
+          project_root: PathId::new(Path::new("/")),
+          code: code.as_bytes().to_vec(),
+          asset_type: asset_type.clone(),
+          env: HashMap::from([("NODE_ENV".into(), "test".into())]),
+          ..Default::default()
+        },
+        &parcel_core::MemoryFileSystem::new(),
+        None,
+      )
+      .unwrap();
+      let dependencies = result.dependencies.iter();
+      dependencies.map(|dep| dep.specifier.to_string()).collect()
+    };
+
+    for asset_type in [AssetType::Ts, AssetType::Tsx] {
+      for code in [
+        "declare function require(x: string): any; output = require('./a');",
+        "declare const require: any; output = require('./a');",
+        "declare const require: any; export default require('./a');",
+        "declare const process: any; output = require(process.env.NODE_ENV === 'test' ? './a' : './b');",
+      ] {
+        assert_eq!(dependencies(&asset_type, code), ["./a"], "{code}");
+      }
+
+      // These refer to something that exists at runtime.
+      for code in [
+        "function require(x: string) {} output = require('./a');",
+        "declare const require: any; output = (require: any) => require('./a');",
+        "declare function require(x: string): any; namespace require { export let a = 1; } require('./a');",
+      ] {
+        assert!(dependencies(&asset_type, code).is_empty(), "{code}");
+      }
+    }
   }
 }
