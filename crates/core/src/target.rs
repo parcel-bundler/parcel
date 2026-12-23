@@ -1007,6 +1007,27 @@ impl Environment {
   }
 }
 
+/// The name it's configured by, which `Environment::try_from` parses.
+impl std::fmt::Display for Environment {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    use Environment::*;
+    f.write_str(match self {
+      Browser => "browser",
+      WebWorker => "web-worker",
+      ServiceWorker => "service-worker",
+      Worklet => "worklet",
+      Node => "node",
+      ElectronMain => "electron-main",
+      ElectronRenderer => "electron-renderer",
+      ReactClient => "react-client",
+      ReactServer => "react-server",
+      Bun => "bun",
+      Deno => "deno",
+      Workerd => "workerd",
+    })
+  }
+}
+
 impl TryFrom<&str> for Environment {
   type Error = Diagnostic;
   fn try_from(value: &str) -> Result<Self, Self::Error> {

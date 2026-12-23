@@ -21,8 +21,8 @@ use std::{
 use rayon::prelude::*;
 
 use crate::{
-  Asset, AssetIndex, BundleGraph, BundleGraphDependencyResolution, CodeFrame, Dependency,
-  Diagnostic, DiagnosticList, ImportType, ParcelOptions,
+  Asset, AssetIndex, AssetType, BundleGraph, BundleGraphDependencyResolution, CodeFrame,
+  Dependency, Diagnostic, DiagnosticList, EnvironmentFlags, ImportType, ParcelOptions,
 };
 
 /// Decides what importers see for the dependencies it links, and what runs before bundles' entries.
@@ -475,11 +475,17 @@ pub(crate) fn link(
             target: bundle_graph.asset_graph.asset(target_index),
             bundle_index,
           };
+          let mut linked = None;
           for linker in linkers {
-            if let Some(module) = linker.link(&dependency, bundle_graph, options)? {
-              links.push((dependency_index as u32, Arc::new(module)));
+            linked = linker.link(&dependency, bundle_graph, options)?;
+            if linked.is_some() {
               break;
             }
+          }
+          if let Some(module) = linked {
+            links.push((dependency_index as u32, Arc::new(module)));
+          } else if needs_linker(&dependency) {
+            return Err(not_linked(&dependency).into());
           }
         }
         Ok((!links.is_empty()).then(|| (importer_index, links.into_boxed_slice())))
@@ -529,6 +535,43 @@ pub(crate) fn link(
     return Err(DiagnosticList(errors));
   }
   Ok(table)
+}
+
+/// Whether nothing but a linker can give the importer what the dependency evaluates to: code built
+/// for an environment that can't run in the importer's. Libraries leave the import, with its `env`
+/// attribute, for whatever builds the app.
+fn needs_linker(dependency: &LinkDependency) -> bool {
+  let importer = &dependency.importer.target;
+  dependency.dependency.import_type == ImportType::JavaScript
+    && dependency.importer.ty == AssetType::Js
+    && !importer.flags.contains(EnvironmentFlags::IS_LIBRARY)
+    && !dependency
+      .dependency
+      .target
+      .environment
+      .runs_in(importer.environment)
+}
+
+/// The error for a dependency that needs a linker (see `needs_linker`) and that none linked.
+fn not_linked(dependency: &LinkDependency) -> Diagnostic {
+  Diagnostic {
+    code_frames: dependency
+      .dependency
+      .loc
+      .iter()
+      .map(|loc| CodeFrame::from_loc(loc, None))
+      .collect(),
+    hints: vec![
+      "Import it with `type: 'assets'` for the files that load it in a page, or `type: 'url'` for its URL. If a framework handles this import, check that its linker is in .parcelrc.".into(),
+    ],
+    ..Diagnostic::from_message(format!(
+      "'{}' is built for the {} environment, so {}, which runs in the {} environment, can't import it",
+      dependency.dependency.specifier,
+      dependency.dependency.target.environment,
+      dependency.importer.loc.url,
+      dependency.importer.target.environment,
+    ))
+  }
 }
 
 /// The error for a dependency resolved as linked that no linker generated.
