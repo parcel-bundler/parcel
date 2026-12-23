@@ -81,8 +81,7 @@ name the plugin by its package name, as users will:
 A plugin that needs several plugin types, such as a framework's, can ship a preset: a config in
 its package naming its plugins in each pipeline, which apps extend. A preset names its own plugins
 by its package's name, or by relative paths. An app configures a preset as it configures a plugin,
-with `config`, which each of those plugins gets over the config its entry gives it (other packages'
-plugins in the preset don't):
+with `config`:
 
 ```json
 {
@@ -92,6 +91,23 @@ plugins in the preset don't):
   }
 }
 ```
+
+The preset says which options each of its entries gets, whether they name its own plugins, other
+packages' or a preset it extends, with `configBindings`. Each one sets a field of the entry's config
+from an option, both as [JSON Pointers](https://www.rfc-editor.org/rfc/rfc6901), so they may be
+nested or have different names. `config` has the defaults, for options the app doesn't give:
+
+```json
+{
+  "plugin": "@parcel/transformer-js",
+  "config": { "inlineFS": false },
+  "configBindings": { "/reactCompiler": "/react/compiler" }
+}
+```
+
+The empty pointer is the whole value: `{ "": "" }` gives a plugin all of the options. Without
+`configBindings`, it gets none. An entry can't configure a plugin that `"..."` includes, so name the plugin instead of `"..."`, with a glob that also matches the type it outputs
+(`*.{js,tsx}`, not `*.tsx`). Otherwise the default pipeline runs it again.
 
 To publish, build for every platform with the reusable workflow described in
 [.github/scripts/native-plugin](https://github.com/parcel-bundler/parcel/blob/v3/.github/scripts/native-plugin/README.md),

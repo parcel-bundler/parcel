@@ -44,7 +44,7 @@ fn files(parcelrc: &str) -> Vec<(&'static str, String)> {
         "extends": "@parcel/config-default",
         "transformers": {
           "*.js": [
-            {"plugin": "parcel-preset-framework/transformer", "config": {"glob": "*.js", "routes": "src/routes"}},
+            {"plugin": "parcel-preset-framework/transformer", "config": {"glob": "*.js", "routes": "src/routes"}, "configBindings": {"/routes": "/routes", "/prerender": "/prerender"}},
             "./local.js",
             "parcel-transformer-other",
             "..."
@@ -65,8 +65,28 @@ fn files(parcelrc: &str) -> Vec<(&'static str, String)> {
 
 /// Builds `/project/index.js` with `parcelrc`, returning the output.
 fn build(parcelrc: &str) -> Result<String, DiagnosticList> {
+  build_with(parcelrc, "{}")
+}
+
+/// Builds with `wrapper` as the config of another preset, `parcel-preset-wrapper`.
+fn build_with(parcelrc: &str, wrapper: &str) -> Result<String, DiagnosticList> {
   let input = Arc::new(MemoryFileSystem::new());
-  for (file, code) in files(parcelrc) {
+  let mut files = files(parcelrc);
+  files.extend([
+    (
+      "node_modules/parcel-preset-wrapper/package.json",
+      r#"{"name": "parcel-preset-wrapper", "version": "1.0.0", "exports": {"./*": "./*"}}"#.into(),
+    ),
+    (
+      "node_modules/parcel-preset-wrapper/parcelrc.json",
+      wrapper.into(),
+    ),
+    (
+      "node_modules/parcel-preset-wrapper/own.js",
+      transformer("own"),
+    ),
+  ]);
+  for (file, code) in files {
     let path = Path::new("/project").join(file);
     input
       .create_dir_all(path_id(path.parent().unwrap()))
@@ -114,7 +134,7 @@ fn comments(output: &str) -> Vec<&str> {
 }
 
 #[test]
-fn a_preset_s_own_plugins_get_the_options_it_is_extended_with() {
+fn a_preset_s_plugins_only_get_the_options_bound_to_them() {
   let output = build(
     r#"{"extends": {"plugin": "parcel-preset-framework/parcelrc", "config": {"routes": "app/routes", "prerender": true}}}"#,
   )
@@ -124,8 +144,8 @@ fn a_preset_s_own_plugins_get_the_options_it_is_extended_with() {
     [
       // Over the entry's own config.
       r#"own: {"glob":"*.js","routes":"app/routes","prerender":true}"#,
-      r#"local: {"routes":"app/routes","prerender":true}"#,
-      // Another package's plugin, which the preset names, doesn't.
+      // Even one from the preset's own package.
+      "local: null",
       "other: null",
     ]
   );
@@ -142,4 +162,119 @@ fn a_preset_extended_without_options_gives_its_entries_configs() {
       "other: null",
     ]
   );
+}
+
+const OTHER: &str = r#"{
+  "extends": "@parcel/config-default",
+  "transformers": {
+    "*.js": [
+      {
+        "plugin": "parcel-transformer-other",
+        "config": {"literal": "/level", "level": "default", "nested": {"kept": 1}},
+        "configBindings": {"/level": "/level", "/nested/value": "/a~1b/0", "/new/field": "/flag"}
+      },
+      "..."
+    ]
+  }
+}"#;
+
+#[test]
+fn bindings_give_options_to_another_package_s_plugin() {
+  let output = build_with(
+    r#"{"extends": {"plugin": "parcel-preset-wrapper/parcelrc.json", "config": {"level": "high", "a/b": ["first"], "flag": false, "unbound": 1}}}"#,
+    OTHER,
+  )
+  .unwrap();
+  assert_eq!(
+    comments(&output),
+    [
+      r#"other: {"literal":"/level","level":"high","nested":{"kept":1,"value":"first"},"new":{"field":false}}"#
+    ]
+  );
+}
+
+#[test]
+fn a_binding_to_a_missing_option_keeps_the_default() {
+  let expected = r#"other: {"literal":"/level","level":"default","nested":{"kept":1}}"#;
+  for parcelrc in [
+    r#"{"extends": "parcel-preset-wrapper/parcelrc.json"}"#,
+    r#"{"extends": {"plugin": "parcel-preset-wrapper/parcelrc.json", "config": {}}}"#,
+  ] {
+    assert_eq!(comments(&build_with(parcelrc, OTHER).unwrap()), [expected]);
+  }
+}
+
+#[test]
+fn a_preset_binds_options_of_a_preset_it_extends() {
+  let output = build_with(
+    r#"{"extends": {"plugin": "parcel-preset-wrapper/parcelrc.json", "config": {"app": {"dir": "pages"}}}}"#,
+    r#"{
+      "extends": {
+        "plugin": "parcel-preset-framework/parcelrc",
+        "config": {"prerender": true},
+        "configBindings": {"/routes": "/app/dir"}
+      }
+    }"#,
+  )
+  .unwrap();
+  assert_eq!(
+    comments(&output),
+    [
+      r#"own: {"glob":"*.js","routes":"pages","prerender":true}"#,
+      "local: null",
+      "other: null",
+    ]
+  );
+}
+
+#[test]
+fn a_binding_can_give_a_plugin_all_of_the_options() {
+  let build = |bindings: &str| {
+    let wrapper = format!(
+      r#"{{
+        "extends": "@parcel/config-default",
+        "transformers": {{"*.js": [{{"plugin": "./own.js", "configBindings": {bindings}}}, "..."]}}
+      }}"#
+    );
+    build_with(
+      r#"{"extends": {"plugin": "parcel-preset-wrapper/parcelrc.json", "config": {"a": 1, "b": 2}}}"#,
+      &wrapper,
+    )
+    .unwrap()
+  };
+  assert_eq!(
+    comments(&build(r#"{"/only": "/a"}"#)),
+    [r#"own: {"only":1}"#]
+  );
+  assert_eq!(comments(&build(r#"{"": ""}"#)), [r#"own: {"a":1,"b":2}"#]);
+}
+
+#[test]
+fn invalid_bindings_are_errors() {
+  for (binding, message) in [
+    (
+      r#""level": "/level""#,
+      r#"Invalid binding "level" in `configBindings` of parcel-transformer-other: expected a JSON Pointer, e.g. "/level""#,
+    ),
+    (
+      r#""/name/field": "/level""#,
+      r#"Cannot bind "/name/field": `config` has no such field"#,
+    ),
+  ] {
+    let wrapper = format!(
+      r#"{{
+        "extends": "@parcel/config-default",
+        "transformers": {{
+          "*.js": [{{"plugin": "parcel-transformer-other", "config": {{"name": "x"}}, "configBindings": {{{binding}}}}}, "..."]
+        }}
+      }}"#
+    );
+    let errors = build_with(
+      r#"{"extends": {"plugin": "parcel-preset-wrapper/parcelrc.json", "config": {"level": 1}}}"#,
+      &wrapper,
+    )
+    .unwrap_err();
+    assert_eq!(errors.0.len(), 1);
+    assert_eq!(errors.0[0].message, message);
+  }
 }

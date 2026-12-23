@@ -6,7 +6,7 @@ use std::{
 use parcel_core::{
   AssetType, CodeFrame, CodeHighlight, Diagnostic, DiagnosticList, DiagnosticSeverity, FileKind,
   FileSystem, JsonSourceLocationType, Linker, Namer, Optimizer, ParcelConfig, ParcelOptions,
-  PathId, PluginFactory, PresetOptions, Reporter, SourceUrl, Transformer, json_source_location,
+  PathId, PluginFactory, Reporter, SourceUrl, Transformer, json_source_location,
 };
 use parcel_css::{CssTransformer, StyleAttrTransformer};
 use parcel_html::{
@@ -241,15 +241,12 @@ impl PluginFactory for DefaultPluginFactory {
       return ParcelConfig::from_json(PathId::root(), include_bytes!("default-config.json"), self);
     }
 
-    // The package a preset comes from, whose plugins get the options the app gives it.
-    let mut package = None;
     if let Ok((Specifier::Package(module, _), _)) =
       Specifier::parse(specifier, SpecifierType::Esm, self.resolver.flags)
     {
-      if let Some((dir, plugin_package)) = self.read_plugin_package(&module, from) {
-        self.check_engines(PackageKind::Config, specifier, dir, &plugin_package)?;
+      if let Some((dir, package)) = self.read_plugin_package(&module, from) {
+        self.check_engines(PackageKind::Config, specifier, dir, &package)?;
       }
-      package = Some(module.to_string());
     }
 
     let resolved = self.resolver.resolve(
@@ -261,11 +258,7 @@ impl PluginFactory for DefaultPluginFactory {
     match resolved {
       Ok(resolution) => match resolution.resolution {
         Resolution::Path(path) => {
-          let preset = options.map(|options| PresetOptions {
-            package: package.as_deref(),
-            options,
-          });
-          return ParcelConfig::read_preset(&*self.fs, path, self, preset.as_ref());
+          return ParcelConfig::read_preset(&*self.fs, path, self, options);
         }
         _ => {}
       },
