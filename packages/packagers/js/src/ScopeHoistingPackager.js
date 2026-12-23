@@ -122,7 +122,10 @@ export class ScopeHoistingPackager {
     this.isAsyncBundle =
       this.bundleGraph.hasParentBundleOfType(this.bundle, 'js') &&
       !this.bundle.env.isIsolated() &&
-      this.bundle.bundleBehavior !== 'isolated';
+      this.bundle.bundleBehavior !== 'isolated' &&
+      // An entry bundle can also be loaded by a dynamic import of its entry asset.
+      // It must still run its main entry on load.
+      !this.bundleGraph.getEntryBundles().some(b => b.id === this.bundle.id);
 
     this.globalNames = GLOBALS_BY_CONTEXT[bundle.env.context];
   }
