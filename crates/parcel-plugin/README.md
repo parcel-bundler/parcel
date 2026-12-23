@@ -78,6 +78,21 @@ name the plugin by its package name, as users will:
 }
 ```
 
+A plugin that needs several plugin types, such as a framework's, can ship a preset: a config in
+its package naming its plugins in each pipeline, which apps extend. A preset names its own plugins
+by its package's name, or by relative paths. An app configures a preset as it configures a plugin,
+with `config`, which each of those plugins gets over the config its entry gives it (other packages'
+plugins in the preset don't):
+
+```json
+{
+  "extends": {
+    "plugin": "my-framework/parcelrc.json",
+    "config": { "routesDirectory": "app/routes" }
+  }
+}
+```
+
 To publish, build for every platform with the reusable workflow described in
 [.github/scripts/native-plugin](https://github.com/parcel-bundler/parcel/blob/v3/.github/scripts/native-plugin/README.md),
 which also publishes a package per platform and removes `devLibrary`.

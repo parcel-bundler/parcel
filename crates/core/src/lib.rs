@@ -228,7 +228,7 @@ impl Parcel {
       {
         ParcelConfig::read(&*options.input_fs, config_file, factory)?
       } else {
-        factory.config("@parcel/config-default", config_file)?
+        factory.config("@parcel/config-default", config_file, None)?
       },
     );
 

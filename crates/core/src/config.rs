@@ -30,8 +30,18 @@ impl ParcelConfig {
     path: PathId,
     factory: &dyn PluginFactory,
   ) -> Result<ParcelConfig, DiagnosticList> {
+    Self::read_preset(fs, path, factory, None)
+  }
+
+  /// Reads the config at `path`, extended with `preset`'s options, if any.
+  pub fn read_preset(
+    fs: &dyn FileSystem,
+    path: PathId,
+    factory: &dyn PluginFactory,
+    preset: Option<&PresetOptions>,
+  ) -> Result<ParcelConfig, DiagnosticList> {
     let content = fs.read(path)?;
-    Self::from_json(path, &content, factory)
+    Self::from_json_preset(path, &content, factory, preset)
   }
 
   pub fn from_json(
@@ -39,10 +49,56 @@ impl ParcelConfig {
     json: &[u8],
     factory: &dyn PluginFactory,
   ) -> Result<ParcelConfig, DiagnosticList> {
+    Self::from_json_preset(path, json, factory, None)
+  }
+
+  pub fn from_json_preset(
+    path: PathId,
+    json: &[u8],
+    factory: &dyn PluginFactory,
+    preset: Option<&PresetOptions>,
+  ) -> Result<ParcelConfig, DiagnosticList> {
     // Parsed as JSON5, as in Parcel 2, so that configs may have comments.
     let raw: RawParcelConfig = json5::from_str(std::str::from_utf8(json)?)
       .map_err(|err| Diagnostic::from(err).with_url(&SourceUrl::from_path(&path)))?;
-    raw.resolve(factory, path)
+    raw.resolve(factory, path, preset)
+  }
+}
+
+/// The options an app gives a config it extends, as `"extends": {"plugin": "preset", "config":
+/// {...options}}`: a
+/// framework's preset, naming its plugins in each pipeline, configured as a whole. Each of the
+/// preset's own plugins (from `package`, the preset's package, or a relative path) gets them, over
+/// the config its entry gives it. The other plugins it names, and the configs it extends, don't.
+pub struct PresetOptions<'a> {
+  pub package: Option<&'a str>,
+  pub options: &'a serde_json::Value,
+}
+
+impl PresetOptions<'_> {
+  /// The config for the preset's entry naming `plugin`, with `config`.
+  fn config_for(
+    &self,
+    plugin: &str,
+    config: Option<serde_json::Value>,
+  ) -> Option<serde_json::Value> {
+    let own = plugin.starts_with("./")
+      || plugin.starts_with("../")
+      || self.package.is_some_and(|package| {
+        plugin
+          .strip_prefix(package)
+          .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+      });
+    if !own {
+      return config;
+    }
+    match (config, self.options) {
+      (Some(serde_json::Value::Object(mut config)), serde_json::Value::Object(options)) => {
+        config.extend(options.clone());
+        Some(serde_json::Value::Object(config))
+      }
+      _ => Some(self.options.clone()),
+    }
   }
 }
 
@@ -359,8 +415,8 @@ struct RawParcelConfig {
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum ParcelConfigExtends {
-  String(String),
-  Array(Vec<String>),
+  One(PluginWithConfig),
+  Many(Vec<PluginWithConfig>),
 }
 
 #[derive(Default, Deserialize)]
@@ -372,7 +428,13 @@ struct RawPipeline(Vec<PluginWithConfig>);
 struct RawPipelineMap(IndexMap<String, RawPipeline>);
 
 pub trait PluginFactory {
-  fn config(&self, specifier: &str, from: PathId) -> Result<ParcelConfig, DiagnosticList>;
+  /// The config `specifier` names, extended from `from`, with the `options` the app gives it.
+  fn config(
+    &self,
+    specifier: &str,
+    from: PathId,
+    options: Option<&serde_json::Value>,
+  ) -> Result<ParcelConfig, DiagnosticList>;
   fn entry_resolver(
     &self,
     name: &str,
@@ -437,28 +499,39 @@ impl RawParcelConfig {
     self,
     factory: &dyn PluginFactory,
     from: PathId,
+    preset: Option<&PresetOptions>,
   ) -> Result<ParcelConfig, DiagnosticList> {
+    // A config to extend is named as a plugin is: `"preset"`, or `{"plugin": "preset", "config":
+    // {...options}}`.
     let extends = match self.extends {
       None => Vec::new(),
-      Some(ParcelConfigExtends::String(e)) => vec![factory.config(&e, from)?],
-      Some(ParcelConfigExtends::Array(a)) => a
-        .into_iter()
-        .map(|e| factory.config(&e, from))
-        .collect::<Result<_, DiagnosticList>>()?,
+      Some(ParcelConfigExtends::One(e)) => vec![e],
+      Some(ParcelConfigExtends::Many(a)) => a,
+    }
+    .into_iter()
+    .map(|e| match e {
+      PluginWithConfig::Plugin(e) => factory.config(&e, from, None),
+      PluginWithConfig::Config { plugin, config } => factory.config(&plugin, from, Some(&config)),
+    })
+    .collect::<Result<Vec<_>, DiagnosticList>>()?;
+    // The config the entry naming `name` gives its plugin, with the preset's options.
+    let config_for = |name: &str, config: Option<serde_json::Value>| match preset {
+      Some(preset) => preset.config_for(name, config),
+      None => config,
     };
 
     let mut transformers = self
       .transformers
       .unwrap_or_default()
-      .resolve(&|name, config| factory.transformer(name, config, from))?;
+      .resolve(&|name, config| factory.transformer(name, config_for(name, config), from))?;
 
     let mut optimizers = self
       .optimizers
       .unwrap_or_default()
-      .resolve(&|name, config| factory.optimizer(name, config, from))?;
+      .resolve(&|name, config| factory.optimizer(name, config_for(name, config), from))?;
 
     let bundler = if let Some(bundler) = self.bundler {
-      Some(bundler.resolve(&|name, config| factory.bundler(name, config, from))?)
+      Some(bundler.resolve(&|name, config| factory.bundler(name, config_for(name, config), from))?)
     } else {
       extends.get(0).map(|e| e.bundler.clone())
     }
@@ -481,27 +554,27 @@ impl RawParcelConfig {
 
     Ok(ParcelConfig {
       entry_resolvers: self.entry_resolvers.unwrap_or_default().resolve_extended(
-        &|name, config| factory.entry_resolver(name, config, from),
+        &|name, config| factory.entry_resolver(name, config_for(name, config), from),
         extended_entry_resolvers.into_iter(),
       )?,
       resolvers: self.resolvers.unwrap_or_default().resolve_extended(
-        &|name, config| factory.resolver(name, config, from),
+        &|name, config| factory.resolver(name, config_for(name, config), from),
         extended_resolvers.into_iter(),
       )?,
       transformers,
       bundler: bundler,
       namers: self.namers.unwrap_or_default().resolve_extended(
-        &|name, config| factory.namer(name, config, from),
+        &|name, config| factory.namer(name, config_for(name, config), from),
         extended_namers.into_iter(),
       )?,
       linkers: self.linkers.unwrap_or_default().resolve_extended(
-        &|name, config| factory.linker(name, config, from),
+        &|name, config| factory.linker(name, config_for(name, config), from),
         extended_linkers.into_iter(),
       )?,
       optimizers,
       compressors: Default::default(),
       reporters: self.reporters.unwrap_or_default().resolve_extended(
-        &|name, config| factory.reporter(name, config, from),
+        &|name, config| factory.reporter(name, config_for(name, config), from),
         extended_reporters.into_iter(),
       )?,
     })
