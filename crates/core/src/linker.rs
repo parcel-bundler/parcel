@@ -447,10 +447,10 @@ pub(crate) fn link(
             // Code that can't run in the importer's environment is in bundles of its own
             // environment, even when imported synchronously.
             BundleGraphDependencyResolution::Asset(target)
-              if !dependency
-                .target
-                .environment
-                .runs_in(importer.target.environment) =>
+              if dependency.crosses_environments(
+                importer.target.environment,
+                Some(&bundle_graph.asset_graph.asset(target).target),
+              ) =>
             {
               (
                 target,
@@ -545,11 +545,9 @@ fn needs_linker(dependency: &LinkDependency) -> bool {
   dependency.dependency.import_type == ImportType::JavaScript
     && dependency.importer.ty == AssetType::Js
     && !importer.flags.contains(EnvironmentFlags::IS_LIBRARY)
-    && !dependency
+    && dependency
       .dependency
-      .target
-      .environment
-      .runs_in(importer.environment)
+      .crosses_environments(importer.environment, Some(&dependency.target.target))
 }
 
 /// The error for a dependency that needs a linker (see `needs_linker`) and that none linked.

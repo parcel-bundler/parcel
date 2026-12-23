@@ -45,9 +45,21 @@ impl Dependency {
   /// it), in an environment that runs in the importer's (see `Environment::runs_in`). Otherwise the
   /// target is built as a root of its own that something else starts, e.g. browser code a server
   /// renders a script tag for.
-  pub fn is_loaded_by(&self, importer_environment: Environment) -> bool {
+  ///
+  /// `resolved` is the target of the asset it resolves to, if it's known, which can differ from the
+  /// one the dependency asks for (see [`Self::crosses_environments`]).
+  pub fn is_loaded_by(&self, importer: Environment, resolved: Option<&Target>) -> bool {
     !matches!(self.import_type, ImportType::None | ImportType::Assets)
-      && self.target.environment.runs_in(importer_environment)
+      && !self.crosses_environments(importer, resolved)
+  }
+
+  /// Whether the dependency asks for code in an environment that can't run in the importer's, and
+  /// resolves to some. What it resolves to matters too: a stylesheet or JSON file is moved to the
+  /// environment of the page that uses it, whichever the dependency asks for. E.g. a module
+  /// `"use client"` moves to the client depends on what macros emitted before for the server.
+  pub fn crosses_environments(&self, importer: Environment, resolved: Option<&Target>) -> bool {
+    !self.target.environment.runs_in(importer)
+      && resolved.is_none_or(|target| !target.environment.runs_in(importer))
   }
 
   /// Whether this is a static `import`/`export ... from` of a JS module, which the importer

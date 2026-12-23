@@ -816,7 +816,11 @@ fn finalize_import(
   // importer gets is up to a linker, so its names aren't resolved against the target's exports:
   // the whole target is requested, so that it's built, and the importer reads names from what the
   // dependency resolves to at runtime.
-  let crosses_runtime = !dep.is_loaded_by(environment);
+  let resolved = asset_nodes[resolved_node_index.index()].asset;
+  let crosses_runtime = !dep.is_loaded_by(
+    environment,
+    resolved.map(|index| &*assets[index.index()].target),
+  );
   let requested = resolve_symbol(
     &mut RequestSymbols {
       asset_nodes,
@@ -907,7 +911,12 @@ fn finalize_unneeded_import(
   let dep = &asset.dependencies[dep_index as usize];
   // Names imported from code the importer doesn't load aren't checked (see `finalize_import`).
   if let DependencyResolution::Asset(resolved_node_index) = dep.resolution
-    && dep.is_loaded_by(asset.target.environment)
+    && dep.is_loaded_by(
+      asset.target.environment,
+      asset_nodes[resolved_node_index.index()]
+        .asset
+        .map(|index| &*assets[index.index()].target),
+    )
   {
     let name = symbol.symbol.clone();
     let environment = asset.target.environment;

@@ -93,7 +93,12 @@ impl BundleRoots {
         // `with {env: 'browser'}`, or an `ImportType::None` dependency) is started by something
         // else, e.g. a script tag in a page the server renders. So it's a root that executes on
         // load, like an entry.
-        let crosses_runtime = !dep.is_loaded_by(asset_graph.asset(asset_index).target.environment);
+        let crosses_runtime = !dep.is_loaded_by(
+          asset_graph.asset(asset_index).target.environment,
+          asset_graph
+            .resolved_asset(dep)
+            .map(|(_, resolved)| &*resolved.target),
+        );
         if dep.bundle_behavior != BundleBehavior::None
           || dep.priority != Priority::Sync
           || crosses_runtime

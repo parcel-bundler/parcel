@@ -1,0 +1,29 @@
+{
+  "description": "CSS that macros emit in client components is bundled with the rest of the page's, though the macros ran before \"use client\" moved the components to the client",
+  "input": "index.jsx",
+  "skipNodeModules": true,
+  "bundles": [
+    {
+      "assets": [
+        "index.jsx"
+      ],
+      "context": "react-server"
+    },
+    {
+      "assets": [
+        "client.jsx",
+        "other.jsx"
+      ],
+      "context": "react-client",
+      "type": "js"
+    },
+    {
+      "assets": [
+        "client.jsx",
+        "other.jsx"
+      ],
+      "context": "react-client",
+      "type": "css"
+    }
+  ]
+}
