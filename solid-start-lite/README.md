@@ -9,7 +9,8 @@ environments.
   directly from Rust rather than through Node. Modules are compiled for server rendering in server
   environments, and for the DOM in browsers, both hydratable.
 - `app/`: an app built with it. `parcel build` builds the app's directory, which the plugin's entry
-  resolver resolves to the server entry (see below).
+  resolver resolves to the server entry (see below). The plugin is distributed as a preset,
+  `plugin/parcelrc.json`, naming it in each pipeline, so the app's whole `.parcelrc` extends it.
 
 ## Status
 
@@ -164,7 +165,7 @@ Found along the way and left for later.
   environment's output runs there with `nodejs_compat`. A runtime without Node's APIs (or one whose
   packages need the `worker` or `workerd` export conditions) would.
 - **The JS transformer running twice.** Naming Parcel's JS transformer explicitly in a pipeline runs
-  it twice. The app's `.parcelrc` avoids it with `"..."`.
+  it twice. The preset avoids it with `"..."`.
 - **Defines and `declare`.** A target's defines aren't replaced where TypeScript declares the name
   (`declare const __DEV__: boolean`): it counts as a declared variable, which defines leave alone.
   `runtime/node.ts` uses `__SOLID_START_LITE_DEV__` undeclared instead.

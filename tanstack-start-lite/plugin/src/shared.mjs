@@ -8,19 +8,27 @@ export function runtime(fs, name) {
   return fs.readFileSync(fileURLToPath(new URL(`../runtime/${name}`, import.meta.url)), 'utf8');
 }
 
-/** The app's source directory, as TanStack Start's `srcDirectory` defaults it. */
-export function srcDir(options) {
-  return path.join(options.projectRoot, 'src');
+// The app's files are where the options say, as `tanstackStart({srcDirectory, router})` says with
+// Vite. The app gives them to the preset it extends, `{"plugin":
+// "tanstack-start-lite-plugin/parcelrc.json", "config": {...}}`, which gives them to each of its
+// plugins as their `config`.
+
+/** The app's source directory: the `srcDirectory` option, `src` by default. */
+export function srcDir(options, config) {
+  return path.resolve(options.projectRoot, config?.srcDirectory ?? 'src');
 }
 
-/** The file routes, as Start's `router.routesDirectory` defaults it. */
-export function routesDir(options) {
-  return path.join(srcDir(options), 'routes');
+/** The file routes: the `router.routesDirectory` option, in `srcDir`, `routes` by default. */
+export function routesDir(options, config) {
+  return path.resolve(srcDir(options, config), config?.router?.routesDirectory ?? 'routes');
 }
 
-/** The route tree TanStack's generator writes, as Start's `router.generatedRouteTree` defaults it. */
-export function routeTreePath(options) {
-  return path.join(srcDir(options), 'routeTree.gen.ts');
+/**
+ * The route tree TanStack's generator writes: the `router.generatedRouteTree` option, in `srcDir`,
+ * `routeTree.gen.ts` by default.
+ */
+export function routeTreePath(options, config) {
+  return path.resolve(srcDir(options, config), config?.router?.generatedRouteTree ?? 'routeTree.gen.ts');
 }
 
 /** Specifiers of the modules the framework provides, as TanStack Start's packages import them. */

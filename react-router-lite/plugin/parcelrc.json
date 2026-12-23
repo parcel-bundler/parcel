@@ -1,0 +1,8 @@
+{
+  "extends": "@parcel/config-default",
+  "entryResolvers": ["react-router-lite-plugin", "..."],
+  "resolvers": ["react-router-lite-plugin", "./config.mjs", "..."],
+  "transformers": {
+    "*.{js,mjs,jsx,ts,tsx}": ["react-router-lite-plugin", "..."]
+  }
+}

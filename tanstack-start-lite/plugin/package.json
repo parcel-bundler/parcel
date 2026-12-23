@@ -11,7 +11,8 @@
     "./entry-resolver": "./src/entry-resolver.mjs",
     "./resolver": "./src/resolver.mjs",
     "./transformer": "./src/transformer.mjs",
-    "./linker": "./src/linker.mjs"
+    "./linker": "./src/linker.mjs",
+    "./parcelrc.json": "./parcelrc.json"
   },
   "dependencies": {
     "@babel/core": "7.29.7",

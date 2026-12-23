@@ -9,7 +9,9 @@ Parcel, to compare with `solid-start-lite`, which was designed for it.
 - `app/`: an app built with it, written as a React Router app would be for Vite: `app/root.tsx`,
   `app/routes.ts`, and route modules with `loader`, `action`, `meta`, `ErrorBoundary` and so on. It
   depends on `@react-router/dev` only for `@react-router/dev/routes` and its types. Vite isn't
-  installed (`.npmrc` skips `@react-router/dev`'s peer dependencies).
+  installed (`.npmrc` skips `@react-router/dev`'s peer dependencies). The plugin is distributed as
+  a preset, `plugin/parcelrc.json`, naming its plugins in each pipeline, so the app's whole
+  `.parcelrc` extends it. The app is configured with `react-router.config.ts`, as with Vite.
 - `tests/`: Playwright scripts for hydration, navigation, mutations and hot reloading, and a source
   map check.
 

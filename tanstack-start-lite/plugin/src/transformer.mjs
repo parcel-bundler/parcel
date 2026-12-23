@@ -42,19 +42,19 @@ import {
 } from './shared.mjs';
 
 export default new Transformer({
-  async transform({asset, options, resolve, fs: assetFs}) {
-    return time(options, asset, 'total', () => transform(asset, options, resolve, assetFs));
+  async transform({asset, options, config, resolve, fs: assetFs}) {
+    return time(options, asset, 'total', () => transform(asset, options, config, resolve, assetFs));
   },
 });
 
 /** Runs each of TanStack's compilers that applies to the asset (see the top of this file). */
-async function transform(asset, options, resolve, assetFs) {
+async function transform(asset, options, config, resolve, assetFs) {
   const isServer = asset.target.isServer();
   const query = new URLSearchParams(asset.url.split('?')[1] ?? '');
   const passes = new Passes(asset);
 
   // The resolver generates the route tree (see `route-tree.mjs`), which none of these apply to.
-  if (asset.filePath === routeTreePath(options)) {
+  if (asset.filePath === routeTreePath(options, config)) {
     return;
   }
 
@@ -63,7 +63,7 @@ async function transform(asset, options, resolve, assetFs) {
   }
 
   // Route modules are split in browsers. The server renders every route, so it gets them whole.
-  if (asset.isSource && !isServer && isRouteFile(asset.filePath, passes.code, options)) {
+  if (asset.isSource && !isServer && isRouteFile(asset.filePath, passes.code, options, config)) {
     await time(options, asset, 'splitRoute', () => splitRoute(asset, passes, query, options));
   }
 
@@ -133,8 +133,8 @@ class Passes {
 // --- Route code splitting ---
 
 /** Whether `filePath` is a route module: a file in the routes directory that creates a route. */
-function isRouteFile(filePath, code, options) {
-  const dir = routesDir(options);
+function isRouteFile(filePath, code, options, config) {
+  const dir = routesDir(options, config);
   if (!filePath.startsWith(dir + path.sep)) {
     return false;
   }

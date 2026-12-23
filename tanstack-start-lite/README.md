@@ -14,6 +14,23 @@ is replaced.
   entries.
 - `app/`: a demo app: a home page with a loader, a `/posts` layout with a nested index and a dynamic
   `/posts/$postId` route, and `/todos`, with a mutation.
+
+The plugin is distributed as a preset, `plugin/parcelrc.json`, naming its plugins in each pipeline,
+so the app's whole `.parcelrc` is `{"extends": "tanstack-start-lite-plugin/parcelrc.json"}`. The
+app configures it as `tanstackStart({srcDirectory, router})` does with Vite, with the options it
+extends it with, which each of its plugins gets as its `config`:
+
+```json
+{
+  "extends": {
+    "plugin": "tanstack-start-lite-plugin/parcelrc.json",
+    "config": {"router": {"routesDirectory": "pages"}}
+  }
+}
+```
+
+`srcDirectory` (`src`), and `router.routesDirectory` (`routes`) and `router.generatedRouteTree`
+(`routeTree.gen.ts`) in it, are supported.
 - `tests/`: browser tests (Playwright) and build checks.
 
 ## Status

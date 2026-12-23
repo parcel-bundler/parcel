@@ -11,7 +11,8 @@
     "./entry-resolver": "./src/entry-resolver.js",
     "./resolver": "./src/resolver.js",
     "./transformer": "./src/transformer.js",
-    "./linker": "./src/linker.js"
+    "./linker": "./src/linker.js",
+    "./parcelrc.json": "./parcelrc.json"
   },
   "scripts": {
     "build": "cd build && ../../../target/debug/parcel build"

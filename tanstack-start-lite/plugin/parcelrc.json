@@ -1,0 +1,21 @@
+{
+  "extends": "@parcel/config-default",
+  "entryResolvers": [
+    "tanstack-start-lite-plugin/entry-resolver",
+    "..."
+  ],
+  "resolvers": [
+    "tanstack-start-lite-plugin/resolver",
+    "..."
+  ],
+  "transformers": {
+    "*.{js,mjs,cjs,jsx,ts,tsx}": [
+      "tanstack-start-lite-plugin/transformer",
+      "..."
+    ]
+  },
+  "linkers": [
+    "tanstack-start-lite-plugin/linker",
+    "..."
+  ]
+}

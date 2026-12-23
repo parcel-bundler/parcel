@@ -10,8 +10,8 @@ import {buildRouteTreeFileFooterFromConfig} from '../node_modules/@tanstack/star
 import {js, routeTreePath, routesDir, srcDir, time} from './shared.mjs';
 
 /** The route tree's code, read with `assetFs`, the `fs` of the `load` call. */
-export async function loadRouteTree(asset, options, assetFs) {
-  let code = await time(options, asset, 'routeTree', () => generate(options, assetFs));
+export async function loadRouteTree(asset, options, config, assetFs) {
+  let code = await time(options, asset, 'routeTree', () => generate(options, config, assetFs));
   if (options.hmrOptions) {
     code += routeTreeHmr(code);
   }
@@ -72,18 +72,18 @@ function generatorFs(assetFs) {
  * for each call: each thread has its own JS runtime, and the files it reads are tracked by this
  * call, so nothing may be cached from an earlier one.
  */
-async function generate(options, assetFs) {
+async function generate(options, startConfig, assetFs) {
   const root = options.projectRoot;
-  const generatedRouteTree = routeTreePath(options);
+  const generatedRouteTree = routeTreePath(options, startConfig);
   // A new route file in the routes directory regenerates the tree.
-  assetFs.globSync('**/*', {cwd: routesDir(options)});
+  assetFs.globSync('**/*', {cwd: routesDir(options, startConfig)});
   const startFile = ['start.ts', 'start.tsx']
-    .map(name => path.join(srcDir(options), name))
+    .map(name => path.join(srcDir(options, startConfig), name))
     .find(file => assetFs.existsSync(file));
   const config = getConfig(
     {
       target: 'react',
-      routesDirectory: routesDir(options),
+      routesDirectory: routesDir(options, startConfig),
       generatedRouteTree,
       disableLogging: true,
       routeTreeFileFooter: () =>
@@ -93,7 +93,7 @@ async function generate(options, assetFs) {
             startConfig: {router: {}},
             resolvedStartConfig: {
               startFilePath: startFile,
-              routerFilePath: path.join(srcDir(options), 'router.tsx'),
+              routerFilePath: path.join(srcDir(options, startConfig), 'router.tsx'),
             },
           }),
           corePluginOpts: {framework: 'react'},

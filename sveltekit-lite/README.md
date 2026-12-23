@@ -11,7 +11,9 @@ the modules SvelteKit generates for a build come from its own generators.
   SvelteKit it calls (config, route manifest, code generators) into `lib/kit.js` with Parcel, so
   they load in QuickJS (see below).
 - `app/`: a SvelteKit app built with it. `parcel build` builds the app's directory, which the plugin
-  resolves to the server entry.
+  resolves to the server entry. The plugin is distributed as a preset, `plugin/parcelrc.json`,
+  naming its plugins in each pipeline, so the app's whole `.parcelrc` extends it. The app is
+  configured with `svelte.config.js`, as with Vite.
 - `tests/`: Playwright scripts that check hydration, navigation, form actions, hot reloading, the
   browser's bundles for a server-only secret, and source maps.
 
