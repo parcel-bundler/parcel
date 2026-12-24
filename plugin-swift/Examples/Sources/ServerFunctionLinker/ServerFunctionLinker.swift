@@ -1,4 +1,4 @@
-// A small framework: one plugin that is a transformer, a
+// A small framework: one plugin that is an entry resolver, a transformer, a
 // resolver and a linker, working together.
 //
 // - As a transformer (configured for `*.server.js`), it tags each module as a
@@ -10,6 +10,9 @@
 // - As a resolver, it resolves `virtual:pages` as generated, and generates it:
 //   the URLs of the bundles of every page, and the names of the server
 //   modules, which only the complete bundle graph knows.
+// - As an entry resolver, it resolves the project directory to the app's client
+//   entry, and a server entry, which it generates when the project doesn't have its
+//   own `server.js`.
 //
 //   swift build -c release --product ServerFunctionLinker
 //
@@ -17,6 +20,7 @@
 //
 //   {
 //     "extends": "@parcel/config-default",
+//     "entryResolvers": ["./libServerFunctionLinker.dylib", "..."],
 //     "resolvers": ["./libServerFunctionLinker.dylib", "..."],
 //     "transformers": {"*.server.js": ["./libServerFunctionLinker.dylib", "..."]},
 //     "linkers": ["./libServerFunctionLinker.dylib", "..."]
@@ -24,7 +28,7 @@
 
 import ParcelPlugin
 
-struct ServerFunctionLinker: Transformer, Resolver, Linker {
+struct ServerFunctionLinker: EntryResolver, Transformer, Resolver, Linker {
   /// The module listing every page's URL and every server module.
   static let pagesSpecifier = "virtual:pages"
 
@@ -32,6 +36,25 @@ struct ServerFunctionLinker: Transformer, Resolver, Linker {
   static let serverModule = Tag("server-module")
 
   init(config: NoConfig, context: InitContext) {}
+
+  // ── Entry resolver ───────────────────────────────────────────────────────
+
+  func resolveEntry(_ path: String, options: Options) async throws -> [EntryOptions]? {
+    // Through Parcel, so the checks are tracked: creating `server.js` resolves the
+    // entries again.
+    guard options.fileSystem.kind(of: path).contains(.directory) else { return nil }
+
+    let serverPath = "\(path)/server.js"
+    let hasServer = options.fileSystem.kind(of: serverPath).contains(.file)
+    return [
+      EntryOptions("\(path)/src/app.js", target: TargetOptions(.browser, publicURL: "/static/")),
+      EntryOptions(
+        serverPath,
+        target: TargetOptions(
+          .node, outputFormat: .commonJS, engines: Engines(node: Version(major: 18))),
+        code: hasServer ? nil : .string("module.exports = 'generated server';\n")),
+    ]
+  }
 
   // ── Transformer ──────────────────────────────────────────────────────────
 

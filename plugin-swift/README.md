@@ -1,6 +1,6 @@
 # Parcel plugin SDK for Swift
 
-Write native Parcel transformers, resolvers, namers, linkers,
+Write native Parcel transformers, resolvers, entry resolvers, namers, linkers,
 optimizers, and reporters in Swift. Plugins are dynamic libraries that Parcel loads through its C plugin ABI,
 just like plugins built with the Rust (`crates/parcel-plugin`) and Go
 (`plugin-go`) SDKs.
@@ -62,7 +62,7 @@ Then build it with `swift build -c release`, and add `.build/release/libTxtTrans
 }
 ```
 
-A plugin conforms to one or more of `Transformer`, `Resolver`,
+A plugin conforms to one or more of `Transformer`, `Resolver`, `EntryResolver`,
 `Namer`, `Linker`, `Optimizer`, and `Reporter`. Its `Config` is decoded from the plugin's options in
 the `.parcelrc` with `JSONDecoder`. A plugin without options declares
 `init(config: NoConfig, context: InitContext)`. `#parcelPlugin` exports the type, and must appear
@@ -77,6 +77,35 @@ asset content and async code. Parcel's integration tests build them all; see
 Several kinds of plugin work together to build a framework. The
 [ServerFunctionLinker example](Examples/Sources/ServerFunctionLinker) uses all of
 them in one plugin.
+
+### Entry resolvers
+
+An `EntryResolver` resolves an entry the build was given, such as the project
+directory, to the entries to build. Each has a target of its own, and `code` when the
+plugin generates it. What a `TargetOptions` leaves out is filled in as for any entry.
+Name it under `entryResolvers` in the `.parcelrc`.
+
+```swift
+struct Framework: EntryResolver {
+  init(config: NoConfig, context: InitContext) {}
+
+  func resolveEntry(_ path: String, options: Options) async throws -> [EntryOptions]? {
+    // `nil` leaves the entry to the next resolver.
+    guard options.fileSystem.kind(of: path).contains(.directory) else { return nil }
+    let server = "\(path)/server.js"
+    return [
+      EntryOptions("\(path)/src/app.js", target: TargetOptions(.browser, publicURL: "/static/")),
+      EntryOptions(
+        server,
+        target: TargetOptions(.node, outputFormat: .commonJS),
+        code: options.fileSystem.exists(server) ? nil : .string(defaultServer)),
+    ]
+  }
+}
+```
+
+`TargetOptions.environments` configures the targets of other environments the entry's
+code switches to, such as the browser target of a server entry's client components.
 
 ### Linkers
 

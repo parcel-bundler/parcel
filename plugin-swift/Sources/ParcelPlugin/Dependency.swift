@@ -229,13 +229,23 @@ public struct Target: Sendable {
   }
 }
 
-/// The minimum engine versions a ``Target`` supports. `nil` for an engine the
-/// target does not specify.
+/// The minimum engine versions a ``Target`` supports, or that an entry's
+/// ``TargetOptions`` asks for. `nil` for an engine the target does not specify.
 public struct Engines: Hashable, Sendable {
   public var browsers: Browsers
   public var electron: Version?
   public var node: Version?
   public var parcel: Version?
+
+  public init(
+    browsers: Browsers = Browsers(), electron: Version? = nil, node: Version? = nil,
+    parcel: Version? = nil
+  ) {
+    self.browsers = browsers
+    self.electron = electron
+    self.node = node
+    self.parcel = parcel
+  }
 
   init(_ raw: CParcelABI.Engines) {
     browsers = Browsers(
@@ -252,6 +262,22 @@ public struct Engines: Hashable, Sendable {
     node = Version(raw: raw.node)
     parcel = Version(raw: raw.parcel)
   }
+
+  /// Fills in `raw`, which is zeroed apart from its size.
+  func write(to raw: UnsafeMutablePointer<CParcelABI.Engines>) {
+    raw.pointee.android = browsers.android?.raw ?? 0
+    raw.pointee.chrome = browsers.chrome?.raw ?? 0
+    raw.pointee.edge = browsers.edge?.raw ?? 0
+    raw.pointee.firefox = browsers.firefox?.raw ?? 0
+    raw.pointee.ie = browsers.ie?.raw ?? 0
+    raw.pointee.ios_saf = browsers.iosSaf?.raw ?? 0
+    raw.pointee.opera = browsers.opera?.raw ?? 0
+    raw.pointee.safari = browsers.safari?.raw ?? 0
+    raw.pointee.samsung = browsers.samsung?.raw ?? 0
+    raw.pointee.electron = electron?.raw ?? 0
+    raw.pointee.node = node?.raw ?? 0
+    raw.pointee.parcel = parcel?.raw ?? 0
+  }
 }
 
 /// The minimum browser versions a ``Target`` supports, resolved from its
@@ -266,6 +292,22 @@ public struct Browsers: Hashable, Sendable {
   public var opera: Version?
   public var safari: Version?
   public var samsung: Version?
+
+  public init(
+    android: Version? = nil, chrome: Version? = nil, edge: Version? = nil,
+    firefox: Version? = nil, ie: Version? = nil, iosSaf: Version? = nil, opera: Version? = nil,
+    safari: Version? = nil, samsung: Version? = nil
+  ) {
+    self.android = android
+    self.chrome = chrome
+    self.edge = edge
+    self.firefox = firefox
+    self.ie = ie
+    self.iosSaf = iosSaf
+    self.opera = opera
+    self.safari = safari
+    self.samsung = samsung
+  }
 }
 
 /// A `major.minor` engine version. Versions order by major, then minor.
@@ -283,6 +325,9 @@ public struct Version: Hashable, Comparable, Sendable, CustomStringConvertible {
     guard raw != 0 else { return nil }
     self.init(major: UInt8(raw >> 8), minor: UInt8(raw & 0xff))
   }
+
+  /// The version packed as the ABI's `major << 8 | minor`.
+  var raw: UInt16 { UInt16(major) << 8 | UInt16(minor) }
 
   public static func < (lhs: Version, rhs: Version) -> Bool {
     (lhs.major, lhs.minor) < (rhs.major, rhs.minor)

@@ -557,3 +557,10 @@ fn test_swift_linker_plugin() {
     linker::check_linker(&dir.join(format!("ServerFunctionLinker.{LIB_EXT}")));
   }
 }
+
+#[test]
+fn test_swift_entry_resolver() {
+  if let Some(dir) = plugin_dir() {
+    linker::check_entry_resolver(&dir.join(format!("ServerFunctionLinker.{LIB_EXT}")));
+  }
+}
