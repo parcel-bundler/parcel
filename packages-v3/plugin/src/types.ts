@@ -243,6 +243,27 @@ export type SpecifierType = 'commonjs' | 'esm' | 'url' | 'custom';
 export type BundleBehavior = 'inline' | 'isolated';
 
 /**
+ * What an import with `type: 'assets'` evaluates to, e.g.
+ * `import assets from './client' with {type: 'assets', env: 'browser'}`: the files that load the
+ * imported module in a page, for a server to render tags for.
+ */
+export interface Assets {
+  /** The module's bundle, to load with a `<script>`. */
+  readonly scripts: ReadonlyArray<{readonly url: string; readonly type?: 'module'}>;
+  /**
+   * The other files it loads, to preload: the scripts its bundle needs, and the images and fonts its
+   * stylesheets use. ES module scripts have `type: 'module'`, for `<link rel="modulepreload">`.
+   */
+  readonly preloads: ReadonlyArray<{
+    readonly url: string;
+    readonly as: 'script' | 'image' | 'font';
+    readonly type?: 'module';
+  }>;
+  /** Its stylesheets, in cascade order. */
+  readonly styles: ReadonlyArray<{readonly url: string}>;
+}
+
+/**
  * How the resolved asset is used by the importing asset.
  *   - javascript: Imported as a JavaScript module.
  *   - stylesheet: Imported as a CSS stylesheet.
@@ -252,6 +273,9 @@ export type BundleBehavior = 'inline' | 'isolated';
  *   - none: Not imported: the file is built, as a bundle of its own in its environment, but the
  *       importer never loads it, and no linker is asked about it. E.g. to include a browser
  *       module's server functions in the server's build, with `env`.
+ *   - assets: The files that load the module in a page, for a server to render tags for (see
+ *       `Assets`). The importer never loads the module. In the importer's own environment, make
+ *       the dependency isolated so the module gets a bundle group of its own.
  */
 export type ImportType =
   | 'javascript'
@@ -259,7 +283,8 @@ export type ImportType =
   | 'url'
   | 'text'
   | 'bytes'
-  | 'none';
+  | 'none'
+  | 'assets';
 
 /** The package.json "exports" and "imports" conditions supported by Parcel. */
 export type PackageCondition =
