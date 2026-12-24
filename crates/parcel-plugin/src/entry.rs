@@ -216,6 +216,34 @@ pub unsafe fn resolve_entry<T: Plugin>(
 
 /// # Safety
 ///
+/// Called only as `parcel_plugin_generate_outputs`, with the arguments Parcel passed.
+pub unsafe fn generate_outputs<T: Plugin>(
+  path: *const u8,
+  path_len: usize,
+  raw_bundle_graph: u64,
+  raw_options: u64,
+  outputs: ffi::Outputs,
+  state: *mut c_void,
+  diagnostic: *mut c_void,
+) {
+  let diagnostic: *mut ffi::DiagnosticOptions = diagnostic.cast();
+  let bundle_graph = unsafe { BundleGraph::from_raw(raw_bundle_graph, raw_options) };
+  let options = unsafe { Options::from_raw(raw_options) };
+  let plugin = unsafe { &*(state as *const T) };
+  guard("generate_outputs", diagnostic, || {
+    let path = unsafe { std::slice::from_raw_parts(path, path_len) };
+    let path = std::str::from_utf8(path)
+      .map_err(|_| Diagnostic::new("Parcel passed an entry path that is not valid UTF-8"))?;
+    let path = std::path::Path::new(path);
+    for output in plugin.generate_outputs(path, &bundle_graph, &options)? {
+      output.add(outputs)?;
+    }
+    Ok(())
+  });
+}
+
+/// # Safety
+///
 /// Called only as `parcel_plugin_name`, with the arguments Parcel passed.
 pub unsafe fn name<T: Plugin>(
   raw_bundle_graph: u64,

@@ -351,6 +351,44 @@ impl EntryOptions {
   }
 }
 
+/// A file an entry resolver generates from the finished build, in
+/// [`Plugin::generate_outputs`](crate::Plugin::generate_outputs).
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutputFile {
+  /// The absolute path to write the file to.
+  pub path: PathBuf,
+  pub contents: Vec<u8>,
+}
+
+impl OutputFile {
+  pub fn new(path: impl Into<PathBuf>, contents: impl Into<Vec<u8>>) -> Self {
+    OutputFile {
+      path: path.into(),
+      contents: contents.into(),
+    }
+  }
+
+  pub(crate) fn add(&self, outputs: ffi::Outputs) -> Result<(), Diagnostic> {
+    let path = utf8_path(&self.path)?;
+    let added = unsafe {
+      crate::api::host!(outputs_add)(
+        outputs,
+        path.as_ptr(),
+        path.len(),
+        self.contents.as_ptr(),
+        self.contents.len(),
+      )
+    };
+    if !added {
+      return Err(Diagnostic::new(format!(
+        "Parcel could not write the generated file {}: its path must be absolute",
+        self.path.display()
+      )));
+    }
+    Ok(())
+  }
+}
+
 fn utf8_path(path: &Path) -> Result<&str, Diagnostic> {
   path
     .to_str()

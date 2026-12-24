@@ -1067,6 +1067,8 @@ const _: () = {
     [::std::mem::offset_of!(EntryOptions, dist_entry_len) - 48usize];
   ["Offset of field: EntryOptions::target"][::std::mem::offset_of!(EntryOptions, target) - 56usize];
 };
+#[doc = " Opaque handle to the files an entry resolver generates with `parcel_outputs_add()`. Valid until\n `parcel_plugin_generate_outputs()` returns."]
+pub type Outputs = u64;
 #[doc = " The host functions available to a plugin."]
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -1408,10 +1410,19 @@ pub struct ParcelApi {
     ::std::option::Option<unsafe extern "C" fn(dep: Dependency) -> usize>,
   pub dep_get_custom_condition:
     ::std::option::Option<unsafe extern "C" fn(buf: *mut Buffer, dep: Dependency, index: usize)>,
+  pub outputs_add: ::std::option::Option<
+    unsafe extern "C" fn(
+      outputs: Outputs,
+      path: *const u8,
+      path_len: usize,
+      contents: *const u8,
+      contents_len: usize,
+    ) -> bool,
+  >,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-  ["Size of ParcelApi"][::std::mem::size_of::<ParcelApi>() - 888usize];
+  ["Size of ParcelApi"][::std::mem::size_of::<ParcelApi>() - 896usize];
   ["Alignment of ParcelApi"][::std::mem::align_of::<ParcelApi>() - 8usize];
   ["Offset of field: ParcelApi::header"][::std::mem::offset_of!(ParcelApi, header) - 0usize];
   ["Offset of field: ParcelApi::asset_get_content"]
@@ -1631,6 +1642,8 @@ const _: () = {
     [::std::mem::offset_of!(ParcelApi, dep_get_custom_condition_count) - 872usize];
   ["Offset of field: ParcelApi::dep_get_custom_condition"]
     [::std::mem::offset_of!(ParcelApi, dep_get_custom_condition) - 880usize];
+  ["Offset of field: ParcelApi::outputs_add"]
+    [::std::mem::offset_of!(ParcelApi, outputs_add) - 888usize];
 };
 #[doc = " Result filled by an optimizer plugin's `parcel_plugin_optimize()`.\n The struct is zero-initialised by the host before the call, apart from `size`.\n Fill `contents` and optionally `source_map` using `parcel_buffer_write()` or\n `parcel_buffer_write_utf8()`, and only write fields that fit within `size`\n (`PARCEL_HAS_FIELD()` checks)."]
 #[repr(C)]

@@ -10,22 +10,23 @@ use std::{
 
 use libloading::{Library, Symbol};
 use parcel_core::{
-  Asset as CoreAsset, AssetRequest, AssetTag, AssetTags, AssetType, BufferContent, Content,
-  ContentWithSourceMap, Dependency as CoreDependency, DependencyResolution,
-  Diagnostic as CoreDiagnostic, DiagnosticList, Entry as CoreEntry, EntryResolver, FileContent,
-  GenerateDependency, GeneratedModule, LoadContent, LogLevel as CoreLogLevel, LogMessage,
-  ModuleGenerator, Optimizer, ParcelOptions, PathId, PluginContext, Reporter, ReporterEvent,
-  Resolver, SourceLocation, SourceUrl, Transformer,
+  Asset as CoreAsset, AssetRequest, AssetTag, AssetTags, AssetType, BufferContent,
+  BundleGraph as CoreBundleGraph, Content, ContentWithSourceMap, Dependency as CoreDependency,
+  DependencyResolution, Diagnostic as CoreDiagnostic, DiagnosticList, Entry as CoreEntry,
+  EntryResolver, FileContent, GenerateDependency, GeneratedModule, LoadContent,
+  LogLevel as CoreLogLevel, LogMessage, ModuleGenerator, Optimizer, OutputFile, ParcelOptions,
+  PathId, PluginContext, Reporter, ReporterEvent, Resolver, SourceLocation, SourceUrl, Transformer,
 };
 
 use crate::{
   Asset, AssetIndex, Buffer, Bundle, BundleGraph, Dependency, DiagnosticOptions, DiagnosticsRef,
   InitArgs, LoadArgs, OptionsContext, ParcelPluginDeinitFn, ParcelPluginGenerateFn,
-  ParcelPluginInit2Fn, ParcelPluginInitFn, ParcelPluginLinkEntryFn, ParcelPluginLinkFn,
-  ParcelPluginLoadFn, ParcelPluginNameFn, ParcelPluginOptimizeFn, ParcelPluginReportFn,
-  ParcelPluginResolveEntryFn, ParcelPluginResolveFn, ParcelPluginTransformFn,
-  diagnostics::DiagnosticsView, entry::EntriesContext, parcel_buffer_free, plugin_path,
-  read_cdiagnostic, trusted_str, trusted_utf8,
+  ParcelPluginGenerateOutputsFn, ParcelPluginInit2Fn, ParcelPluginInitFn, ParcelPluginLinkEntryFn,
+  ParcelPluginLinkFn, ParcelPluginLoadFn, ParcelPluginNameFn, ParcelPluginOptimizeFn,
+  ParcelPluginReportFn, ParcelPluginResolveEntryFn, ParcelPluginResolveFn, ParcelPluginTransformFn,
+  diagnostics::DiagnosticsView,
+  entry::{EntriesContext, OutputsContext},
+  parcel_buffer_free, plugin_path, read_cdiagnostic, trusted_str, trusted_utf8,
 };
 
 /// Result of a plugin's `parcel_plugin_init2()` (or `parcel_plugin_init()`).
@@ -265,6 +266,7 @@ pub(crate) struct EntryPoints {
   pub(crate) link_entry: Option<ParcelPluginLinkEntryFn>,
   pub(crate) generate: Option<ParcelPluginGenerateFn>,
   resolve_entry: Option<ParcelPluginResolveEntryFn>,
+  generate_outputs: Option<ParcelPluginGenerateOutputsFn>,
   deinit: Option<ParcelPluginDeinitFn>,
 }
 
@@ -286,6 +288,7 @@ impl EntryPoints {
       link_entry: get(lib, "parcel_plugin_link_entry"),
       generate: get(lib, "parcel_plugin_generate"),
       resolve_entry: get(lib, "parcel_plugin_resolve_entry"),
+      generate_outputs: get(lib, "parcel_plugin_generate_outputs"),
       deinit: get(lib, "parcel_plugin_deinit"),
     }
   }
@@ -760,6 +763,7 @@ impl CPlugin {
         link_entry: None,
         generate: None,
         resolve_entry: None,
+        generate_outputs: None,
         deinit: None,
       },
       state: ptr::null_mut(),
@@ -807,6 +811,36 @@ impl EntryResolver for CPlugin {
     }
     let entries = entries.entries.into_inner().unwrap();
     Ok(resolved.then_some(entries))
+  }
+
+  fn generate_outputs(
+    &self,
+    path: PathId,
+    bundle_graph: &CoreBundleGraph,
+    options: &ParcelOptions,
+  ) -> Result<Vec<OutputFile>, DiagnosticList> {
+    let Some(generate_outputs) = self.entry_points.generate_outputs else {
+      return Ok(Vec::new());
+    };
+    let fs = options.bundle_fs();
+    let plugin_context = PluginContext::new(options, &fs);
+    let context = OptionsContext::with_plugin(&plugin_context);
+    let outputs = OutputsContext::default();
+    let mut diagnostic = context.out_param();
+    let path = path.to_path_buf().to_string_lossy().into_owned();
+    generate_outputs(
+      path.as_ptr(),
+      path.len(),
+      bundle_graph as *const CoreBundleGraph as BundleGraph,
+      context.handle(),
+      outputs.handle(),
+      self.state,
+      &mut diagnostic,
+    );
+    if let Some(diagnostics) = self.read_diagnostic(&mut diagnostic, &context) {
+      return Err(diagnostics);
+    }
+    Ok(outputs.outputs.into_inner().unwrap())
   }
 }
 
