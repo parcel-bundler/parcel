@@ -299,6 +299,27 @@ pub struct ParcelApi {
     asset: AssetIndex,
     cursor: *mut u64,
   ) -> bool,
+  pub bundle_graph_get_next_used_export: unsafe extern "C" fn(
+    buf: *mut Buffer,
+    bundle_graph: BundleGraph,
+    asset: AssetIndex,
+    cursor: *mut u64,
+  ) -> bool,
+  pub bundle_graph_get_next_referenced_bundle: unsafe extern "C" fn(
+    referenced: *mut BundleIndex,
+    bundle_graph: BundleGraph,
+    bundle: BundleIndex,
+    cursor: *mut u64,
+  ) -> bool,
+  pub fs_glob: unsafe extern "C" fn(
+    buf: *mut Buffer,
+    options: Options,
+    pattern: *const u8,
+    pattern_len: usize,
+  ) -> IoStatus,
+  pub asset_has_tag: unsafe extern "C" fn(asset: AssetRef, tag: *const [u8; 16]) -> bool,
+  pub asset_add_tag: unsafe extern "C" fn(asset: Asset, tag: *const [u8; 16]),
+  pub asset_remove_tag: unsafe extern "C" fn(asset: Asset, tag: *const [u8; 16]),
 }
 
 /// The instance passed to every plugin. Const-initialized, so it is in the
@@ -402,6 +423,12 @@ pub static PARCEL_API: ParcelApi = ParcelApi {
   diagnostics_add_code_highlight: parcel_diagnostics_add_code_highlight,
   diagnostics_add_hint: parcel_diagnostics_add_hint,
   bundle_graph_get_next_resolved_dependency: parcel_bundle_graph_get_next_resolved_dependency,
+  bundle_graph_get_next_used_export: parcel_bundle_graph_get_next_used_export,
+  bundle_graph_get_next_referenced_bundle: parcel_bundle_graph_get_next_referenced_bundle,
+  fs_glob: parcel_fs_glob,
+  asset_has_tag: parcel_asset_has_tag,
+  asset_add_tag: parcel_asset_add_tag,
+  asset_remove_tag: parcel_asset_remove_tag,
 };
 
 #[cfg(test)]

@@ -29,6 +29,8 @@ pub enum Environment {
   PARCEL_ENV_REACT_SERVER = 8,
 }
 
+pub type EnvironmentFFI = u8;
+
 impl_enum_conversion! {
   CoreEnvironment => Environment {
     CoreEnvironment::Browser => Environment::PARCEL_ENV_BROWSER,
