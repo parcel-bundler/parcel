@@ -20,7 +20,6 @@ use crate::{
   runtime_modules::EsmHelpers,
   transformer::{
     Ast,
-    modules::wrap,
     utils::{is_unresolved, match_member_expr, match_property_name},
   },
 };
@@ -207,29 +206,38 @@ pub fn tree_shake<'a>(
       uses_relative_require: Cell::new(false),
     };
 
+    ast.program.visit_mut_with(&mut shake);
     if !minify {
-      ast.program.visit_mut_with(&mut shake);
       return shake.helpers;
     }
 
-    let module = std::mem::take(&mut ast.program);
-    let mut wrapper = wrap(module.body, &["module", "exports"], wrapper_ctxt);
-
-    // Visit the wrapper's children so its body is still treated as the module's top level.
-    wrapper.function.visit_mut_children_with(&mut shake);
+    let mut params = vec![
+      Ident::new("module".into(), DUMMY_SP, wrapper_ctxt).into(),
+      Ident::new("exports".into(), DUMMY_SP, wrapper_ctxt).into(),
+    ];
     if shake.uses_relative_require.get() {
-      wrapper
-        .function
-        .params
-        .push(shake.relative_require_ident().into());
+      params.push(shake.relative_require_ident().into());
     }
+    let module = std::mem::take(&mut ast.program);
+    let wrapper = Box::new(Function {
+      params,
+      body: Some(FunctionBody {
+        stmts: module
+          .body
+          .into_iter()
+          .map(ModuleItem::expect_stmt)
+          .collect(),
+        ..Default::default()
+      }),
+      ..Default::default()
+    });
 
     let program = swc_core::ecma::minifier::optimize(
       Program::Module(Module {
         body: vec![ModuleItem::ModuleDecl(ModuleDecl::ExportDefaultDecl(
           ExportDefaultDecl {
             span: DUMMY_SP,
-            decl: DefaultDecl::Fn(wrapper),
+            decl: DefaultDecl::Fn(wrapper.into()),
           },
         ))],
         ..Default::default()

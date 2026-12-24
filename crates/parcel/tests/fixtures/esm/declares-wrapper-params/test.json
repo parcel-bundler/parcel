@@ -9,5 +9,10 @@
     "input": "index.js",
     "options": {"mode": "production"},
     "output": "mine21"
+  },
+  {
+    "description": "renaming wrapper parameter conflicts preserves existing bindings, shorthand keys and nested function names",
+    "input": "collisions.js",
+    "output": {"value": "mine21", "module1": 1, "module": 2, "require": 3, "nested": "module"}
   }
 ]

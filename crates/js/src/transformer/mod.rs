@@ -6,7 +6,7 @@ mod env_replacer;
 mod fs;
 mod global_replacer;
 mod mdx;
-pub(crate) mod modules;
+mod modules;
 pub(crate) mod node_replacer;
 mod plugin;
 mod react_compiler;
@@ -50,7 +50,7 @@ use react_lazy::ReactLazy;
 pub use swc_core::ecma::preset_env::{Version, Versions};
 use swc_core::{
   common::{
-    BytePos, DUMMY_SP, FileName, Globals, Mark, SourceMap, SyntaxContext,
+    BytePos, FileName, Globals, Mark, SourceMap,
     comments::{Comment, Comments, SingleThreadedComments},
     errors::Handler,
     pass::Optional,
@@ -76,7 +76,7 @@ use swc_core::{
       proposal::decorators,
       react, typescript,
     },
-    visit::{FoldWith, VisitMutWith, VisitWith},
+    visit::{FoldWith, VisitMut, VisitMutWith, VisitWith},
   },
 };
 use typeof_replacer::*;
@@ -364,32 +364,15 @@ pub struct TransformAstResult {
 
 impl Ast {
   pub fn finalize(&mut self) {
+    self.finalize_with(hygiene);
+  }
+
+  fn finalize_with<V: VisitMut>(&mut self, hygiene: impl FnOnce() -> V) {
     swc_core::common::GLOBALS.set(&*self.globals, || {
       self
         .program
         .visit_mut_with(&mut (reserved_words(), hygiene(), fixer(Some(&self.comments))));
     });
-  }
-
-  /// Finalizes an ES module converted to CommonJS, whose code the packager will write in a function
-  /// with the parameters `module`, `exports` and `require`. ES modules may declare variables with
-  /// those names, so it's finalized within that function, which hygiene renames them to avoid, as
-  /// it does in minified output.
-  fn finalize_wrapped(&mut self) {
-    let ctxt = swc_core::common::GLOBALS.set(&*self.globals, || {
-      SyntaxContext::empty().apply_mark(self.unresolved_mark)
-    });
-    let wrapper = modules::wrap(
-      std::mem::take(&mut self.program.body),
-      &["module", "exports", "require"],
-      ctxt,
-    );
-    self.program.body = vec![ModuleItem::Stmt(Stmt::Expr(ExprStmt {
-      span: DUMMY_SP,
-      expr: Box::new(Expr::Fn(wrapper)),
-    }))];
-    self.finalize();
-    self.program.body = modules::unwrap(self.program.body.pop());
   }
 
   /// Generates code, and a source map if `source_maps` is set, whose `sources` are relative to
@@ -960,7 +943,9 @@ pub fn transform_to_ast(
           result.ast.comments = comments;
           if !config.minify() && !config.is_library() {
             if converted_esm {
-              result.ast.finalize_wrapped();
+              result
+                .ast
+                .finalize_with(|| modules::module_hygiene(global_mark));
             } else {
               result.ast.finalize();
             }

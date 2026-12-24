@@ -6,6 +6,10 @@ use swc_core::{
     ast::*,
     atoms::Atom as JsWord,
     preset_env::{Feature, Versions},
+    transforms::base::{
+      hygiene::Config as HygieneConfig,
+      rename::{Renamer, renamer},
+    },
     utils::stack_size::maybe_grow_default,
     visit::{VisitMut, VisitMutWith},
   },
@@ -48,36 +52,41 @@ pub fn esm2cjs(
   (visitor.helpers, visitor.prologue_len, visitor.is_esm)
 }
 
-/// The function the packager runs a CommonJS module in, with `params` in `ctxt`.
-pub(crate) fn wrap(body: Vec<ModuleItem>, params: &[&str], ctxt: SyntaxContext) -> FnExpr {
-  FnExpr {
-    ident: None,
-    function: Box::new(Function {
-      params: params
-        .iter()
-        .map(|&name| Ident::new(name.into(), DUMMY_SP, ctxt).into())
-        .collect(),
-      body: Some(FunctionBody {
-        stmts: body.into_iter().map(ModuleItem::expect_stmt).collect(),
-        ..Default::default()
-      }),
-      ..Default::default()
-    }),
-  }
+/// The packager adds the CommonJS wrapper as text in development. Reserve its parameters
+/// when naming top-level bindings in converted ES modules, even if no code refers to them.
+pub(super) fn module_hygiene(global_mark: Mark) -> impl VisitMut {
+  let top_level = SyntaxContext::empty().apply_mark(global_mark);
+  renamer(
+    HygieneConfig::hygiene_default(),
+    ModuleRenamer { top_level },
+  )
 }
 
-/// The body of the module `item`, a statement of the function [`wrap`] returned, has.
-pub(crate) fn unwrap(item: Option<ModuleItem>) -> Vec<ModuleItem> {
-  let Some(ModuleItem::Stmt(Stmt::Expr(mut stmt))) = item else {
-    unreachable!("a wrapped module is a function")
-  };
-  // The fixer adds parentheses, since a statement can't start with a function expression.
-  while let Expr::Paren(paren) = *stmt.expr {
-    stmt.expr = paren.expr;
+struct ModuleRenamer {
+  top_level: SyntaxContext,
+}
+
+impl Renamer for ModuleRenamer {
+  type Target = JsWord;
+  const MANGLE: bool = false;
+  const RESET_N: bool = true;
+
+  fn new_name_for(&self, (name, ctxt): &Id, n: &mut usize) -> JsWord {
+    // Follow SWC's hygiene suffixes, skipping the original name only for wrapper conflicts.
+    if *n == 0
+      && *ctxt == self.top_level
+      && matches!(name.as_ref(), "module" | "exports" | "require")
+    {
+      *n = 1;
+    }
+    let candidate = if *n == 0 {
+      name.clone()
+    } else {
+      format!("{name}{n}").into()
+    };
+    *n += 1;
+    candidate
   }
-  let body = stmt.expr.expect_fn_expr().function.body;
-  let stmts = body.map(|body| body.stmts).unwrap_or_default();
-  stmts.into_iter().map(ModuleItem::Stmt).collect()
 }
 
 struct Esm2Cjs {
