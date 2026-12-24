@@ -137,9 +137,12 @@ impl Namer for DefaultNamer {
     // When a build has both server and client bundles (e.g. React server components),
     // group them into separate folders. This allows users to easily pload them to
     // different places, and avoids exposing server code on public servers.
-    // Server entries stay in the dist dir.
+    // Server entries stay in the dist dir, and so do client bundles whose target was given a dist
+    // dir of its own (see `TargetOptions::environments`), apart from the entry's.
     let environments = bundle_graph.environments();
     let environment = BundleEnvironments::from(bundle.target.environment);
+    let shares_entry_dist_dir =
+      bundle.target.dist_dir == bundle.target.entry_targets.entry().dist_dir;
     let prefix = if bundle.target.flags.contains(EnvironmentFlags::IS_LIBRARY)
       || !(environments.has_client() && environments.has_server())
     {
@@ -150,6 +153,7 @@ impl Namer for DefaultNamer {
       bundle.target.dist_dir.child("server")
     } else if environment.intersects(BundleEnvironments::CLIENT)
       && !bundle.flags.contains(BundleFlags::ENTRY)
+      && shares_entry_dist_dir
     {
       bundle.target.dist_dir.child("client")
     } else {

@@ -18,7 +18,7 @@ use swc_core::{
   quote,
 };
 
-use crate::transformer::{Config, fold_member_expr_skip_prop, react_target, utils::*};
+use crate::transformer::{Config, fold_member_expr_skip_prop, utils::*};
 use parcel_core::{
   BundleBehavior, Dependency, DependencyFlags, DependencyResolution, Environment, ExportsCondition,
   ImportType, OutputFormat, Priority, SourceUrl, SpecifierType, Target,
@@ -443,9 +443,6 @@ impl<'a> DependencyCollector<'a> {
         dependency.target = self
           .config
           .dependency_target(&DependencyKind::Worklet, SourceType::Module);
-      }
-      Some(environment @ (Environment::ReactServer | Environment::ReactClient)) => {
-        dependency.target = react_target(&self.config.target, environment)
       }
       Some(Environment::WebWorker) => {
         dependency.target = self

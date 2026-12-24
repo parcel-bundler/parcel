@@ -1,0 +1,10 @@
+{
+  "description": "a JS entry resolver names its entry's bundle, and the client code's own dist directory holds its bundles directly, rather than in a `client` folder",
+  "options": {"config": ".parcelrc"},
+  "input": ".",
+  "bundles": [
+    {"assets": ["server.js"], "context": "node", "name": "app.js", "distDir": "dist"},
+    {"assets": ["client.js"], "context": "browser", "name": "client-f0e1ef62f863eaa1.js", "distDir": "dist/public"}
+  ],
+  "output": "string"
+}

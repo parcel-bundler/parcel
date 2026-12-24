@@ -7,29 +7,166 @@ use std::{
 use serde_json::Value;
 
 use crate::{
-  AssetNodeIndex, AssetType, BuildMode, BuildOptions, Diagnostic, Engines, Environment,
-  EnvironmentFlags, ExportsCondition, FileKind, FileSystem, IncludeNodeModules, OutputFormat,
-  PathId, SourceLocation, SourceType, SourceUrl, SubPath, Target, Version, is_glob,
+  AssetNodeIndex, AssetRequest, AssetType, BuildOptions, Content, DefaultTargetOptions, Diagnostic,
+  DiagnosticList, Engines, EntryTargets, Environment, EnvironmentFlags, ExportsCondition,
+  FileContent, FileKind, FileSystem, IncludeNodeModules, OutputFormat, ParcelOptions, PathId,
+  SourceLocation, SourceType, SourceUrl, SubPath, Target, TargetConfig, Version, is_glob,
 };
 
-#[derive(Debug, PartialEq, Eq, Hash, Clone)]
+/// An entry point of the build: a module built for a target, whose bundle the build outputs.
+#[derive(Debug, Clone)]
 pub struct Entry {
   pub url: SourceUrl,
   pub target: Arc<Target>,
   /// The full dist path requested for this entry's bundle (e.g. from a package.json `main`
   /// field), used in place of a namer-generated name.
   pub dist_entry: Option<PathId>,
+  /// The entry's contents, for an entry an entry resolver generates, e.g. a framework's default
+  /// entry when the project doesn't have its own. Its `url` then only names it: its type comes
+  /// from the extension, and imports in it resolve from its directory, but the file need not
+  /// exist. `None` reads the file at `url`.
+  pub content: Option<Arc<dyn Content>>,
   pub asset: Option<AssetNodeIndex>,
   pub loc: Option<SourceLocation>,
 }
 
+impl PartialEq for Entry {
+  fn eq(&self, other: &Self) -> bool {
+    self.url == other.url
+      && self.target == other.target
+      && self.dist_entry == other.dist_entry
+      && match (&self.content, &other.content) {
+        (Some(a), Some(b)) => a.eq(&**b),
+        (None, None) => true,
+        _ => false,
+      }
+      && self.asset == other.asset
+      && self.loc == other.loc
+  }
+}
+
+impl Eq for Entry {}
+
+impl Entry {
+  /// An entry for the file at `url`, built for `target`.
+  pub fn file(url: SourceUrl, target: Arc<Target>) -> Entry {
+    Entry {
+      url,
+      target,
+      dist_entry: None,
+      content: None,
+      asset: None,
+      loc: None,
+    }
+  }
+
+  /// Makes this an entry whose contents are `content` rather than the file at its url. See
+  /// [`Entry::content`].
+  pub fn with_content(mut self, content: Arc<dyn Content>) -> Entry {
+    self.content = Some(content);
+    self
+  }
+
+  /// Whether the entry is read from the file at its url, rather than generated.
+  pub fn is_file(&self) -> bool {
+    self.content.is_none()
+  }
+
+  /// The request for the entry's asset, whose file is read through `fs`.
+  pub fn request(&self, fs: &Arc<dyn FileSystem>) -> Result<AssetRequest, Diagnostic> {
+    Ok(AssetRequest {
+      loc: SourceLocation {
+        url: self.url.clone(),
+        start: Default::default(),
+        end: Default::default(),
+      },
+      ty: AssetType::from_url(&self.url),
+      content: match &self.content {
+        Some(content) => content.clone(),
+        None => Arc::new(FileContent::new(self.url.to_file_path()?, fs.clone())),
+      },
+      target: self.target.clone(),
+      pipeline: None,
+      // A placeholder: this only affects how importers of the entry resolve its symbols, and
+      // their requests carry the file's real side effects, which replace this one.
+      side_effects: true,
+      unique_key: None,
+      tags: Default::default(),
+    })
+  }
+}
+
+/// Resolves an entry the build was given, such as a CLI argument, to the entries to build and
+/// their targets, e.g. a framework resolving the project directory to its server and browser
+/// entries, generating either when the project doesn't have its own.
+pub trait EntryResolver: Send + Sync {
+  /// Resolves the entry at `path`, or returns `Ok(None)` to leave it to the next entry resolver.
+  /// Files read through `options.input_fs` are tracked: changing one resolves the entries again.
+  fn resolve(
+    &self,
+    path: PathId,
+    options: &ParcelOptions,
+  ) -> Result<Option<Vec<Entry>>, DiagnosticList>;
+}
+
+/// Resolves each of `specifiers` with the first of `resolvers` that resolves it, or with
+/// [`DefaultEntryResolver`] if there are none.
 pub fn resolve_entries(
-  entries: &Vec<String>,
+  paths: &[PathId],
+  resolvers: &[Arc<dyn EntryResolver>],
+  options: &ParcelOptions,
+) -> Result<Vec<Entry>, DiagnosticList> {
+  let default: [Arc<dyn EntryResolver>; 1];
+  let resolvers = if resolvers.is_empty() {
+    default = [Arc::new(DefaultEntryResolver)];
+    &default
+  } else {
+    resolvers
+  };
+
+  // Entries with equal targets share them.
+  let mut targets: HashSet<Arc<Target>> = HashSet::new();
+  let mut entries: Vec<Entry> = Vec::new();
+  for path in paths {
+    let mut resolved = None;
+    for resolver in resolvers {
+      resolved = resolver.resolve(*path, options)?;
+      if resolved.is_some() {
+        break;
+      }
+    }
+    let Some(resolved) = resolved else {
+      return Err(
+        Diagnostic::from_message(format!(
+          "No entry resolver resolved the entry \"{}\"",
+          path.to_path_buf().display()
+        ))
+        .into(),
+      );
+    };
+    for mut entry in resolved {
+      match targets.get(&entry.target) {
+        Some(target) => entry.target = target.clone(),
+        None => {
+          targets.insert(entry.target.clone());
+        }
+      }
+      if !entries.contains(&entry) {
+        entries.push(entry);
+      }
+    }
+  }
+  Ok(entries)
+}
+
+/// Expands entry globs to paths.
+pub fn expand_entries(
+  specifiers: &[String],
   options: &BuildOptions,
-) -> Result<(Vec<Entry>, PathId), Diagnostic> {
+) -> Result<Vec<PathId>, Diagnostic> {
   let cwd = options.cwd;
   let mut paths = Vec::new();
-  for entry in entries {
+  for entry in specifiers {
     let matches = options.input_fs.glob(entry, cwd);
     if matches.is_empty() {
       return Err(Diagnostic::from_message(format!(
@@ -40,41 +177,282 @@ pub fn resolve_entries(
     paths.extend(matches);
   }
 
-  let project_root = find_project_root(&*options.input_fs, &paths, cwd);
-  let should_optimize = options
-    .optimize
-    .unwrap_or(options.mode == BuildMode::Production);
+  Ok(paths)
+}
 
-  let mut entries = EntryResolver::new(should_optimize);
-  for path in paths {
+/// A target for an entry, as an entry resolver describes it: whatever it leaves unset is filled in
+/// as for any entry (see [`resolve_target`]).
+#[derive(Debug, Clone, Default)]
+pub struct TargetOptions {
+  pub environment: Environment,
+  /// Default: per the entry's extension (`.mjs`, `.cjs`), else ES modules for React clients, and
+  /// for servers per the package.json `type`.
+  pub output_format: Option<OutputFormat>,
+  pub source_type: Option<SourceType>,
+  /// For every kind of environment the entry's code switches to: browsers for browser code, and the
+  /// Electron or Node version otherwise. Default: from the nearest package.json's `engines` and
+  /// `browserslist`. Pass `Some(Engines::default())` for none.
+  pub engines: Option<Engines>,
+  /// Default: the build's `--dist-dir`, else `dist` in the project root.
+  pub dist_dir: Option<PathId>,
+  /// Default: the build's `--public-url`.
+  pub public_url: Option<String>,
+  pub include_node_modules: Option<IncludeNodeModules>,
+  /// Default: the build's `--optimize`, else in production mode.
+  pub should_optimize: Option<bool>,
+  pub is_library: bool,
+  /// The targets of other environments the entry's code switches to, e.g. the browser target of a
+  /// server entry's client components. What they leave unset is that of the target derived from
+  /// the entry's (see [`Target::with_environment`]), not filled in as for an entry. They can't set
+  /// `is_library` or `environments` of their own, nor configure the entry's environment, or one
+  /// twice.
+  pub environments: Vec<TargetOptions>,
+}
+
+/// The target `options` describes for the entry at `path`, with what it leaves unset filled in from
+/// the entry's package.json and the build's options.
+pub fn resolve_target(
+  path: PathId,
+  options: TargetOptions,
+  parcel_options: &ParcelOptions,
+) -> Result<Target, Diagnostic> {
+  let needs_package = options.output_format.is_none() || options.engines.is_none();
+  let pkg = needs_package
+    .then(|| find_package(path, &*parcel_options.input_fs))
+    .flatten();
+  let default_dist_dir = parcel_options
+    .default_target_options
+    .dist_dir
+    .unwrap_or_else(|| parcel_options.project_root.child("dist"));
+  resolve_target_in(
+    path,
+    options,
+    pkg.as_ref().map(|(_, pkg)| pkg),
+    default_dist_dir,
+    &parcel_options.default_target_options,
+  )
+}
+
+/// Like [`resolve_target`], for an entry of the package `pkg`, building into `default_dist_dir`
+/// unless the target says otherwise.
+fn resolve_target_in(
+  path: PathId,
+  options: TargetOptions,
+  pkg: Option<&Value>,
+  default_dist_dir: PathId,
+  defaults: &DefaultTargetOptions,
+) -> Result<Target, Diagnostic> {
+  let output_format = options
+    .output_format
+    .unwrap_or_else(|| default_output_format(path, options.environment, pkg));
+  let engines = match (options.engines, pkg) {
+    (Some(engines), _) => engines,
+    (None, Some(pkg)) => {
+      package_engines(pkg, pkg.get("engines"), options.environment, output_format)
+    }
+    (None, None) => Engines::default(),
+  };
+
+  let mut flags = EnvironmentFlags::empty();
+  flags.set(
+    EnvironmentFlags::SHOULD_OPTIMIZE,
+    options.should_optimize.unwrap_or(defaults.should_optimize),
+  );
+  flags.set(
+    EnvironmentFlags::MODULE_TYPE_EXTENSION,
+    matches!(path.extension(), Some("mjs" | "cjs")),
+  );
+  flags.set(EnvironmentFlags::IS_LIBRARY, options.is_library);
+
+  let entry = TargetConfig {
+    environment: options.environment,
+    output_format,
+    source_type: options.source_type.unwrap_or_default(),
+    engines,
+    flags,
+    include_node_modules: options.include_node_modules.unwrap_or_default(),
+    dist_dir: options.dist_dir.unwrap_or(default_dist_dir),
+    public_url: options
+      .public_url
+      .unwrap_or_else(|| defaults.public_url.clone()),
+    source_map: defaults.source_map.clone(),
+  };
+  let mut others: Vec<TargetConfig> = Vec::with_capacity(options.environments.len());
+  for other in options.environments {
+    let environment = other.environment;
+    if environment == entry.environment || others.iter().any(|t| t.environment == environment) {
+      return Err(Diagnostic::from_message(format!(
+        "The target of {:?} configures the {environment:?} environment twice",
+        path.to_path_buf()
+      )));
+    }
+    if other.is_library || !other.environments.is_empty() {
+      return Err(Diagnostic::from_message(format!(
+        "The {environment:?} target of {:?} can't set `isLibrary` or `environments`: the entry's \
+         target does",
+        path.to_path_buf()
+      )));
+    }
+    others.push(configure(entry.derive(environment), other));
+  }
+  Ok(EntryTargets::new(entry, others).entry_target())
+}
+
+/// The targets a package.json target configures for other environments its code switches to, in
+/// its `environments` object, keyed by environment, e.g.
+/// `"environments": {"browser": {"distDir": "./dist/browser"}}`. Each takes a target's options,
+/// other than `context`, and what it leaves out is that of the target derived from the parent
+/// target (see [`Target::with_environment`]).
+fn package_environments(
+  pkg: &Value,
+  pkg_dir: PathId,
+  target: &serde_json::Map<String, Value>,
+) -> Result<Vec<TargetOptions>, Diagnostic> {
+  let Some(environments) = target.get("environments") else {
+    return Ok(Vec::new());
+  };
+  let Some(environments) = environments.as_object() else {
+    return Err(Diagnostic::from_message(
+      "A package.json target's \"environments\" must be an object of targets, keyed by environment"
+        .into(),
+    ));
+  };
+  environments
+    .iter()
+    .map(|(environment, options)| {
+      let environment = Environment::try_from(environment.as_str())?;
+      let Some(options) = options.as_object() else {
+        return Err(Diagnostic::from_message(format!(
+          "The \"{environment:?}\" target in a package.json target's \"environments\" must be an \
+           object"
+        )));
+      };
+      let output_format = match options.get("outputFormat") {
+        Some(Value::String(format)) => Some(OutputFormat::try_from(format.as_str())?),
+        _ => None,
+      };
+      Ok(TargetOptions {
+        environment,
+        output_format,
+        engines: options.get("engines").map(|engines| {
+          // Browser code switched to is an ES module unless it says otherwise.
+          let format = output_format.unwrap_or(OutputFormat::Esmodule);
+          package_engines(pkg, Some(engines), environment, format)
+        }),
+        dist_dir: match options.get("distDir") {
+          Some(Value::String(dir)) => Some(pkg_dir.join(Path::new(dir))),
+          _ => None,
+        },
+        public_url: match options.get("publicUrl") {
+          Some(Value::String(url)) => Some(url.clone()),
+          _ => None,
+        },
+        include_node_modules: options
+          .get("includeNodeModules")
+          .and_then(|t| serde_json::from_value(t.clone()).ok()),
+        // As for the parent target, only turned off: otherwise it's the parent's.
+        should_optimize: matches!(options.get("optimize"), Some(Value::Bool(false)))
+          .then_some(false),
+        ..Default::default()
+      })
+    })
+    .collect()
+}
+
+/// `target` with what `options` sets.
+fn configure(mut target: TargetConfig, options: TargetOptions) -> TargetConfig {
+  if let Some(output_format) = options.output_format {
+    target.output_format = output_format;
+  }
+  if let Some(source_type) = options.source_type {
+    target.source_type = source_type;
+  }
+  if let Some(engines) = options.engines {
+    target.engines = engines;
+  }
+  if let Some(dist_dir) = options.dist_dir {
+    target.dist_dir = dist_dir;
+  }
+  if let Some(public_url) = options.public_url {
+    target.public_url = public_url;
+  }
+  if let Some(include_node_modules) = options.include_node_modules {
+    target.include_node_modules = include_node_modules;
+  }
+  if let Some(should_optimize) = options.should_optimize {
+    target
+      .flags
+      .set(EnvironmentFlags::SHOULD_OPTIMIZE, should_optimize);
+  }
+  target
+}
+
+/// The output format of an entry at `path` built for `environment`, when its target doesn't say.
+fn default_output_format(
+  path: PathId,
+  environment: Environment,
+  pkg: Option<&Value>,
+) -> OutputFormat {
+  match path.extension() {
+    Some("mjs") => OutputFormat::Esmodule,
+    Some("cjs") => OutputFormat::Commonjs,
+    _ => match environment {
+      Environment::ReactClient => OutputFormat::Esmodule,
+      // Node loads `.js` files in `"type": "module"` packages as ES modules, and others as
+      // CommonJS.
+      Environment::Node | Environment::ElectronMain | Environment::ReactServer => {
+        if pkg.and_then(|pkg| pkg.get("type")).and_then(Value::as_str) == Some("module") {
+          OutputFormat::Esmodule
+        } else {
+          OutputFormat::Commonjs
+        }
+      }
+      _ => OutputFormat::default(),
+    },
+  }
+}
+
+/// Parcel's own entry resolver: resolves a file, a glob of files, or a package directory, building
+/// files for the targets in their package.json, and a package for its targets' `source`s.
+pub struct DefaultEntryResolver;
+
+impl EntryResolver for DefaultEntryResolver {
+  fn resolve(
+    &self,
+    path: PathId,
+    options: &ParcelOptions,
+  ) -> Result<Option<Vec<Entry>>, DiagnosticList> {
+    let defaults = &options.default_target_options;
+    let mut entries = EntryCollector::new(defaults.should_optimize);
     if options.input_fs.kind(path).contains(FileKind::IS_DIR) {
-      entries.resolve_package_entries(&*options.input_fs, path, &project_root, options)?;
+      entries.resolve_package_entries(&*options.input_fs, path, &options.project_root, defaults)?;
     } else {
       let pkg = find_package(path, &*options.input_fs);
-      let dist_dir = options
+      let dist_dir = defaults
         .dist_dir
-        .unwrap_or_else(|| project_root.child("dist"));
+        .unwrap_or_else(|| options.project_root.child("dist"));
       entries.resolve_file_entry(
         path,
         pkg.as_ref().map(|(dir, pkg)| (*dir, pkg)),
         dist_dir,
-        options,
+        defaults,
       )?;
     }
-  }
 
-  Ok((entries.entries, project_root))
+    Ok(Some(entries.entries))
+  }
 }
 
-struct EntryResolver {
+/// Collects the entries the default entry resolver finds for one specifier.
+struct EntryCollector {
   entries: Vec<Entry>,
   targets: HashSet<Arc<Target>>,
   should_optimize: bool,
 }
 
-impl EntryResolver {
+impl EntryCollector {
   fn new(should_optimize: bool) -> Self {
-    EntryResolver {
+    EntryCollector {
       entries: Vec::new(),
       targets: HashSet::new(),
       should_optimize,
@@ -99,50 +477,26 @@ impl EntryResolver {
   }
 
   /// Adds an app entry for a file, building it for each target in its package.json, with
-  /// `dist_dir` as the default output directory. `pkg` is the package's directory and contents.
+  /// `default_dist_dir` as the default output directory. `pkg` is the package's directory and
+  /// contents. Anything a target leaves unset is filled in as for any entry (see
+  /// [`resolve_target`]).
   fn resolve_file_entry(
     &mut self,
     path: PathId,
     pkg: Option<(PathId, &Value)>,
-    dist_dir: PathId,
-    options: &BuildOptions,
+    default_dist_dir: PathId,
+    defaults: &DefaultTargetOptions,
   ) -> Result<(), Diagnostic> {
-    let mut flags = EnvironmentFlags::empty();
-    flags.set(EnvironmentFlags::SHOULD_OPTIMIZE, self.should_optimize);
-
-    let mut output_format = OutputFormat::default();
-    if let Some(ext) = path.extension() {
-      flags.set(
-        EnvironmentFlags::MODULE_TYPE_EXTENSION,
-        ext == "mjs" || ext == "cjs",
-      );
-      if ext == "mjs" {
-        output_format = OutputFormat::Esmodule;
-      } else if ext == "cjs" {
-        output_format = OutputFormat::Commonjs;
-      }
-    }
-
     let Some((pkg_dir, pkg)) = pkg else {
-      let env = self.target(Target {
-        environment: Environment::Browser,
-        engines: Default::default(),
-        flags,
-        output_format,
-        include_node_modules: Default::default(),
-        dist_dir,
-        source_map: options.source_map.clone(),
-        public_url: options.public_url.clone(),
-        ..Default::default()
-      });
-
-      self.add_entry(Entry {
-        url: SourceUrl::from_path(&path),
-        target: env,
-        dist_entry: None,
-        loc: None,
-        asset: None,
-      });
+      let target = resolve_target_in(
+        path,
+        TargetOptions::default(),
+        None,
+        default_dist_dir,
+        defaults,
+      )?;
+      let target = self.target(target);
+      self.add_entry(Entry::file(SourceUrl::from_path(&path), target));
       return Ok(());
     };
 
@@ -172,7 +526,7 @@ impl EntryResolver {
       let engines = target
         .and_then(|target| target.get("engines"))
         .or_else(|| pkg.get("engines"));
-      let context =
+      let environment =
         if let Some(Value::String(context)) = target.and_then(|target| target.get("context")) {
           Environment::try_from(context.as_str())?
         } else if engines.and_then(|e| e.get("electron")).is_some() {
@@ -187,72 +541,59 @@ impl EntryResolver {
           Environment::Browser
         };
 
-      let output_format =
-        if let Some(Value::String(format)) = target.and_then(|target| target.get("outputFormat")) {
-          OutputFormat::try_from(format.as_str())?
-        } else if !matches!(path.extension(), Some("mjs" | "cjs")) {
-          match context {
-            Environment::ReactClient => OutputFormat::Esmodule,
-            // Node loads `.js` files in `"type": "module"` packages as ES modules, and others as
-            // CommonJS.
-            Environment::Node | Environment::ElectronMain | Environment::ReactServer => {
-              if pkg.get("type").and_then(Value::as_str) == Some("module") {
-                OutputFormat::Esmodule
-              } else {
-                OutputFormat::Commonjs
-              }
-            }
-            _ => output_format,
-          }
-        } else {
-          output_format
-        };
+      let output_format = match target.and_then(|target| target.get("outputFormat")) {
+        Some(Value::String(format)) => Some(OutputFormat::try_from(format.as_str())?),
+        _ => None,
+      };
 
-      let engines = package_engines(pkg, engines, context, output_format);
-      let include_node_modules = target
-        .and_then(|t| t.get("includeNodeModules"))
-        .and_then(|t| serde_json::from_value(t.clone()).ok())
-        .unwrap_or_default();
-
-      // Apps are optimized unless the target's `optimize` option is false.
-      let mut flags = flags;
-      if matches!(
-        target.and_then(|t| t.get("optimize")),
-        Some(Value::Bool(false))
-      ) {
-        flags.remove(EnvironmentFlags::SHOULD_OPTIMIZE);
-      }
+      // A target's own engines replace the package's.
+      let engines = target
+        .and_then(|target| target.get("engines"))
+        .map(|engines| {
+          let format =
+            output_format.unwrap_or_else(|| default_output_format(path, environment, Some(pkg)));
+          package_engines(pkg, Some(engines), environment, format)
+        });
 
       // As in Parcel 2, a target's `distDir` is relative to the package and takes precedence over
       // `--dist-dir`. Otherwise, each of multiple targets builds into a subdirectory named after it.
       let dist_dir = match named_target {
         Some((name, target)) => match target.get("distDir") {
-          Some(Value::String(dir)) => pkg_dir.join(Path::new(dir)),
-          _ if target_count > 1 => dist_dir.child(name),
-          _ => dist_dir,
+          Some(Value::String(dir)) => Some(pkg_dir.join(Path::new(dir))),
+          _ if target_count > 1 => Some(default_dist_dir.child(name)),
+          _ => None,
         },
-        None => dist_dir,
+        None => None,
       };
 
-      let env = self.target(Target {
-        environment: context,
-        engines,
-        flags,
-        output_format,
-        include_node_modules,
-        dist_dir,
-        source_map: options.source_map.clone(), // TODO
-        public_url: options.public_url.clone(),
-        ..Default::default() // TODO
-      });
-
-      self.add_entry(Entry {
-        url: SourceUrl::from_path(&path),
-        target: env,
-        dist_entry: None,
-        loc: None,
-        asset: None,
-      });
+      let target = resolve_target_in(
+        path,
+        TargetOptions {
+          environment,
+          output_format,
+          engines,
+          dist_dir,
+          include_node_modules: target
+            .and_then(|t| t.get("includeNodeModules"))
+            .and_then(|t| serde_json::from_value(t.clone()).ok()),
+          // Apps are optimized unless the target's `optimize` option is false.
+          should_optimize: matches!(
+            target.and_then(|t| t.get("optimize")),
+            Some(Value::Bool(false))
+          )
+          .then_some(false),
+          environments: match target {
+            Some(target) => package_environments(pkg, pkg_dir, target)?,
+            None => Vec::new(),
+          },
+          ..Default::default()
+        },
+        Some(pkg),
+        default_dist_dir,
+        defaults,
+      )?;
+      let target = self.target(target);
+      self.add_entry(Entry::file(SourceUrl::from_path(&path), target));
     }
 
     Ok(())
@@ -263,7 +604,7 @@ impl EntryResolver {
     fs: &dyn FileSystem,
     dir: PathId,
     project_root: &PathId,
-    options: &BuildOptions,
+    options: &DefaultTargetOptions,
   ) -> Result<(), Diagnostic> {
     let pkg_path = dir.child("package.json");
     let contents = fs.read(pkg_path)?;
@@ -329,12 +670,13 @@ impl EntryResolver {
           env.output_format = OutputFormat::Esmodule;
         }
 
-        let env = self.target(env);
+        let env = self.target(EntryTargets::new(env, []).entry_target());
 
         self.add_entry(Entry {
           url: SourceUrl::from_path(&source_path),
           target: env,
           dist_entry: Some(dist_entry),
+          content: None,
           asset: None,
           loc: None,
         });
@@ -364,7 +706,7 @@ impl EntryResolver {
     source: Vec<(PathId, Option<String>)>,
     context: &ExportsContext,
     project_root: &PathId,
-    options: &BuildOptions,
+    options: &DefaultTargetOptions,
   ) -> Result<(), Diagnostic> {
     if let Value::Object(exports) = value {
       let source = if let Some(Value::String(source)) = value.get("source") {
@@ -443,12 +785,14 @@ impl EntryResolver {
           };
 
           let (dist_dir, dist_entry) = dist_dir_entry(dir, &dist_entry, source)?;
-          let env = self.target(context.to_env(pkg, dist_dir, dist_entry, options)?);
+          let env = context.to_env(pkg, dist_dir, dist_entry, options)?;
+          let env = self.target(EntryTargets::new(env, []).entry_target());
 
           self.add_entry(Entry {
             url: SourceUrl::from_path(&source),
             target: env,
             dist_entry: Some(dist_entry),
+            content: None,
             asset: None,
             loc: None,
           })
@@ -565,8 +909,8 @@ impl<'a> ExportsContext<'a> {
     pkg: &Value,
     dir: PathId,
     entry: PathId,
-    options: &BuildOptions,
-  ) -> Result<Target, Diagnostic> {
+    options: &DefaultTargetOptions,
+  ) -> Result<TargetConfig, Diagnostic> {
     let context = if let Some(Value::String(context)) = self.context {
       Environment::try_from(context.as_str())?
     } else if self.condition.contains(ExportsCondition::REACT_SERVER) {
@@ -643,10 +987,8 @@ impl<'a> ExportsContext<'a> {
       self.should_optimize && optimize,
     );
 
-    Ok(Target {
+    Ok(TargetConfig {
       environment: context,
-      rsc_server_target: None,
-      style_condition: None,
       output_format,
       source_type: SourceType::Module,
       flags,
@@ -659,48 +1001,45 @@ impl<'a> ExportsContext<'a> {
   }
 }
 
+/// The engines `pkg` gives a target in `context`, from `engines` (a package's or a target's own),
+/// with the package's `browserslist` for browsers when it doesn't list them. Every kind is kept, so
+/// code switched to another environment has its engines too (see [`Target::engines`]): browsers are
+/// resolved for `output_format` in a browser, and otherwise for the ES modules browser code
+/// switched to is always built as.
 fn package_engines(
   pkg: &Value,
   engines: Option<&Value>,
   context: Environment,
   output_format: OutputFormat,
 ) -> Engines {
-  let engines = if context.is_browser() {
-    let browsers = engines
-      .and_then(|e| e.get("browsers"))
-      .or_else(|| pkg.get("browserslist"));
-    match browsers {
-      Some(Value::String(browsers)) => {
-        Engines::from_browserslist(std::iter::once(browsers.as_str()), output_format)
-      }
-      Some(Value::Array(browsers)) => {
-        Engines::from_browserslist(browsers.iter().filter_map(|b| b.as_str()), output_format)
-      }
-      _ => Default::default(),
-    }
-  } else if context.is_electron() {
-    if let Some(Value::String(version)) = engines.and_then(|e| e.get("electron")) {
-      Engines {
-        electron: Version::from_semver_range(version).ok(),
-        ..Default::default()
-      }
-    } else {
-      Default::default()
-    }
-  } else if context.is_node() {
-    if let Some(Value::String(version)) = engines.and_then(|e| e.get("node")) {
-      Engines {
-        node: Version::from_semver_range(version).ok(),
-        ..Default::default()
-      }
-    } else {
-      Default::default()
-    }
+  let browsers_format = if context.is_browser() {
+    output_format
   } else {
-    Default::default()
+    OutputFormat::Esmodule
   };
-
-  engines
+  let browsers = match engines
+    .and_then(|e| e.get("browsers"))
+    .or_else(|| pkg.get("browserslist"))
+  {
+    Some(Value::String(browsers)) => {
+      Engines::from_browserslist(std::iter::once(browsers.as_str()), browsers_format).browsers
+    }
+    Some(Value::Array(browsers)) => {
+      Engines::from_browserslist(browsers.iter().filter_map(|b| b.as_str()), browsers_format)
+        .browsers
+    }
+    _ => Default::default(),
+  };
+  let version = |name| match engines.and_then(|e| e.get(name)) {
+    Some(Value::String(version)) => Version::from_semver_range(version).ok(),
+    _ => None,
+  };
+  Engines {
+    browsers,
+    electron: version("electron"),
+    node: version("node"),
+    parcel: None,
+  }
 }
 
 pub fn find_project_root(fs: &dyn FileSystem, entries: &Vec<PathId>, cwd: PathId) -> PathId {
@@ -759,11 +1098,36 @@ fn find_package(path: PathId, fs: &dyn FileSystem) -> Option<(PathId, serde_json
 mod tests {
   use crate::test_utils::{path as test_path, url as test_url};
   use crate::{
-    Entry, Environment, EnvironmentFlags, FileSystem, MemoryFileSystem, PathId, SourceUrl, Target,
-    Version, entry::resolve_entries,
+    DefaultTargetOptions, Entry, Environment, EnvironmentFlags, FileSystem, MemoryFileSystem,
+    ParcelOptions, PathId, SourceUrl, Target, Version,
   };
   use pretty_assertions::assert_eq;
   use std::{collections::HashMap, num::NonZero, sync::Arc};
+
+  /// Resolves `specifiers` with the default entry resolver, as a build with no entry resolvers
+  /// configured does.
+  fn resolve_entries(
+    specifiers: &Vec<String>,
+    options: &crate::BuildOptions,
+  ) -> Result<(Vec<Entry>, PathId), crate::Diagnostic> {
+    let entries = super::expand_entries(specifiers, options)?;
+    let project_root = super::find_project_root(&*options.input_fs, &entries, options.cwd);
+    let entries = super::resolve_entries(&entries, &[], &parcel_options(options, project_root))
+      .map_err(|mut diagnostics| diagnostics.0.remove(0))?;
+    Ok((entries, project_root))
+  }
+
+  fn parcel_options(options: &crate::BuildOptions, project_root: PathId) -> ParcelOptions {
+    ParcelOptions {
+      mode: options.mode.clone(),
+      input_fs: options.input_fs.clone(),
+      output_fs: options.output_fs.clone(),
+      cwd: options.cwd,
+      project_root,
+      default_target_options: DefaultTargetOptions::new(options),
+      ..Default::default()
+    }
+  }
 
   fn test(input: &str, expected: Vec<Entry>) {
     let fs = MemoryFileSystem::new();
@@ -805,7 +1169,18 @@ mod tests {
       },
     )
     .unwrap();
-    assert_eq!(result, expected);
+    assert_eq!(result, as_entries(expected));
+  }
+
+  /// `entries`, with targets of entries that configure no other environments.
+  fn as_entries(entries: Vec<Entry>) -> Vec<Entry> {
+    entries
+      .into_iter()
+      .map(|mut entry| {
+        entry.target = Arc::new((*entry.target).clone().into_entry());
+        entry
+      })
+      .collect()
   }
 
   #[test]
@@ -834,6 +1209,7 @@ mod tests {
             ..Default::default()
           }),
           dist_entry: Some(PathId::new(test_path("/root/import.mjs").as_path())),
+          content: None,
           asset: None,
           loc: None,
         },
@@ -848,6 +1224,7 @@ mod tests {
             ..Default::default()
           }),
           dist_entry: Some(PathId::new(test_path("/root/require.cjs").as_path())),
+          content: None,
           asset: None,
           loc: None,
         },
@@ -876,6 +1253,7 @@ mod tests {
             ..Default::default()
           }),
           dist_entry: Some(PathId::new(test_path("/root/node.js").as_path())),
+          content: None,
           asset: None,
           loc: None,
         },
@@ -891,6 +1269,7 @@ mod tests {
             ..Default::default()
           }),
           dist_entry: Some(PathId::new(test_path("/root/browser.js").as_path())),
+          content: None,
           asset: None,
           loc: None,
         },
@@ -926,6 +1305,7 @@ mod tests {
             ..Default::default()
           }),
           dist_entry: Some(PathId::new(test_path("/root/node.mjs").as_path())),
+          content: None,
           asset: None,
           loc: None,
         },
@@ -941,6 +1321,7 @@ mod tests {
             ..Default::default()
           }),
           dist_entry: Some(PathId::new(test_path("/root/node.cjs").as_path())),
+          content: None,
           asset: None,
           loc: None,
         },
@@ -955,6 +1336,7 @@ mod tests {
             ..Default::default()
           }),
           dist_entry: Some(PathId::new(test_path("/root/browser.mjs").as_path())),
+          content: None,
           asset: None,
           loc: None,
         },
@@ -969,6 +1351,7 @@ mod tests {
             ..Default::default()
           }),
           dist_entry: Some(PathId::new(test_path("/root/browser.cjs").as_path())),
+          content: None,
           asset: None,
           loc: None,
         },
@@ -1003,6 +1386,7 @@ mod tests {
             ..Default::default()
           }),
           dist_entry: Some(PathId::new(test_path("/root/node.mjs").as_path())),
+          content: None,
           asset: None,
           loc: None,
         },
@@ -1018,6 +1402,7 @@ mod tests {
             ..Default::default()
           }),
           dist_entry: Some(PathId::new(test_path("/root/node.cjs").as_path())),
+          content: None,
           asset: None,
           loc: None,
         },
@@ -1032,6 +1417,7 @@ mod tests {
             ..Default::default()
           }),
           dist_entry: Some(PathId::new(test_path("/root/browser.mjs").as_path())),
+          content: None,
           asset: None,
           loc: None,
         },
@@ -1046,6 +1432,7 @@ mod tests {
             ..Default::default()
           }),
           dist_entry: Some(PathId::new(test_path("/root/browser.cjs").as_path())),
+          content: None,
           asset: None,
           loc: None,
         },
@@ -1079,6 +1466,7 @@ mod tests {
           ..Default::default()
         }),
         dist_entry: Some(PathId::new(test_path("/root/dist.js").as_path())),
+        content: None,
         asset: None,
         loc: None,
       }],
@@ -1114,6 +1502,7 @@ mod tests {
           ..Default::default()
         }),
         dist_entry: Some(PathId::new(test_path("/root/dist.js").as_path())),
+        content: None,
         asset: None,
         loc: None,
       }],
@@ -1147,6 +1536,7 @@ mod tests {
             ..Default::default()
           }),
           dist_entry: Some(PathId::new(test_path("/root/dist.js").as_path())),
+          content: None,
           asset: None,
           loc: None,
         },
@@ -1169,6 +1559,7 @@ mod tests {
             ..Default::default()
           }),
           dist_entry: Some(PathId::new(test_path("/root/module.js").as_path())),
+          content: None,
           asset: None,
           loc: None,
         },
@@ -1202,6 +1593,7 @@ mod tests {
             ..Default::default()
           }),
           dist_entry: Some(PathId::new(test_path("/root/foo.mjs").as_path())),
+          content: None,
           asset: None,
           loc: None,
         },
@@ -1217,6 +1609,7 @@ mod tests {
             ..Default::default()
           }),
           dist_entry: Some(PathId::new(test_path("/root/bar.mjs").as_path())),
+          content: None,
           asset: None,
           loc: None,
         },
@@ -1244,6 +1637,7 @@ mod tests {
             ..Default::default()
           }),
           dist_entry: Some(PathId::new(test_path("/root/dist/bar.mjs").as_path())),
+          content: None,
           asset: None,
           loc: None,
         },
@@ -1259,6 +1653,7 @@ mod tests {
             ..Default::default()
           }),
           dist_entry: Some(PathId::new(test_path("/root/dist/foo.mjs").as_path())),
+          content: None,
           asset: None,
           loc: None,
         },
@@ -1300,6 +1695,7 @@ mod tests {
           ..Default::default()
         }),
         dist_entry: Some(PathId::new(test_path("/root/dist/index.js").as_path())),
+        content: None,
         asset: None,
         loc: None,
       }],
@@ -1344,6 +1740,7 @@ mod tests {
           ..Default::default()
         }),
         dist_entry: Some(PathId::new(test_path("/root/dist/index.js").as_path())),
+        content: None,
         asset: None,
         loc: None,
       }],
@@ -1371,6 +1768,7 @@ mod tests {
         dist_entry: Some(PathId::new(
           test_path("/root/style/dist/index.mjs").as_path(),
         )),
+        content: None,
         asset: None,
         loc: None,
       }],
@@ -1899,6 +2297,429 @@ mod tests {
     assert_eq!(
       optimized(library, Development, Some(true)),
       vec![true, false, true, false]
+    );
+  }
+
+  fn memory_options(fs: Arc<MemoryFileSystem>, cwd: &str) -> crate::BuildOptions {
+    crate::BuildOptions {
+      input_fs: fs.clone(),
+      output_fs: fs,
+      env: HashMap::new(),
+      log_level: crate::LogLevel::Error,
+      mode: crate::BuildMode::Development,
+      optimize: None,
+      content_hash: None,
+      config: None,
+      cwd: PathId::new(&test_path(cwd)),
+      source_map: None,
+      dist_dir: None,
+      public_url: Default::default(),
+      hmr: None,
+      reporters: Vec::new(),
+    }
+  }
+
+  /// Resolves the project directory to a generated entry, as a framework would when the project
+  /// has none of its own, and leaves everything else to the next resolver.
+  struct GeneratedEntryResolver;
+
+  impl super::EntryResolver for GeneratedEntryResolver {
+    fn resolve(
+      &self,
+      path: PathId,
+      options: &ParcelOptions,
+    ) -> Result<Option<Vec<Entry>>, crate::DiagnosticList> {
+      if path != options.cwd {
+        return Ok(None);
+      }
+      let target = Arc::new(Target {
+        dist_dir: options.project_root.child("dist"),
+        ..Default::default()
+      });
+      let url = SourceUrl::from_path(&options.project_root.child("entry.js"));
+      Ok(Some(vec![Entry::file(url, target).with_content(Arc::new(
+        crate::BufferContent::new_string("export default 'generated';".into()),
+      ))]))
+    }
+  }
+
+  fn memory_project() -> Arc<MemoryFileSystem> {
+    let fs = MemoryFileSystem::new();
+    fs.create_dir_all(PathId::new(&test_path("/root/src")))
+      .unwrap();
+    fs.write(PathId::new(&test_path("/root/yarn.lock")), b"")
+      .unwrap();
+    fs.write(PathId::new(&test_path("/root/src/a.js")), b"")
+      .unwrap();
+    Arc::new(fs)
+  }
+
+  #[test]
+  fn entry_resolvers_resolve_in_order() {
+    let fs = memory_project();
+    let options = memory_options(fs.clone(), "/root");
+    let specifiers = vec![".".to_owned(), "src/a.js".to_owned()];
+    let entries = super::expand_entries(&specifiers, &options).unwrap();
+    let project_root = super::find_project_root(&*options.input_fs, &entries, options.cwd);
+    let options = parcel_options(&options, project_root);
+    let resolvers: Vec<Arc<dyn super::EntryResolver>> = vec![
+      Arc::new(GeneratedEntryResolver),
+      Arc::new(super::DefaultEntryResolver),
+    ];
+    let entries = super::resolve_entries(&entries, &resolvers, &options).unwrap();
+
+    assert_eq!(entries.len(), 2);
+    assert_eq!(
+      entries[0].url.to_string(),
+      test_url("file:///root/entry.js")
+    );
+    assert!(!entries[0].is_file());
+    assert_eq!(
+      entries[1].url.to_string(),
+      test_url("file:///root/src/a.js")
+    );
+    assert!(entries[1].is_file());
+
+    // A generated entry's asset is its content, though there's no file.
+    let fs: Arc<dyn FileSystem> = fs;
+    let request = entries[0].request(&fs).unwrap();
+    assert_eq!(
+      String::from_utf8(request.content.read().unwrap().to_vec()).unwrap(),
+      "export default 'generated';"
+    );
+  }
+
+  #[test]
+  fn unresolved_entries_fail() {
+    let options = memory_options(memory_project(), "/root");
+    let entries = super::expand_entries(&["src/a.js".to_owned()], &options).unwrap();
+    let options = parcel_options(&options, PathId::new(&test_path("/root")));
+    let resolvers: Vec<Arc<dyn super::EntryResolver>> = vec![Arc::new(GeneratedEntryResolver)];
+    let error = super::resolve_entries(&entries, &resolvers, &options).unwrap_err();
+    assert_eq!(
+      error.0[0].message,
+      format!(
+        "No entry resolver resolved the entry \"{}\"",
+        test_path("/root/src/a.js").display()
+      )
+    );
+  }
+
+  fn target_project() -> ParcelOptions {
+    let fs = MemoryFileSystem::new();
+    fs.create_dir_all(PathId::new(&test_path("/root/src")))
+      .unwrap();
+    fs.write(
+      PathId::new(&test_path("/root/package.json")),
+      br#"{"type": "module", "engines": {"node": ">= 18"}}"#,
+    )
+    .unwrap();
+    let mut options = parcel_options(
+      &memory_options(Arc::new(fs), "/root"),
+      PathId::new(&test_path("/root")),
+    );
+    options.default_target_options.public_url = "/assets".into();
+    options
+  }
+
+  #[test]
+  fn targets_inherit_defaults() {
+    let options = target_project();
+    let path = PathId::new(&test_path("/root/src/server.js"));
+    let target = super::resolve_target(
+      path,
+      super::TargetOptions {
+        environment: Environment::Node,
+        ..Default::default()
+      },
+      &options,
+    )
+    .unwrap();
+    // From the package: ESM since it's `type: module`, and its node engine.
+    assert_eq!(target.output_format, crate::OutputFormat::Esmodule);
+    assert_eq!(
+      target.engines.node,
+      Some(Version::new(NonZero::new(18).unwrap(), 0))
+    );
+    // From the build's options.
+    assert_eq!(target.dist_dir, PathId::new(&test_path("/root/dist")));
+    assert_eq!(target.public_url, "/assets");
+    assert!(!target.flags.contains(EnvironmentFlags::SHOULD_OPTIMIZE));
+
+    // A browser target has no browsers without a browserslist, but keeps node's engines for code
+    // it switches to.
+    let target = super::resolve_target(
+      path,
+      super::TargetOptions {
+        environment: Environment::Browser,
+        ..Default::default()
+      },
+      &options,
+    )
+    .unwrap();
+    assert_eq!(
+      target.engines.clone().for_context(Environment::Browser),
+      crate::Engines::default()
+    );
+    assert_eq!(
+      target.engines.node,
+      Some(Version::new(NonZero::new(18).unwrap(), 0))
+    );
+  }
+
+  #[test]
+  fn target_options_override_defaults() {
+    let mut options = target_project();
+    options.default_target_options.dist_dir = Some(PathId::new(&test_path("/out")));
+    let path = PathId::new(&test_path("/root/src/server.js"));
+
+    let target = super::resolve_target(path, super::TargetOptions::default(), &options).unwrap();
+    assert_eq!(target.dist_dir, PathId::new(&test_path("/out")));
+
+    let target = super::resolve_target(
+      path,
+      super::TargetOptions {
+        environment: Environment::Node,
+        output_format: Some(crate::OutputFormat::Commonjs),
+        engines: Some(crate::Engines::default()),
+        dist_dir: Some(PathId::new(&test_path("/root/dist/server"))),
+        public_url: Some("/".into()),
+        should_optimize: Some(true),
+        is_library: true,
+        ..Default::default()
+      },
+      &options,
+    )
+    .unwrap();
+    assert_eq!(target.output_format, crate::OutputFormat::Commonjs);
+    // Some(Engines::default()) is empty, not the package's.
+    assert_eq!(target.engines, crate::Engines::default());
+    assert_eq!(
+      target.dist_dir,
+      PathId::new(&test_path("/root/dist/server"))
+    );
+    assert_eq!(target.public_url, "/");
+    assert!(target.flags.contains(EnvironmentFlags::SHOULD_OPTIMIZE));
+    assert!(target.flags.contains(EnvironmentFlags::IS_LIBRARY));
+  }
+
+  #[test]
+  fn target_output_format_follows_extension() {
+    let options = target_project();
+    let target = super::resolve_target(
+      PathId::new(&test_path("/root/src/server.cjs")),
+      super::TargetOptions {
+        environment: Environment::Node,
+        ..Default::default()
+      },
+      &options,
+    )
+    .unwrap();
+    assert_eq!(target.output_format, crate::OutputFormat::Commonjs);
+    assert!(
+      target
+        .flags
+        .contains(EnvironmentFlags::MODULE_TYPE_EXTENSION)
+    );
+  }
+
+  #[test]
+  fn package_targets_configure_other_environments() {
+    let entries = |pkg: &str| {
+      let fs = MemoryFileSystem::new();
+      fs.create_dir(PathId::new(&test_path("/root"))).unwrap();
+      fs.write(
+        PathId::new(&test_path("/root/package.json")),
+        pkg.as_bytes(),
+      )
+      .unwrap();
+      fs.write(PathId::new(&test_path("/root/server.js")), b"")
+        .unwrap();
+      resolve_entries(
+        &vec![test_path("/root/server.js").to_string_lossy().into_owned()],
+        &memory_options(Arc::new(fs), "/root"),
+      )
+      .map(|(entries, _)| entries)
+    };
+
+    let resolved = entries(
+      r#"{"targets": {"server": {
+        "context": "node",
+        "outputFormat": "commonjs",
+        "distDir": "./dist/server",
+        "environments": {
+          "browser": {"distDir": "./dist/browser", "publicUrl": "/static/"},
+          "react-server": {}
+        }
+      }}}"#,
+    )
+    .unwrap();
+    let [server] = &resolved[..] else {
+      panic!("expected one entry, got {resolved:?}");
+    };
+    let server = &server.target;
+    assert_eq!(
+      server.dist_dir,
+      PathId::new(&test_path("/root/dist/server"))
+    );
+    let client = server.with_environment(Environment::Browser);
+    assert_eq!(
+      client.dist_dir,
+      PathId::new(&test_path("/root/dist/browser"))
+    );
+    assert_eq!(client.public_url, "/static/");
+    // What an environment leaves out is that of the target derived from the parent target.
+    assert_eq!(client.output_format, crate::OutputFormat::Esmodule);
+    let react_server = server.with_environment(Environment::ReactServer);
+    assert_eq!(react_server.dist_dir, server.dist_dir);
+    assert_eq!(react_server.output_format, crate::OutputFormat::Commonjs);
+    assert_eq!(client.with_environment(Environment::Node), *server);
+
+    for pkg in [
+      r#"{"targets": {"server": {"context": "node", "environments": [{"context": "browser"}]}}}"#,
+      r#"{"targets": {"server": {"context": "node", "environments": {"nowhere": {}}}}}"#,
+      r#"{"targets": {"server": {"context": "node", "environments": {"node": {}}}}}"#,
+      r#"{"targets": {"server": {"context": "node", "environments": {"browser": true}}}}"#,
+    ] {
+      assert!(entries(pkg).is_err(), "{pkg} should be rejected");
+    }
+  }
+
+  #[test]
+  fn targets_configure_other_environments() {
+    let fs = MemoryFileSystem::new();
+    fs.create_dir_all(PathId::new(&test_path("/root/src")))
+      .unwrap();
+    let options = parcel_options(
+      &memory_options(Arc::new(fs), "/root"),
+      PathId::new(&test_path("/root")),
+    );
+    let path = PathId::new(&test_path("/root/src/server.js"));
+    let server = |environments| {
+      super::resolve_target(
+        path,
+        super::TargetOptions {
+          environment: Environment::Node,
+          output_format: Some(crate::OutputFormat::Commonjs),
+          include_node_modules: Some(crate::IncludeNodeModules::Bool(false)),
+          environments,
+          ..Default::default()
+        },
+        &options,
+      )
+      .map(Arc::new)
+    };
+    let browser = |options: super::TargetOptions| super::TargetOptions {
+      environment: Environment::Browser,
+      ..options
+    };
+
+    let target = server(vec![browser(super::TargetOptions {
+      public_url: Some("/static/".into()),
+      should_optimize: Some(true),
+      ..Default::default()
+    })])
+    .unwrap();
+    let client = target.with_environment(Environment::Browser);
+    assert_eq!(client.public_url, "/static/");
+    assert!(client.flags.contains(EnvironmentFlags::SHOULD_OPTIMIZE));
+    assert!(!target.flags.contains(EnvironmentFlags::SHOULD_OPTIMIZE));
+    // What it leaves unset is derived from the entry's target, not filled in as for an entry.
+    let derived = server(vec![])
+      .unwrap()
+      .with_environment(Environment::Browser);
+    assert_eq!(client.output_format, derived.output_format);
+    assert_eq!(client.include_node_modules, derived.include_node_modules);
+    assert_eq!(client.dist_dir, target.dist_dir);
+    // Switching back restores the entry's target.
+    assert_eq!(client.with_environment(Environment::Node), target);
+
+    let errors = [
+      vec![super::TargetOptions {
+        environment: Environment::Node,
+        ..Default::default()
+      }],
+      vec![browser(Default::default()), browser(Default::default())],
+      vec![browser(super::TargetOptions {
+        is_library: true,
+        ..Default::default()
+      })],
+      vec![browser(super::TargetOptions {
+        environments: vec![Default::default()],
+        ..Default::default()
+      })],
+    ];
+    for environments in errors {
+      assert!(server(environments).is_err());
+    }
+  }
+
+  #[test]
+  fn targets_keep_engines_for_switched_environments() {
+    let fs = MemoryFileSystem::new();
+    fs.create_dir_all(PathId::new(&test_path("/root/src")))
+      .unwrap();
+    fs.write(
+      PathId::new(&test_path("/root/package.json")),
+      br#"{"browserslist": "chrome 100", "engines": {"node": ">= 18", "electron": ">= 30"}}"#,
+    )
+    .unwrap();
+    let options = parcel_options(
+      &memory_options(Arc::new(fs), "/root"),
+      PathId::new(&test_path("/root")),
+    );
+    let version = |major| Some(Version::new(NonZero::new(major).unwrap(), 0));
+    let server = |engines| {
+      Arc::new(
+        super::resolve_target(
+          PathId::new(&test_path("/root/src/server.js")),
+          super::TargetOptions {
+            environment: Environment::Node,
+            engines,
+            ..Default::default()
+          },
+          &options,
+        )
+        .unwrap(),
+      )
+    };
+
+    // Every kind the package gives, so browser code imported from the server has its browsers.
+    let target = server(None);
+    assert_eq!(target.engines.node, version(18));
+    assert_eq!(target.engines.electron, version(30));
+    assert_eq!(target.engines.browsers.chrome, version(100));
+    let client = target.with_environment(Environment::Browser);
+    assert_eq!(client.engines, target.engines);
+    assert_eq!(
+      client.engines.clone().for_context(Environment::Browser),
+      crate::Engines {
+        browsers: target.engines.browsers.clone(),
+        ..Default::default()
+      }
+    );
+
+    // Only browsers' support for features is known: elsewhere it's assumed.
+    let old_browsers = crate::Engines {
+      browsers: crate::Browsers {
+        ie: version(11),
+        ..Default::default()
+      },
+      ..Default::default()
+    };
+    let target = server(Some(old_browsers));
+    assert!(target.supports(crate::EnvironmentFeature::ArrowFunctions));
+    assert!(
+      !target
+        .with_environment(Environment::Browser)
+        .supports(crate::EnvironmentFeature::ArrowFunctions)
+    );
+
+    // Engines set explicitly replace the package's, for every environment.
+    let target = server(Some(crate::Engines::default()));
+    assert_eq!(
+      target.with_environment(Environment::Browser).engines,
+      crate::Engines::default()
     );
   }
 }
