@@ -325,6 +325,13 @@ pub struct ParcelApi {
   pub dep_get_custom_condition_count: unsafe extern "C" fn(dep: Dependency) -> usize,
   pub dep_get_custom_condition:
     unsafe extern "C" fn(buf: *mut Buffer, dep: Dependency, index: usize),
+  pub outputs_add: unsafe extern "C" fn(
+    outputs: Outputs,
+    path: *const u8,
+    path_len: usize,
+    contents: *const u8,
+    contents_len: usize,
+  ) -> bool,
 }
 
 /// The instance passed to every plugin. Const-initialized, so it is in the
@@ -444,6 +451,7 @@ pub static PARCEL_API: ParcelApi = ParcelApi {
   target_get_custom_condition: parcel_target_get_custom_condition,
   dep_get_custom_condition_count: parcel_dep_get_custom_condition_count,
   dep_get_custom_condition: parcel_dep_get_custom_condition,
+  outputs_add: parcel_outputs_add,
 };
 
 #[cfg(test)]
