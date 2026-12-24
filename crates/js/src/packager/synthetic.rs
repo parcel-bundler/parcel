@@ -60,6 +60,8 @@ pub enum BundleShim {
   Inline(InlineType),
   /// Loads the bundle synchronously.
   Sync,
+  /// Resolves to the files that load the bundle in a page (see `ImportType::Assets`).
+  Assets,
 }
 
 /// The value an inlined bundle's content is exposed as, from the dependency's ImportType.
@@ -98,6 +100,7 @@ impl BundleShim {
       BundleShim::AsyncInterop(a) => format!("a{bundle:x}_{}i", asset_id(*a)),
       BundleShim::Inline(InlineType::Bytes) => format!("b{bundle:x}_bytes"),
       BundleShim::Inline(InlineType::StyleSheet) => format!("b{bundle:x}_css"),
+      BundleShim::Assets => format!("b{bundle:x}_assets"),
     }
   }
 }
@@ -264,6 +267,9 @@ impl SyntheticAsset {
               )?;
             }
           }
+        }
+        BundleShim::Assets => {
+          super::assets::write_assets(dest, bundle_graph, *bundle_index as usize)?;
         }
         BundleShim::Sync => {
           // The runtime's nodeRequire resolves dist-root-relative names against its distDir.

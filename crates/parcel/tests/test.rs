@@ -348,7 +348,7 @@ fn run_test_with_options(fixture_dir: &Path, entries: Vec<String>, test: TestJso
         continue;
       }
 
-      let is_library = bundle.target.flags.contains(EnvironmentFlags::IS_LIBRARY);
+      let is_library = bundle.target.exports_entry();
       let path = bundle.dist_path();
       match &bundle.ty {
         AssetType::Js => {

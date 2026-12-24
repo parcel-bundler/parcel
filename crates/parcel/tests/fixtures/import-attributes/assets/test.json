@@ -1,0 +1,101 @@
+[
+  {
+    "description": "should resolve to the files that load browser code in a page with `type: 'assets'`, for the server that imports it: its bundle, the scripts it loads, and the images and fonts its stylesheets use, but not what it loads lazily",
+    "input": "server.js",
+    "options": {
+      "contentHash": false
+    },
+    "bundles": [
+      {
+        "assets": [
+          "server.js"
+        ],
+        "context": "node"
+      },
+      {
+        "assets": [
+          "other.js"
+        ],
+        "context": "browser"
+      },
+      {
+        "assets": [
+          "client.js"
+        ],
+        "context": "browser",
+        "outputFormat": "esmodule"
+      },
+      {
+        "assets": [
+          "lazy.js"
+        ]
+      },
+      {
+        "assets": [
+          "font.woff2"
+        ]
+      },
+      {
+        "assets": [
+          "image.png"
+        ]
+      },
+      {
+        "assets": [
+          "style.css"
+        ]
+      },
+      {
+        "assets": [
+          "shared.js"
+        ]
+      }
+    ],
+    "output": {
+      "client": {
+        "scripts": [
+          {
+            "url": "/client/client-6bf9a74a2ee6dd07.js",
+            "type": "module"
+          }
+        ],
+        "preloads": [
+          {
+            "url": "/client/285b2c5e4f2dcf64.js",
+            "as": "script",
+            "type": "module"
+          },
+          {
+            "url": "/client/font-cf4c26d6173b9015.woff2",
+            "as": "font"
+          },
+          {
+            "url": "/client/image-2bfb7acc93753764.png",
+            "as": "image"
+          }
+        ],
+        "styles": [
+          {
+            "url": "/client/0a36d9d284eccba4.css"
+          }
+        ]
+      },
+      "other": {
+        "scripts": [
+          {
+            "url": "/client/other-e6ffcc9d86f91a54.js",
+            "type": "module"
+          }
+        ],
+        "preloads": [
+          {
+            "url": "/client/285b2c5e4f2dcf64.js",
+            "as": "script",
+            "type": "module"
+          }
+        ],
+        "styles": []
+      }
+    }
+  }
+]

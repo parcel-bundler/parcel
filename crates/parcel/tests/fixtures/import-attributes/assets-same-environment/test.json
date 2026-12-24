@@ -1,0 +1,52 @@
+[
+  {
+    "description": "should resolve to the files that load a module in the importer's environment with `type: 'assets'`, isolated in a bundle group of its own that the importer never loads, so they're all a page needs, even what the importer already has",
+    "input": "index.js",
+    "options": {
+      "contentHash": false
+    },
+    "bundles": [
+      {
+        "assets": [
+          "index.js"
+        ]
+      },
+      {
+        "assets": [
+          "widget.js"
+        ]
+      },
+      {
+        "assets": [
+          "shared.js"
+        ]
+      },
+      {
+        "assets": [
+          "widget.css"
+        ]
+      }
+    ],
+    "sideEffects": [
+      "shared"
+    ],
+    "output": {
+      "scripts": [
+        {
+          "url": "/widget-5474bfdc1e8ab974.js"
+        }
+      ],
+      "preloads": [
+        {
+          "url": "/5e5dd6d33d6f15a2.js",
+          "as": "script"
+        }
+      ],
+      "styles": [
+        {
+          "url": "/118ed3d10bf54a72.css"
+        }
+      ]
+    }
+  }
+]
