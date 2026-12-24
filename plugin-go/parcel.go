@@ -73,6 +73,16 @@ type Resolver interface {
 	Resolve(dependency *Dependency, specifier, pipeline string, options *Options) (ResolveResult, error)
 }
 
+// Loader generates the contents of the virtual modules a Resolver resolves with
+// Virtual, when each is transformed, before its transformers: set them with
+// asset.SetContent and friends. It's called once for a module, however many
+// dependencies resolve to it. Files read through options invalidate only the
+// module: a change to one loads and transforms it again, without resolving the
+// dependencies on it again.
+type Loader interface {
+	Load(asset *Asset, options *Options) error
+}
+
 // Namer names bundles. Return a path relative to the bundle target's dist
 // directory, or "" to let the next namer try.
 type Namer interface {
@@ -305,6 +315,23 @@ func parcel_plugin_resolve(dep C.Dependency, specifier *C.uint8_t, specifierLen 
 		return
 	}
 	if err := writeResolveResult(result, resolution); err != nil {
+		writeDiagnostic(diag, err)
+	}
+}
+
+//export parcel_plugin_load
+func parcel_plugin_load(args *C.LoadArgs, state unsafe.Pointer, diag *C.DiagnosticOptions) {
+	defer recoverDiagnostic("load", diag)
+	plugin, err := pluginAs[Loader](state, "Load")
+	if err != nil {
+		writeDiagnostic(diag, err)
+		return
+	}
+	// Every field read here is in the first layout, which any Parcel calling
+	// parcel_plugin_load fills in.
+	a := &Asset{ptr: args.asset, options: args.options}
+	opts := &Options{ptr: args.options}
+	if err := plugin.Load(a, opts); err != nil {
 		writeDiagnostic(diag, err)
 	}
 }
@@ -1040,6 +1067,7 @@ type ResolveResult struct {
 	kind     resolveResultKind
 	filePath string
 	pipeline string
+	load     bool
 	// Strings rather than slices, so that results stay comparable with ==.
 	code    string
 	hasCode bool
@@ -1053,6 +1081,21 @@ func Resolved(filePath, pipeline string) ResolveResult {
 		kind:     resolveResultFilePath,
 		filePath: filePath,
 		pipeline: pipeline,
+	}
+}
+
+// Virtual returns a result for a virtual module at an absolute file path, whose
+// contents the plugin generates with its Loader when the module is transformed.
+// The path only names it: Parcel takes its type from the extension and resolves
+// relative imports in it from its directory, but never reads it, so the file
+// need not exist. The contents are generated once however many dependencies
+// resolve to the module, and what Load reads invalidates only the module.
+func Virtual(filePath, pipeline string) ResolveResult {
+	return ResolveResult{
+		kind:     resolveResultFilePath,
+		filePath: filePath,
+		pipeline: pipeline,
+		load:     true,
 	}
 }
 
@@ -1074,17 +1117,17 @@ func Generated() ResolveResult {
 }
 
 // WithCode returns the result as a module the resolver generates, whose contents
-// are code. Its file path then only names it: Parcel takes its type from the
-// extension and resolves relative imports in it from its directory, but never
-// reads it, so the file need not exist. Only meaningful for a file; any other
-// result is returned unchanged.
+// are code. Its file path then only names it, as for [Virtual], which it
+// replaces: Parcel never reads it, so the file need not exist. Only meaningful
+// for a file; any other result is returned unchanged.
 //
 // The contents are generated for every dependency that resolves to the module,
 // and the files read generating them invalidate the assets with those
-// dependencies.
+// dependencies, so prefer Virtual for a module that's costly to generate or reads
+// files.
 func (r ResolveResult) WithCode(code string) ResolveResult {
 	if r.kind == resolveResultFilePath {
-		r.code, r.hasCode = code, true
+		r.code, r.hasCode, r.load = code, true, false
 	}
 	return r
 }
@@ -1120,6 +1163,12 @@ func (r ResolveResult) Pipeline() string {
 	return r.pipeline
 }
 
+// IsVirtual reports whether the result is a virtual module, which the plugin's
+// Loader generates.
+func (r ResolveResult) IsVirtual() bool {
+	return r.load
+}
+
 // Code returns the contents [ResolveResult.WithCode] set, and false when it has
 // none.
 func (r ResolveResult) Code() (string, bool) {
@@ -1151,6 +1200,9 @@ func writeResolveResult(raw *C.ResolveResult, result ResolveResult) error {
 	// leaving size alone. Those past the first layout are checked against raw.size
 	// first, so an error leaves nothing written.
 	size := uintptr(raw.size)
+	if result.load && size < unsafe.Offsetof(raw.load)+unsafe.Sizeof(raw.load) {
+		return errors.New("this version of Parcel does not support resolvers that load virtual modules")
+	}
 	if result.hasCode && size < unsafe.Offsetof(raw.code)+unsafe.Sizeof(raw.code) {
 		return errors.New("this version of Parcel does not support resolvers that generate code")
 	}
@@ -1175,6 +1227,9 @@ func writeResolveResult(raw *C.ResolveResult, result ResolveResult) error {
 		}
 		if len(result.tags) > 0 {
 			raw.tags = allocBuffer(result.tags)
+		}
+		if result.load {
+			raw.load = true
 		}
 	case resolveResultExternal:
 		raw.resolution_type = C.PARCEL_RESOLUTION_EXTERNAL
@@ -1892,9 +1947,10 @@ const (
 //
 // Read files through this rather than the os package: Parcel records the path,
 // so a change to the file re-runs the transform that read it, and a file that was
-// missing re-runs it when created. Only available to plugin factories, and
-// transformers, resolvers and entry resolvers. A missing file returns an error
-// matching [fs.ErrNotExist].
+// missing re-runs it when created. Reads by namers, optimizers and linkers re-run
+// those for every bundle. Not available to reporters, or while reading or
+// packaging custom content. A missing file returns an error matching
+// [fs.ErrNotExist].
 func (o *Options) ReadFile(path string) ([]byte, error) {
 	var buf C.Buffer
 	status := C.parcel_fs_read_file(&buf, o.ptr, stringPtr(path), C.uintptr_t(len(path)))
