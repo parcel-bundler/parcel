@@ -89,7 +89,7 @@ func readSized<T>(_ raw: UnsafeRawPointer, as type: T.Type, minSize: Int) -> T? 
   }
 }
 
-/// Memory Parcel borrows for the duration of a host call: strings and
+/// Memory Parcel borrows for the duration of a host call: strings, arrays and
 /// structs that point at each other, freed together once
 /// ``withCallMemory(_:)`` returns.
 final class CallMemory {
@@ -130,6 +130,17 @@ final class CallMemory {
     let memory = allocate(byteCount: Int(count), alignment: 1)
     memory.copyMemory(from: bytes, byteCount: Int(count))
     return (UnsafePointer(memory.assumingMemoryBound(to: UInt8.self)), count)
+  }
+
+  /// A copy of `elements`, or nil and 0 when there are none. For structs without
+  /// a `size`; make those that have one with ``sized(_:count:)``.
+  func array<T>(_ elements: [T]) -> (UnsafePointer<T>?, UInt) {
+    guard !elements.isEmpty else { return (nil, 0) }
+    let memory = allocate(
+      byteCount: elements.count * MemoryLayout<T>.stride, alignment: MemoryLayout<T>.alignment
+    ).bindMemory(to: T.self, capacity: elements.count)
+    memory.initialize(from: elements, count: elements.count)
+    return (UnsafePointer(memory), UInt(elements.count))
   }
 
   /// `count` zeroed structs whose `size` is set, like ``withSized(_:_:)``. Set
