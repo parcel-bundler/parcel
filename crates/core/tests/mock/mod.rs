@@ -665,7 +665,12 @@ impl Reporter for MockReporter {
 }
 
 impl PluginFactory for MockPluginFactory {
-  fn config(&self, _specifier: &str, from: PathId) -> Result<ParcelConfig, DiagnosticList> {
+  fn config(
+    &self,
+    _specifier: &str,
+    from: PathId,
+    _options: Option<&serde_json::Value>,
+  ) -> Result<ParcelConfig, DiagnosticList> {
     let config = match self.reporter {
       Some(_) => MOCK_CONFIG_WITH_REPORTER,
       None => MOCK_CONFIG,

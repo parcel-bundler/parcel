@@ -201,7 +201,12 @@ impl PluginFactory for DefaultPluginFactory {
     )
   }
 
-  fn config(&self, specifier: &str, from: PathId) -> Result<ParcelConfig, DiagnosticList> {
+  fn config(
+    &self,
+    specifier: &str,
+    from: PathId,
+    options: Option<&serde_json::Value>,
+  ) -> Result<ParcelConfig, DiagnosticList> {
     if specifier == "@parcel/config-default" {
       return ParcelConfig::from_json(PathId::root(), include_bytes!("default-config.json"), self);
     }
@@ -223,7 +228,7 @@ impl PluginFactory for DefaultPluginFactory {
     match resolved {
       Ok(resolution) => match resolution.resolution {
         Resolution::Path(path) => {
-          return ParcelConfig::read(&*self.fs, path, self);
+          return ParcelConfig::read_preset(&*self.fs, path, self, options);
         }
         _ => {}
       },
@@ -546,10 +551,21 @@ impl DefaultPluginFactory {
   /// than as an error: the `parcel` key is shared with unrelated configuration, and
   /// resolving the specifier as a module reports its own diagnostics.
   fn read_plugin_package(&self, module: &str, from: PathId) -> Option<(PathId, PluginPackage)> {
-    let dir = self
+    // A preset names its own package's plugins by the package's name, as a self-reference.
+    let own = self
       .resolver
-      .resolve_package_dir(module, from, &*self.fs)
-      .ok()?;
+      .find_package(from, &*self.fs)
+      .and_then(|package| match &*package {
+        Ok(package) if package.name == module => package.path.parent(),
+        _ => None,
+      });
+    let dir = match own {
+      Some(dir) => dir,
+      None => self
+        .resolver
+        .resolve_package_dir(module, from, &*self.fs)
+        .ok()?,
+    };
     let dir = self.fs.canonicalize(dir).ok()?;
     let contents = self.fs.read_to_string(dir.child("package.json")).ok()?;
     let package = PluginPackage::parse(&contents).ok()?;

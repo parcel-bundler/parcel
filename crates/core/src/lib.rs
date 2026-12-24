@@ -36,10 +36,10 @@ use crossbeam_channel::bounded;
 use fixedbitset::FixedBitSet;
 
 pub use asset::*;
-pub use asset_ids::AssetIds;
 pub use asset_graph::{
   AssetGraph, AssetGraphBuilder, AssetIndex, AssetNode, AssetNodeIndex, ResolvedDependencies,
 };
+pub use asset_ids::AssetIds;
 pub use bundle::*;
 pub use bundle_graph::*;
 pub use bundler::*;
@@ -199,7 +199,7 @@ impl Parcel {
       {
         ParcelConfig::read(&*options.input_fs, config_file, factory)?
       } else {
-        factory.config("@parcel/config-default", config_file)?
+        factory.config("@parcel/config-default", config_file, None)?
       },
     );
 

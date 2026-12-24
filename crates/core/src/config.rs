@@ -26,8 +26,19 @@ impl ParcelConfig {
     path: PathId,
     factory: &dyn PluginFactory,
   ) -> Result<ParcelConfig, DiagnosticList> {
+    Self::read_preset(fs, path, factory, None)
+  }
+
+  /// Reads the config at `path`, a preset extended with `options`, as `"extends": {"plugin":
+  /// "preset", "config": {...options}}`. Its entries get those their `configBindings` name.
+  pub fn read_preset(
+    fs: &dyn FileSystem,
+    path: PathId,
+    factory: &dyn PluginFactory,
+    options: Option<&serde_json::Value>,
+  ) -> Result<ParcelConfig, DiagnosticList> {
     let content = fs.read(path)?;
-    Self::from_json(path, &content, factory)
+    Self::from_json_preset(path, &content, factory, options)
   }
 
   pub fn from_json(
@@ -35,11 +46,57 @@ impl ParcelConfig {
     json: &[u8],
     factory: &dyn PluginFactory,
   ) -> Result<ParcelConfig, DiagnosticList> {
+    Self::from_json_preset(path, json, factory, None)
+  }
+
+  pub fn from_json_preset(
+    path: PathId,
+    json: &[u8],
+    factory: &dyn PluginFactory,
+    options: Option<&serde_json::Value>,
+  ) -> Result<ParcelConfig, DiagnosticList> {
     // Parsed as JSON5, as in Parcel 2, so that configs may have comments.
     let raw: RawParcelConfig = json5::from_str(std::str::from_utf8(json)?)
       .map_err(|err| Diagnostic::from(err).with_url(&SourceUrl::from_path(&path)))?;
-    raw.resolve(factory, path)
+    raw.resolve(factory, path, options)
   }
+}
+
+/// Puts `value` in `config` at `pointer`, creating the objects on the way to it. An object's fields
+/// go over those of an object that's already there, and any other value replaces what is.
+fn bind(
+  config: &mut serde_json::Value,
+  pointer: &str,
+  value: &serde_json::Value,
+) -> Result<(), Diagnostic> {
+  use serde_json::Value;
+
+  let mut target = config;
+  for token in pointer.split('/').skip(1) {
+    let token = token.replace("~1", "/").replace("~0", "~");
+    if target.is_null() {
+      *target = Value::Object(Default::default());
+    }
+    let next = match target {
+      Value::Object(object) => Some(object.entry(token).or_insert(Value::Null)),
+      Value::Array(array) => token
+        .parse::<usize>()
+        .ok()
+        .and_then(|index| array.get_mut(index)),
+      _ => None,
+    };
+    target = next.ok_or_else(|| {
+      Diagnostic::from_message(format!(
+        "Cannot bind \"{pointer}\": `config` has no such field"
+      ))
+    })?;
+  }
+
+  match (target, value) {
+    (Value::Object(target), Value::Object(value)) => target.extend(value.clone()),
+    (target, value) => *target = value.clone(),
+  }
+  Ok(())
 }
 
 pub struct PipelineMap<T: ?Sized>(pub Vec<(String, Vec<PipelineNode<T>>)>);
@@ -309,10 +366,23 @@ impl<T: ?Sized> Iterator for Pipeline<'_, T> {
 #[serde(untagged)]
 enum PluginWithConfig {
   Plugin(String),
+  #[serde(rename_all = "camelCase")]
   Config {
     plugin: String,
-    config: serde_json::Value,
+    config: Option<serde_json::Value>,
+    /// In a preset, fields of `config` that come from the options the app gives it: JSON Pointers
+    /// into `config`, to JSON Pointers into the options. `config` has the defaults: a binding to an
+    /// option the app doesn't give is skipped.
+    config_bindings: Option<IndexMap<String, String>>,
   },
+}
+
+/// Where a config's entries get their options from.
+struct EntryContext<'a> {
+  /// The config's path, for errors.
+  from: PathId,
+  /// The options the config is extended with.
+  options: Option<&'a serde_json::Value>,
 }
 
 impl PluginWithConfig {
@@ -323,18 +393,51 @@ impl PluginWithConfig {
     }
   }
 
+  /// The plugin's name, and its config with the options bound to it.
+  fn configure(
+    self,
+    ctx: &EntryContext,
+  ) -> Result<(String, Option<serde_json::Value>), DiagnosticList> {
+    let (plugin, mut config, bindings) = match self {
+      PluginWithConfig::Plugin(plugin) => (plugin, None, None),
+      PluginWithConfig::Config {
+        plugin,
+        config,
+        config_bindings,
+      } => (plugin, config, config_bindings),
+    };
+    let error = |d: Diagnostic| d.with_url(&SourceUrl::from_path(&ctx.from));
+
+    for (field, option) in bindings.iter().flatten() {
+      if let Some(pointer) = [field, option]
+        .into_iter()
+        .find(|pointer| !pointer.is_empty() && !pointer.starts_with('/'))
+      {
+        return Err(
+          error(Diagnostic::from_message(format!(
+            "Invalid binding \"{pointer}\" in `configBindings` of {plugin}: expected a JSON Pointer, e.g. \"/{pointer}\""
+          )))
+          .into(),
+        );
+      }
+      if let Some(value) = ctx.options.and_then(|options| options.pointer(option)) {
+        bind(config.get_or_insert(serde_json::Value::Null), field, value).map_err(error)?;
+      }
+    }
+
+    Ok((plugin, config))
+  }
+
   fn resolve<
     T: ?Sized,
     F: Fn(&str, Option<serde_json::Value>) -> Result<Arc<T>, DiagnosticList>,
-    DiagnosticList,
   >(
     self,
+    ctx: &EntryContext,
     factory: &F,
   ) -> Result<Arc<T>, DiagnosticList> {
-    match self {
-      PluginWithConfig::Plugin(plugin) => factory(&plugin, None),
-      PluginWithConfig::Config { plugin, config } => factory(&plugin, Some(config)),
-    }
+    let (plugin, config) = self.configure(ctx)?;
+    factory(&plugin, config)
   }
 }
 
@@ -352,8 +455,8 @@ struct RawParcelConfig {
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum ParcelConfigExtends {
-  String(String),
-  Array(Vec<String>),
+  One(PluginWithConfig),
+  Many(Vec<PluginWithConfig>),
 }
 
 #[derive(Default, Deserialize)]
@@ -365,7 +468,13 @@ struct RawPipeline(Vec<PluginWithConfig>);
 struct RawPipelineMap(IndexMap<String, RawPipeline>);
 
 pub trait PluginFactory {
-  fn config(&self, specifier: &str, from: PathId) -> Result<ParcelConfig, DiagnosticList>;
+  /// The config `specifier` names, extended from `from`, with the `options` the app gives it.
+  fn config(
+    &self,
+    specifier: &str,
+    from: PathId,
+    options: Option<&serde_json::Value>,
+  ) -> Result<ParcelConfig, DiagnosticList>;
   fn resolver(
     &self,
     name: &str,
@@ -414,28 +523,37 @@ impl RawParcelConfig {
     self,
     factory: &dyn PluginFactory,
     from: PathId,
+    options: Option<&serde_json::Value>,
   ) -> Result<ParcelConfig, DiagnosticList> {
+    let ctx = EntryContext { from, options };
+
+    // A config to extend is named as a plugin is: `"preset"`, or `{"plugin": "preset", "config":
+    // {...options}}`.
     let extends = match self.extends {
       None => Vec::new(),
-      Some(ParcelConfigExtends::String(e)) => vec![factory.config(&e, from)?],
-      Some(ParcelConfigExtends::Array(a)) => a
-        .into_iter()
-        .map(|e| factory.config(&e, from))
-        .collect::<Result<_, DiagnosticList>>()?,
-    };
-
+      Some(ParcelConfigExtends::One(e)) => vec![e],
+      Some(ParcelConfigExtends::Many(a)) => a,
+    }
+    .into_iter()
+    .map(|e| {
+      let (preset, options) = e.configure(&ctx)?;
+      factory.config(&preset, from, options.as_ref())
+    })
+    .collect::<Result<Vec<_>, DiagnosticList>>()?;
     let mut transformers = self
       .transformers
       .unwrap_or_default()
-      .resolve(&|name, config| factory.transformer(name, config, from))?;
+      .resolve(&ctx, &|name, config| {
+        factory.transformer(name, config, from)
+      })?;
 
     let mut optimizers = self
       .optimizers
       .unwrap_or_default()
-      .resolve(&|name, config| factory.optimizer(name, config, from))?;
+      .resolve(&ctx, &|name, config| factory.optimizer(name, config, from))?;
 
     let bundler = if let Some(bundler) = self.bundler {
-      Some(bundler.resolve(&|name, config| factory.bundler(name, config, from))?)
+      Some(bundler.resolve(&ctx, &|name, config| factory.bundler(name, config, from))?)
     } else {
       extends.get(0).map(|e| e.bundler.clone())
     }
@@ -454,18 +572,21 @@ impl RawParcelConfig {
 
     Ok(ParcelConfig {
       resolvers: self.resolvers.unwrap_or_default().resolve_extended(
+        &ctx,
         &|name, config| factory.resolver(name, config, from),
         extended_resolvers.into_iter(),
       )?,
       transformers,
       bundler: bundler,
       namers: self.namers.unwrap_or_default().resolve_extended(
+        &ctx,
         &|name, config| factory.namer(name, config, from),
         extended_namers.into_iter(),
       )?,
       optimizers,
       compressors: Default::default(),
       reporters: self.reporters.unwrap_or_default().resolve_extended(
+        &ctx,
         &|name, config| factory.reporter(name, config, from),
         extended_reporters.into_iter(),
       )?,
@@ -479,6 +600,7 @@ impl RawPipeline {
     F: Fn(&str, Option<serde_json::Value>) -> Result<Arc<T>, DiagnosticList>,
   >(
     self,
+    ctx: &EntryContext,
     factory: &F,
   ) -> Result<Vec<PipelineNode<T>>, DiagnosticList> {
     self
@@ -488,7 +610,7 @@ impl RawPipeline {
         if pkg.plugin() == "..." {
           Ok(PipelineNode::Spread)
         } else {
-          Ok(PipelineNode::Plugin(pkg.resolve(factory)?))
+          Ok(PipelineNode::Plugin(pkg.resolve(ctx, factory)?))
         }
       })
       .collect()
@@ -499,6 +621,7 @@ impl RawPipeline {
     F: Fn(&str, Option<serde_json::Value>) -> Result<Arc<T>, DiagnosticList>,
   >(
     self,
+    ctx: &EntryContext,
     factory: &F,
     extends: impl Iterator<Item = Arc<T>>,
   ) -> Result<Vec<Arc<T>>, DiagnosticList> {
@@ -518,7 +641,7 @@ impl RawPipeline {
             todo!()
           }
         } else {
-          Either::Right(std::iter::once(pkg.resolve(factory)))
+          Either::Right(std::iter::once(pkg.resolve(ctx, factory)))
         }
       })
       .collect()
@@ -531,6 +654,7 @@ impl RawPipelineMap {
     F: Fn(&str, Option<serde_json::Value>) -> Result<Arc<T>, DiagnosticList>,
   >(
     self,
+    ctx: &EntryContext,
     factory: &F,
   ) -> Result<PipelineMap<T>, DiagnosticList> {
     Ok(PipelineMap(
@@ -539,7 +663,7 @@ impl RawPipelineMap {
         .into_iter()
         .map(|(key, pipeline)| {
           // TODO: error on reserved named pipeline
-          let pipeline = pipeline.resolve(factory)?;
+          let pipeline = pipeline.resolve(ctx, factory)?;
           Ok((key, pipeline))
         })
         .collect::<Result<_, DiagnosticList>>()?,
@@ -700,5 +824,36 @@ mod tests {
 
     assert!(named_pipeline.is_none());
     assert_eq!(names(pipeline), ["default"]);
+  }
+
+  /// The plugins that run on `app.tsx`, when the one named `js` turns it into JavaScript.
+  fn run_tsx(pipelines: PipelineMap<str>) -> Vec<String> {
+    let mut pipeline = pipelines.get::<&str>("app.tsx".into(), &None);
+    let mut ran: Vec<String> = Vec::new();
+    while let Some(plugin) = pipeline.next() {
+      if plugin.starts_with("js") && !ran.iter().any(|name| name.starts_with("js")) {
+        pipeline.change_type("app.js".into(), &mut None);
+      }
+      ran.push(plugin.to_string());
+    }
+    ran
+  }
+
+  #[test]
+  fn a_plugin_named_instead_of_a_spread_runs_once() {
+    let defaults = || ("*.{js,tsx}".into(), vec![plugin("js default")]);
+
+    // The entry replaces the default pipeline, including after the type changes.
+    let named = vec![plugin("framework"), plugin("js configured")];
+    assert_eq!(
+      run_tsx(PipelineMap(vec![("*.{js,tsx}".into(), named), defaults()])),
+      ["framework", "js configured"]
+    );
+    // With a glob that doesn't match the new type, the default pipeline's runs too.
+    let named = vec![plugin("framework"), plugin("js configured")];
+    assert_eq!(
+      run_tsx(PipelineMap(vec![("*.tsx".into(), named), defaults()])),
+      ["framework", "js configured", "js default"]
+    );
   }
 }
