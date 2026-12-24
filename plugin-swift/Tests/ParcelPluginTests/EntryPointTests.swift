@@ -110,6 +110,7 @@ private struct FrameworkPlugin: EntryResolver, Linker, Resolver {
       .file(
         "/a.js", code: .bytes([1, 2]), tags: [Self.generated, Tag("other", owner: "p")])
     case "empty": .file("/e.js", code: .string(""))
+    case "virtual": .virtual("/v.js", tags: [Self.generated])
     default: .file("/b.js")
     }
   }
@@ -616,6 +617,7 @@ private func linkOutcome(
       #expect(takeBytes(&result.code) == [1, 2])
       #expect(
         takeBytes(&result.tags) == FrameworkPlugin.generated.id + Tag("other", owner: "p").id)
+      #expect(!result.load)
     }
   }
 
@@ -628,11 +630,23 @@ private func linkOutcome(
     resolve("generated") { result, _ in #expect(!result.has_code) }
   }
 
+  @Test func taggedVirtualModule() {
+    resolve("virtual") { result, errors in
+      #expect(errors == [])
+      #expect(result.load && result.code.data == nil)
+      #expect(takeBytes(&result.tags) == FrameworkPlugin.generated.id)
+    }
+  }
+
   /// A Parcel that predates a field allocated a smaller struct, so nothing at all is
   /// written.
   @Test(arguments: [
     ("generated", MemoryLayout<CParcelABI.ResolveResult>.offset(of: \.code)!, "generate code"),
     ("generated", MemoryLayout<CParcelABI.ResolveResult>.offset(of: \.tags)!, "tag assets"),
+    (
+      "virtual", MemoryLayout<CParcelABI.ResolveResult>.offset(of: \.load)!,
+      "load virtual modules"
+    ),
     (
       "empty", MemoryLayout<CParcelABI.ResolveResult>.offset(of: \.has_code)!, "generate empty code"
     ),
@@ -641,7 +655,7 @@ private func linkOutcome(
     resolve(specifier, size: size) { result, errors in
       #expect(errors == ["This version of Parcel does not support resolvers that \(feature)"])
       #expect(result.resolution_type == 0 && result.file_path.data == nil)
-      #expect(result.code.data == nil && result.tags.data == nil)
+      #expect(result.code.data == nil && result.tags.data == nil && !result.load)
     }
   }
 

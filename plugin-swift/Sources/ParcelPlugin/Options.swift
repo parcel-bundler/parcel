@@ -105,9 +105,9 @@ public struct EnvironmentVariables: Sendable {
 ///
 /// Read files through this rather than `FileManager`: Parcel records every path,
 /// so a change to a file re-runs the call that read it, and a file that was
-/// missing re-runs it when created. Only available while initializing,
-/// transforming, resolving, or resolving entries:
-/// anywhere else, reading throws, and ``kind(of:)`` is empty.
+/// missing re-runs it when created.
+/// Not available while reporting, or reading or packaging custom content:
+/// there, reading throws, and ``kind(of:)`` is empty.
 public struct FileSystem: Sendable {
   let options: Options
 

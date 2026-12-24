@@ -78,13 +78,24 @@ public enum ResolveResult: Hashable, Sendable {
   /// `pipeline`, and tagged with `tags` (see ``Tag``).
   ///
   /// With `code`, it's a module the resolver generates, with that as its contents.
-  /// The path then only names it: Parcel takes its type from the extension and
-  /// resolves relative imports in it from its directory, but never reads it, so the
-  /// file need not exist.
+  /// The path then only names it, as for ``virtual(_:pipeline:tags:)``. Prefer
+  /// that for a module that's costly to generate or reads files: `code` is
+  /// generated for every dependency that resolves to the module, and what the
+  /// resolver reads for it invalidates the assets with those dependencies.
   public static func file(
     _ path: String, pipeline: String? = nil, code: Content? = nil, tags: [Tag] = []
   ) -> Self {
     .file(ResolvedFile(path: path, pipeline: pipeline, code: code, tags: tags))
+  }
+
+  /// A virtual module at the absolute `path`, whose contents the plugin generates
+  /// with ``Loader/load(_:options:)`` when it's transformed. The path only names
+  /// it: Parcel takes its type from the extension and resolves relative imports
+  /// in it from its directory, but never reads it, so the file need not exist.
+  /// The contents are generated once however many dependencies resolve to the
+  /// module, and what `load` reads invalidates only the module.
+  public static func virtual(_ path: String, pipeline: String? = nil, tags: [Tag] = []) -> Self {
+    .file(ResolvedFile(path: path, pipeline: pipeline, isVirtual: true, tags: tags))
   }
 }
 
@@ -97,8 +108,11 @@ public struct ResolvedFile: Hashable, Sendable {
   public var path: String
   /// The named pipeline to transform the file with, if any.
   public var pipeline: String?
+  /// Whether the plugin's ``Loader`` generates the file's contents, rather than
+  /// Parcel reading it: a virtual module.
+  public var isVirtual: Bool
   /// The file's contents, for a module the resolver generates, or `nil` to read
-  /// it. Always `nil` from
+  /// it. Can't be combined with ``isVirtual``. Always `nil` from
   /// ``Asset/resolve(_:from:)-(DependencyOptions,_)``.
   public var code: Content?
   /// Tags for the resolved asset, e.g. to mark a module the resolver generates
@@ -107,11 +121,12 @@ public struct ResolvedFile: Hashable, Sendable {
   public var tags: [Tag]
 
   public init(
-    path: String, pipeline: String? = nil, code: Content? = nil,
+    path: String, pipeline: String? = nil, isVirtual: Bool = false, code: Content? = nil,
     tags: [Tag] = []
   ) {
     self.path = path
     self.pipeline = pipeline
+    self.isVirtual = isVirtual
     self.code = code
     self.tags = tags
   }

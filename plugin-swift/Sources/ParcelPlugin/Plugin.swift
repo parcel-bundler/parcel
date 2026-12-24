@@ -116,6 +116,16 @@ extension Resolver {
   ) async throws -> GeneratedModule? { nil }
 }
 
+/// Generates the contents of the virtual modules a resolver resolves to with
+/// ``ResolveResult/virtual(_:pipeline:tags:)``.
+public protocol Loader: Resolver {
+  /// Called when a virtual module is transformed, before its transformers, once
+  /// however many dependencies resolve to it: set its contents on `asset`. Files
+  /// read through `options` invalidate only the module: a change to one loads and
+  /// transforms it again, without resolving the dependencies on it again.
+  func load(_ asset: Asset, options: Options) async throws
+}
+
 /// Resolves the entries a build was given, e.g. a framework resolving the project
 /// directory to its server and browser entries.
 public protocol EntryResolver: Plugin {
