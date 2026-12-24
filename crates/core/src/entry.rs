@@ -7,11 +7,11 @@ use std::{
 use serde_json::Value;
 
 use crate::{
-  AssetNodeIndex, AssetRequest, AssetType, BuildOptions, Conditions, Content, DefaultTargetOptions,
-  Defines, Diagnostic, DiagnosticList, Engines, EntryTargets, Environment, EnvironmentFlags,
-  ExportsCondition, FileContent, FileKind, FileSystem, IncludeNodeModules, OutputFormat,
-  ParcelOptions, PathId, SourceLocation, SourceType, SourceUrl, SubPath, Target, TargetConfig,
-  Version, is_glob,
+  AssetNodeIndex, AssetRequest, AssetType, BuildOptions, BundleGraph, Conditions, Content,
+  DefaultTargetOptions, Defines, Diagnostic, DiagnosticList, Engines, EntryTargets, Environment,
+  EnvironmentFlags, ExportsCondition, FileContent, FileKind, FileSystem, IncludeNodeModules,
+  OutputFormat, ParcelOptions, PathId, SourceLocation, SourceType, SourceUrl, SubPath, Target,
+  TargetConfig, Version, is_glob,
 };
 
 /// An entry point of the build: a module built for a target, whose bundle the build outputs.
@@ -108,6 +108,27 @@ pub trait EntryResolver: Send + Sync {
     path: PathId,
     options: &ParcelOptions,
   ) -> Result<Option<Vec<Entry>>, DiagnosticList>;
+
+  /// Generates files from the finished build for the entry at `path`, which this resolver
+  /// resolved, e.g. a deployment platform's configuration naming the server's modules and the
+  /// browser's assets. It runs after every bundle is written, so bundles have their final names. Parcel writes the files, skipping those whose contents didn't
+  /// change, and deletes those a later build no longer generates. Files read through
+  /// `options.bundle_fs()` are tracked: changing one generates the files again.
+  fn generate_outputs(
+    &self,
+    _path: PathId,
+    _bundle_graph: &BundleGraph,
+    _options: &ParcelOptions,
+  ) -> Result<Vec<OutputFile>, DiagnosticList> {
+    Ok(Vec::new())
+  }
+}
+
+/// A file an [`EntryResolver`] generates from the finished build.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutputFile {
+  pub path: PathId,
+  pub contents: Vec<u8>,
 }
 
 /// Resolves each of `specifiers` with the first of `resolvers` that resolves it, or with
@@ -117,6 +138,22 @@ pub fn resolve_entries(
   resolvers: &[Arc<dyn EntryResolver>],
   options: &ParcelOptions,
 ) -> Result<Vec<Entry>, DiagnosticList> {
+  Ok(resolve_entries_with_resolvers(paths, resolvers, options)?.0)
+}
+
+/// An entry path the build was given, and the entry resolver that resolved it.
+#[derive(Clone)]
+pub struct ResolvedEntryPath {
+  pub path: PathId,
+  pub resolver: Arc<dyn EntryResolver>,
+}
+
+/// [`resolve_entries`], also returning which resolver resolved each path.
+pub fn resolve_entries_with_resolvers(
+  paths: &[PathId],
+  resolvers: &[Arc<dyn EntryResolver>],
+  options: &ParcelOptions,
+) -> Result<(Vec<Entry>, Vec<ResolvedEntryPath>), DiagnosticList> {
   let default: [Arc<dyn EntryResolver>; 1];
   let resolvers = if resolvers.is_empty() {
     default = [Arc::new(DefaultEntryResolver)];
@@ -128,11 +165,16 @@ pub fn resolve_entries(
   // Entries with equal targets share them.
   let mut targets: HashSet<Arc<Target>> = HashSet::new();
   let mut entries: Vec<Entry> = Vec::new();
+  let mut resolved_paths = Vec::new();
   for path in paths {
     let mut resolved = None;
     for resolver in resolvers {
       resolved = resolver.resolve(*path, options)?;
       if resolved.is_some() {
+        resolved_paths.push(ResolvedEntryPath {
+          path: *path,
+          resolver: resolver.clone(),
+        });
         break;
       }
     }
@@ -157,7 +199,7 @@ pub fn resolve_entries(
       }
     }
   }
-  Ok(entries)
+  Ok((entries, resolved_paths))
 }
 
 /// Expands entry globs to paths.

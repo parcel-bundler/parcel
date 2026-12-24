@@ -31,6 +31,12 @@ impl Project {
   /// Builds the project `name` with `files`, and `entry` (a path in it, or "." for its directory).
   #[track_caller]
   fn new(name: &str, entry: &str, files: &[(&str, &str)]) -> Project {
+    Project::with_mode(name, entry, files, BuildMode::Development)
+  }
+
+  /// [`new`](Self::new), built in `mode`.
+  #[track_caller]
+  fn with_mode(name: &str, entry: &str, files: &[(&str, &str)], mode: BuildMode) -> Project {
     let fs = Arc::new(OverlayFileSystem::new());
     let output_fs = Arc::new(MemoryFileSystem::new());
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -43,7 +49,7 @@ impl Project {
       fs.write(path, contents.as_bytes()).unwrap();
     }
     let options = BuildOptions {
-      mode: BuildMode::Development,
+      mode,
       optimize: None,
       content_hash: None,
       source_map: None,
@@ -410,4 +416,102 @@ fn optimizer_fs_reads_package_again() {
   assert!(project.output("index.js").starts_with("// one\n"));
   assert_eq!(project.change("banner.txt", "two"), REPACKAGED);
   assert!(project.output("index.js").starts_with("// two\n"));
+}
+
+#[test]
+fn entry_resolvers_generate_outputs_from_the_finished_build() {
+  let mut project = Project::with_mode(
+    "generated-outputs",
+    ".",
+    &[
+      (
+        ".parcelrc",
+        r#"{"extends": "@parcel/config-default", "entryResolvers": ["./entry-resolver.mjs", "..."]}"#,
+      ),
+      (
+        "entry-resolver.mjs",
+        r#"
+          import {EntryResolver} from '@parcel/plugin';
+          import path from 'path';
+          export default new EntryResolver({
+            resolve({path: dir}) {
+              let dist = path.join(dir, 'dist');
+              return [
+                {
+                  filePath: path.join(dir, 'server.js'),
+                  distEntry: path.join(dist, 'worker.js'),
+                  target: {environment: 'workerd', distDir: dist},
+                },
+                {
+                  filePath: path.join(dir, 'client.js'),
+                  distEntry: path.join(dist, 'client.js'),
+                  target: {environment: 'browser', distDir: dist, publicUrl: '/'},
+                },
+              ];
+            },
+            generateOutputs({path: dir, bundleGraph, fs}) {
+              let config = JSON.parse(fs.readFileSync(path.join(dir, 'deploy.config.json'), 'utf8'));
+              if (config.fail) {
+                throw new Error('Invalid deploy config');
+              }
+              let names = bundleGraph.getBundles().filter(bundle => bundle.type === 'js').map(bundle => bundle.name).sort();
+              let outputs = [{
+                filePath: path.join(dir, 'dist', 'deploy.json'),
+                contents: JSON.stringify({name: config.name, modules: names}),
+              }];
+              if (config.redirect) {
+                outputs.push({filePath: path.join(dir, '.deploy', 'config.json'), contents: new TextEncoder().encode('{"configPath": "../dist/deploy.json"}')});
+              }
+              return outputs;
+            },
+          });
+        "#,
+      ),
+      ("deploy.config.json", r#"{"name": "a", "redirect": true}"#),
+      (
+        "server.js",
+        "export default {fetch: () => new Response('')};",
+      ),
+      ("client.js", "import('./page.js');"),
+      ("page.js", "export const title = 'a';"),
+    ],
+    BuildMode::Production,
+  );
+  let deploy = |project: &Project| -> serde_json::Value {
+    serde_json::from_str(&project.output("deploy.json")).unwrap()
+  };
+  let redirect = PathId::new(&project.root.join(".deploy/config.json"));
+  let before = deploy(&project);
+  assert_eq!(before["name"], "a");
+  assert_eq!(
+    project.output_fs.read_to_string(redirect).unwrap(),
+    r#"{"configPath": "../dist/deploy.json"}"#
+  );
+
+  // The page's content hashed name changes, and the generated file lists the new one.
+  project.change("page.js", "export const title = 'b';");
+  let after = deploy(&project);
+  assert_ne!(before["modules"], after["modules"]);
+  for name in after["modules"].as_array().unwrap() {
+    let path = PathId::new(&project.root.join("dist").join(name.as_str().unwrap()));
+    assert!(project.output_fs.read(path).is_ok(), "{after}");
+  }
+
+  // A file read through `fs` generates the outputs again, and one no longer generated is deleted.
+  assert_eq!(
+    project.change("deploy.config.json", r#"{"name": "b"}"#),
+    REPACKAGED
+  );
+  assert_eq!(deploy(&project)["name"], "b");
+  assert!(project.output_fs.read(redirect).is_err());
+
+  // An error fails the build.
+  let config = PathId::new(&project.root.join("deploy.config.json"));
+  project.fs.write(config, br#"{"fail": true}"#).unwrap();
+  project.parcel.invalidate(&[config], &[], &[]).unwrap();
+  let error = project.parcel.build_with_changes().unwrap_err();
+  assert!(
+    format!("{error:?}").contains("Invalid deploy config"),
+    "{error:?}"
+  );
 }
