@@ -90,6 +90,7 @@ func (*Framework) ResolveEntry(path string, options *parcel.Options) ([]parcel.E
 			Environment:        parcel.EnvironmentNode,
 			OutputFormat:       parcel.Ptr(parcel.OutputFormatESModule),
 			IncludeNodeModules: parcel.Ptr(true),
+			Defines:            map[string]string{"__SERVER__": "true"},
 			// The target of code the server's switches to the browser.
 			Environments: []parcel.TargetOptions{{
 				Environment: parcel.EnvironmentBrowser,

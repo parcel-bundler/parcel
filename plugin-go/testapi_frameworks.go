@@ -85,6 +85,14 @@ static void fw_print_target(const struct TargetOptions *target) {
   }
   fw_print_string("dist", target->dist_dir, target->dist_dir_len);
   fw_print_string("url", target->public_url, target->public_url_len);
+  if (target->flags & PARCEL_TARGET_HAS_DEFINES) {
+    fw_print(" defines[");
+    for (uintptr_t i = 0; i < target->defines_len; i++) {
+      const struct TargetDefine *define = &target->defines[i];
+      fw_print("%.*s:%.*s", (int)define->name_len, define->name, (int)define->value_len, define->value);
+    }
+    fw_print("]");
+  }
   for (uintptr_t i = 0; i < target->environments_len; i++) {
     fw_print(" ");
     fw_print_target(&target->environments[i]);
