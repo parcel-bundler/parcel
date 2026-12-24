@@ -1,0 +1,15 @@
+{
+  "description": "a JS entry resolver chooses what each environment's target defines: the client's defines remove server-only branches, and it doesn't inherit the server's once it sets its own",
+  "options": {"config": ".parcelrc", "mode": "development"},
+  "input": ".",
+  "output": [true, "app", "app", "string"],
+  "bundles": [
+    {"assets": ["server.js"], "context": "node"},
+    {
+      "assets": ["client.ts"],
+      "context": "browser",
+      "contains": ["\"app-name\"", "typeof __CONFIG__"],
+      "notContains": ["CLIENT_HAS_SERVER_CODE"]
+    }
+  ]
+}
