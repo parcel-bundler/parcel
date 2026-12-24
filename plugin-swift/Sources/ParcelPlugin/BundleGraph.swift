@@ -1,7 +1,7 @@
 internal import CParcelABI
 
 /// Read-only access to the bundle graph while naming, linking, optimizing,
-/// packaging, or reporting.
+/// packaging, generating outputs, or reporting.
 ///
 /// It and everything obtained from it are valid only for the duration of the
 /// plugin call it was passed to. Reads are safe from several tasks at once, so a
