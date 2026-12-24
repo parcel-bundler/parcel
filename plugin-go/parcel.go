@@ -947,7 +947,7 @@ func (a *Asset) Resolve(dep DependencyOptions, from string) (ResolveResult, erro
 // expects zero bytes, and it rejects anything else there rather than ignore a
 // setting it does not understand. Go's zero value covers padding too.
 //
-// The specifier is pinned, since cgo forbids passing C a struct that holds an
+// What it points to is pinned, since cgo forbids passing C a struct that holds an
 // unpinned pointer into the Go heap.
 func (dep *DependencyOptions) writeRaw(raw *C.DependencyOptions, pinner *runtime.Pinner) {
 	raw.size = C.sizeof_DependencyOptions
@@ -958,10 +958,29 @@ func (dep *DependencyOptions) writeRaw(raw *C.DependencyOptions, pinner *runtime
 	raw.flags = C.DependencyFlags(dep.Flags)
 	raw.conditions = C.ExportsConditions(dep.Conditions)
 	raw.import_type = C.ImportType(dep.ImportType)
+	raw.custom_conditions, raw.custom_conditions_len = borrowConditions(pinner, dep.CustomConditions)
 	if dep.Environment != nil {
 		raw.has_environment = true
 		raw.environment = C.EnvironmentFFI(*dep.Environment)
 	}
+}
+
+// customConditions reads the count conditions get returns into buffers.
+func customConditions(count int, get func(buf *C.Buffer, index int)) []string {
+	if count == 0 {
+		return nil
+	}
+	names := make([]string, 0, count)
+	for i := 0; i < count; i++ {
+		var buf C.Buffer
+		get(&buf, i)
+		if buf.data == nil {
+			continue
+		}
+		names = append(names, goString(unsafe.Pointer(buf.data), uintptr(buf.len)))
+		C.parcel_buffer_free(&buf)
+	}
+	return names
 }
 
 // AddExportSymbol registers an exported symbol name (e.g. "default", "foo", "*").
@@ -1015,6 +1034,15 @@ func (d *Dependency) Flags() DependencyFlags {
 // Conditions returns the package exports and imports conditions bitfield.
 func (d *Dependency) Conditions() ExportsConditions {
 	return ExportsConditions(C.parcel_dep_get_conditions(d.ptr))
+}
+
+// CustomConditions returns the names of the dependency's package exports
+// conditions without an ExportsConditions flag, e.g. a framework's. None when
+// Parcel is too old to report them.
+func (d *Dependency) CustomConditions() []string {
+	return customConditions(int(C.parcel_dep_get_custom_condition_count(d.ptr)), func(buf *C.Buffer, index int) {
+		C.parcel_dep_get_custom_condition(buf, d.ptr, C.uintptr_t(index))
+	})
 }
 
 // ImportType returns how the importing asset uses the resolved one.
@@ -1254,6 +1282,20 @@ type Target struct {
 // Environment returns the target execution environment.
 func (t *Target) Environment() Environment {
 	return Environment(C.parcel_target_get_environment(t.ptr))
+}
+
+// Conditions returns the package exports conditions the target's code is
+// resolved with, besides its environment's, that have a flag.
+func (t *Target) Conditions() ExportsConditions {
+	return ExportsConditions(C.parcel_target_get_conditions(t.ptr))
+}
+
+// CustomConditions returns the names of the target's package exports
+// conditions without an ExportsConditions flag, e.g. a framework's.
+func (t *Target) CustomConditions() []string {
+	return customConditions(int(C.parcel_target_get_custom_condition_count(t.ptr)), func(buf *C.Buffer, index int) {
+		C.parcel_target_get_custom_condition(buf, t.ptr, C.uintptr_t(index))
+	})
 }
 
 // OutputFormat returns the output module format.
@@ -1549,6 +1591,9 @@ type DependencyOptions struct {
 	Flags          DependencyFlags
 	Conditions     ExportsConditions
 	ImportType     ImportType
+	// CustomConditions are package exports conditions without an
+	// ExportsConditions flag to resolve the dependency with, e.g. a framework's.
+	CustomConditions []string
 	// Environment is the environment the dependency is resolved and built in, as
 	// with the `with {env: '...'}` import attribute, or nil for the asset's. With
 	// ImportTypeNone, this includes code in another environment's build without the
@@ -1569,6 +1614,10 @@ const (
 	EnvironmentElectronRenderer Environment = 6
 	EnvironmentReactClient      Environment = 7
 	EnvironmentReactServer      Environment = 8
+	EnvironmentBun              Environment = 9
+	EnvironmentDeno             Environment = 10
+	// EnvironmentWorkerd is Cloudflare Workers.
+	EnvironmentWorkerd Environment = 11
 )
 
 // OutputFormat represents the output module format.

@@ -93,6 +93,14 @@ static void fw_print_target(const struct TargetOptions *target) {
     }
     fw_print("]");
   }
+  if (target->flags & PARCEL_TARGET_HAS_CONDITIONS) {
+    fw_print(" conditions=%x[", target->conditions);
+    for (uintptr_t i = 0; i < target->custom_conditions_len; i++) {
+      const struct CustomCondition *condition = &target->custom_conditions[i];
+      fw_print("%s%.*s", i ? "," : "", (int)condition->name_len, condition->name);
+    }
+    fw_print("]");
+  }
   for (uintptr_t i = 0; i < target->environments_len; i++) {
     fw_print(" ");
     fw_print_target(&target->environments[i]);
@@ -117,7 +125,8 @@ static bool fw_entries_add(Entries entries, const struct EntryOptions *entry) {
 }
 
 static bool fw_asset_add_dependency(Asset asset, const struct DependencyOptions *dep) {
-  fw_print("dependency env=%d,%d\n", dep->has_environment, dep->environment);
+  fw_print("dependency env=%d,%d conditions=%d\n", dep->has_environment, dep->environment,
+           (int)dep->custom_conditions_len);
   return true;
 }
 

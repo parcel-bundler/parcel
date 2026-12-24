@@ -46,8 +46,9 @@ func TestResolveEntryPassesEverythingAnEntrySets(t *testing.T) {
 					IncludeNodeModules: Ptr(false),
 					ShouldOptimize:     Ptr(false),
 					Defines:            map[string]string{},
+					CustomConditions:   []string{},
 				},
-			}, `file="/a.js" code="" {env=0 format=0 source=0 optimize=0 node_modules=0 engines=0000,0000 url="" defines[]}`},
+			}, `file="/a.js" code="" {env=0 format=0 source=0 optimize=0 node_modules=0 engines=0000,0000 url="" defines[] conditions=0[]}`},
 			{"every setting", EntryOptions{
 				FilePath:  heap("/server.js"),
 				Code:      Ptr(heap("server()")),
@@ -62,13 +63,15 @@ func TestResolveEntryPassesEverythingAnEntrySets(t *testing.T) {
 					IncludeNodeModules: Ptr(true),
 					ShouldOptimize:     Ptr(true),
 					Defines:            map[string]string{heap("__DEV__"): heap("false")},
+					Conditions:         ExportsConditionReactServer,
+					CustomConditions:   []string{heap("a"), heap("b")},
 					IsLibrary:          true,
 					Environments: []TargetOptions{
 						{PublicURL: Ptr(heap("/client/"))},
 						{Environment: EnvironmentReactServer, Defines: map[string]string{heap("X"): heap("1")}},
 					},
 				},
-			}, `file="/server.js" code="server()" to="/dist/server.mjs" {env=4 format=2 source=1 optimize=1 node_modules=1 library engines=1202,0f04 dist="/dist" url="/static/" defines[__DEV__:false] {env=0 url="/client/"} {env=8 defines[X:1]}}`},
+			}, `file="/server.js" code="server()" to="/dist/server.mjs" {env=4 format=2 source=1 optimize=1 node_modules=1 library engines=1202,0f04 dist="/dist" url="/static/" defines[__DEV__:false] conditions=10000[a,b] {env=0 url="/client/"} {env=8 defines[X:1]}}`},
 		} {
 			resolved, message := callResolveEntry(resolvesTo(test.entry), "/project")
 			if !resolved || message != "" {
