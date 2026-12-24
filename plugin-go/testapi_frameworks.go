@@ -108,8 +108,10 @@ static void fw_print_target(const struct TargetOptions *target) {
   fw_print("}");
 }
 
-// The Entries handle the host below takes. It rejects paths that aren't absolute.
+// The Entries and Outputs handles the host below takes. It rejects paths that
+// aren't absolute.
 #define FW_ENTRIES 21
+#define FW_OUTPUTS 22
 
 static bool fw_entries_add(Entries entries, const struct EntryOptions *entry) {
   if (entries != FW_ENTRIES || entry->size != sizeof(struct EntryOptions)) abort();
@@ -121,6 +123,16 @@ static bool fw_entries_add(Entries entries, const struct EntryOptions *entry) {
   fw_print(" ");
   fw_print_target(entry->target);
   fw_print("\n");
+  return true;
+}
+
+static bool fw_outputs_add(Outputs outputs, const uint8_t *path, uintptr_t path_len, const uint8_t *contents,
+                           uintptr_t contents_len) {
+  if (outputs != FW_OUTPUTS) abort();
+  if (!path || path[0] != '/') return false;
+  fw_print("output");
+  fw_print_string("path", path, path_len);
+  fw_print(" contents=\"%.*s\"\n", (int)contents_len, contents ? (const char *)contents : "");
   return true;
 }
 
@@ -213,6 +225,7 @@ static void install_framework_api(struct ParcelApi *api) {
   api->buffer_write_utf8 = fw_buffer_write_utf8;
   api->diagnostics_push = fw_diagnostics_push;
   api->entries_add = fw_entries_add;
+  api->outputs_add = fw_outputs_add;
   api->asset_add_dependency = fw_asset_add_dependency;
   api->asset_has_tag = fw_asset_has_tag;
   api->asset_add_tag = fw_asset_add_tag;
@@ -239,7 +252,8 @@ const taggedAsset = C.FW_TAGGED_ASSET
 // frameworkHost reads what the host from [withFrameworkHost] was passed.
 type frameworkHost struct{}
 
-// log returns a line for each entry and dependency added since the last call.
+// log returns a line for each entry, output and dependency added since the last
+// call.
 func (frameworkHost) log() string {
 	log := C.GoString(C.fw_get_log())
 	live := C.fw_get_live_buffers()
@@ -292,6 +306,18 @@ func callResolveEntry(plugin any, path string) (resolved bool, message string) {
 		})
 	})
 	return resolved, message
+}
+
+// callGenerateOutputs calls parcel_plugin_generate_outputs on plugin as Parcel
+// does, and returns its diagnostic's message.
+func callGenerateOutputs(plugin any, path string) string {
+	state, free := pluginState(plugin)
+	defer free()
+	return withDiagnostic(func(diag *C.DiagnosticOptions) {
+		withPath(path, func(path *C.uint8_t, length C.uintptr_t) {
+			parcel_plugin_generate_outputs(path, length, 1, 1, C.FW_OUTPUTS, state, diag)
+		})
+	})
 }
 
 // linkOutcome is what a linker's entry point wrote.
