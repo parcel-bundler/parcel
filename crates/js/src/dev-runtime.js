@@ -751,7 +751,7 @@ function getParents(bundle, id) /*: Array<[ParcelRequire, string]> */ {
     for (d in modules[k][1]) {
       dep = modules[k][1][d];
 
-      if (dep === id || (Array.isArray(dep) && dep[dep.length - 1] === id)) {
+      if (dep === id || (Array.isArray(dep) && dependsOn(dep, id))) {
         parents.push([bundle, k]);
       }
     }
@@ -762,6 +762,20 @@ function getParents(bundle, id) /*: Array<[ParcelRequire, string]> */ {
   }
 
   return parents;
+}
+
+// Whether an array dependency resolves to `id`: either a path ending with it, or the symbols of a
+// dependency resolved past re-exports, each `[local, id, exported]` (see `localRequire`).
+function dependsOn(dep, id) {
+  if (dep[dep.length - 1] === id) {
+    return true;
+  }
+  for (var i = 0; i < dep.length; i++) {
+    if (Array.isArray(dep[i]) && dep[i][1] === id) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function updateLink(link) {

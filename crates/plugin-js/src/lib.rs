@@ -76,6 +76,43 @@ pub fn with_js_env<F, R>(
 where
   F: FnOnce(&Ctx) -> rquickjs::Result<R>,
 {
+  // QuickJS throws a RangeError once JS uses `JS_MAX_STACK_SIZE` of the native stack, but the
+  // threads plugins run on may have less (Rayon's have 2 MB by default), so deep recursion, e.g. a
+  // compiler walking a large syntax tree, would overflow the thread's stack and abort the process.
+  // Run on a larger stack when there's less left than QuickJS may use. Calls back from running JS
+  // stay on its stack.
+  let entered = JS_ENV.with(|cell| cell.borrow().iter().any(|env| env.entered.get().is_some()));
+  if entered {
+    return with_js_env_on_stack(fs, env_vars, cwd, f);
+  }
+  stacker::maybe_grow(
+    JS_MAX_STACK_SIZE + 1024 * 1024,
+    JS_MAX_STACK_SIZE * 2,
+    || {
+      with_js_env_on_stack(fs, env_vars, cwd, |ctx| {
+        // QuickJS measures the stack JS uses from where it was last entered, which may have been on
+        // another stack.
+        unsafe {
+          rquickjs::qjs::JS_UpdateStackTop(rquickjs::qjs::JS_GetRuntime(ctx.as_raw().as_ptr()))
+        };
+        f(ctx)
+      })
+    },
+  )
+}
+
+/// The native stack JS may use before QuickJS throws a RangeError (see `with_js_env`).
+const JS_MAX_STACK_SIZE: usize = 10 * 1024 * 1024;
+
+fn with_js_env_on_stack<F, R>(
+  fs: Arc<dyn FileSystem>,
+  env_vars: &HashMap<String, String>,
+  cwd: PathId,
+  f: F,
+) -> Result<R, DiagnosticList>
+where
+  F: FnOnce(&Ctx) -> rquickjs::Result<R>,
+{
   JS_ENV.with(|cell| {
     let same_fs = |env: &JsEnv| std::ptr::addr_eq(Arc::as_ptr(&env.fs), Arc::as_ptr(&fs));
 
@@ -290,7 +327,7 @@ pub fn create_runtime(
 
   let (resolver, loader) = create_esm_loader(PathId::root(), fs.clone(), environment);
   runtime.set_loader(resolver, loader);
-  runtime.set_max_stack_size(10 * 1024 * 1024); // 10 MB
+  runtime.set_max_stack_size(JS_MAX_STACK_SIZE);
   runtime.set_host_promise_rejection_tracker(Some(Box::new(
     move |ctx, promise, reason, handled| {
       let persistent = Persistent::save(&ctx, promise);

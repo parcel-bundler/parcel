@@ -206,49 +206,38 @@ pub fn tree_shake<'a>(
       uses_relative_require: Cell::new(false),
     };
 
+    ast.program.visit_mut_with(&mut shake);
     if !minify {
-      ast.program.visit_mut_with(&mut shake);
       return shake.helpers;
     }
 
+    let mut params = vec![
+      Ident::new("module".into(), DUMMY_SP, wrapper_ctxt).into(),
+      Ident::new("exports".into(), DUMMY_SP, wrapper_ctxt).into(),
+    ];
+    if shake.uses_relative_require.get() {
+      params.push(shake.relative_require_ident().into());
+    }
     let module = std::mem::take(&mut ast.program);
-    let mut wrapper = FnExpr {
-      ident: None,
-      function: Box::new(Function {
-        params: vec![
-          Ident::new("module".into(), DUMMY_SP, wrapper_ctxt).into(),
-          Ident::new("exports".into(), DUMMY_SP, wrapper_ctxt).into(),
-        ],
-        body: Some(FunctionBody {
-          stmts: module
-            .body
-            .into_iter()
-            .map(|item| match item {
-              ModuleItem::Stmt(stmt) => stmt,
-              ModuleItem::ModuleDecl(_) => item.expect_stmt(),
-            })
-            .collect(),
-          ..Default::default()
-        }),
+    let wrapper = Box::new(Function {
+      params,
+      body: Some(FunctionBody {
+        stmts: module
+          .body
+          .into_iter()
+          .map(ModuleItem::expect_stmt)
+          .collect(),
         ..Default::default()
       }),
-    };
-
-    // Visit the wrapper's children so its body is still treated as the module's top level.
-    wrapper.function.visit_mut_children_with(&mut shake);
-    if shake.uses_relative_require.get() {
-      wrapper
-        .function
-        .params
-        .push(shake.relative_require_ident().into());
-    }
+      ..Default::default()
+    });
 
     let program = swc_core::ecma::minifier::optimize(
       Program::Module(Module {
         body: vec![ModuleItem::ModuleDecl(ModuleDecl::ExportDefaultDecl(
           ExportDefaultDecl {
             span: DUMMY_SP,
-            decl: DefaultDecl::Fn(wrapper),
+            decl: DefaultDecl::Fn(wrapper.into()),
           },
         ))],
         ..Default::default()
