@@ -2669,7 +2669,7 @@ fn append_linked_code<'js>(
           .map(|value| bundle(&value?))
           .collect::<rquickjs::Result<Vec<_>>>()?;
         LinkCode::ImportMap {
-          bundles,
+          bundles: bundles.into(),
           omit_empty_after: None,
         }
       }

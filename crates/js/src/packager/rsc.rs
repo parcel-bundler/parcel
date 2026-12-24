@@ -350,7 +350,7 @@ impl Linker for RscLinker {
     &self,
     dependency: &LinkDependency,
     bundle_graph: &BundleGraph,
-    _options: &ParcelOptions,
+    options: &ParcelOptions,
   ) -> Result<Option<LinkedModule>, DiagnosticList> {
     let LinkDependency {
       importer,
@@ -385,7 +385,7 @@ impl Linker for RscLinker {
       && target.target.environment == Environment::ReactClient
       && has_directive("use client")
     {
-      return link_client_reference(dependency, bundle_graph).map(Some);
+      return link_client_reference(dependency, bundle_graph, options).map(Some);
     }
     if has_directive("use server") {
       return link_server_reference(dependency, bundle_graph).map(Some);
@@ -451,6 +451,7 @@ fn link_server_entry(
 fn link_client_reference(
   dependency: &LinkDependency,
   bundle_graph: &BundleGraph,
+  options: &ParcelOptions,
 ) -> Result<LinkedModule, DiagnosticList> {
   let LinkDependency {
     importer_index,
@@ -492,10 +493,13 @@ fn link_client_reference(
   }
   bundles_arg.push_str("]");
   let mut import_map = import_map_dependencies(bundle_graph, js_bundles.iter().copied());
+  // Large apps can load thousands of bundles from each component, none of them hashed in
+  // development.
+  import_map.retain(|&index| bundle_graph.bundles[index].is_content_hashed(options));
   import_map.sort_unstable();
   import_map.dedup();
   bundles_arg.push(LinkCode::ImportMap {
-    bundles: import_map,
+    bundles: import_map.into(),
     omit_empty_after: Some(",".into()),
   });
 
@@ -523,7 +527,16 @@ fn link_client_reference(
   let exports = bundle_graph
     .asset_graph
     .get_exports(target_index, importer.target.environment);
-  for (export_as, referenced_asset, export_name) in resolved_exports(&exports) {
+  let exports: Vec<_> = resolved_exports(&exports).collect();
+  // Modules can have hundreds of exports, e.g. icons, and be loaded by many bundles, so the
+  // arguments naming them are only written once.
+  let shares_bundles = exports.len() > 1;
+  if shares_bundles {
+    code.push_str("let $bundles=[");
+    code.extend(&bundles_arg);
+    code.push_str("];\n");
+  }
+  for (export_as, referenced_asset, export_name) in exports {
     write!(
       code,
       "exports[{}]=",
@@ -538,7 +551,11 @@ fn link_client_reference(
       serde_json::to_string(&bundle_graph.asset_id(referenced_asset))?,
       serde_json::to_string(export_name.as_str())?,
     )?;
-    code.extend(&bundles_arg);
+    if shares_bundles {
+      code.push_str("...$bundles");
+    } else {
+      code.extend(&bundles_arg);
+    }
     code.push_str(")");
     if !css_bundles.is_empty() {
       code.push_str(",$resources)");

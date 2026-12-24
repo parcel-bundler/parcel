@@ -220,7 +220,8 @@ pub enum LinkCode {
   /// (i.e. content hashed ones) to their final names, sorted by key. With `omit_empty_after`,
   /// nothing is written if there are none, and otherwise that text is written before the object.
   ImportMap {
-    bundles: Vec<usize>,
+    /// Shared, since every export of a module may refer to the same bundles.
+    bundles: Arc<[usize]>,
     omit_empty_after: Option<String>,
   },
   /// An expression requiring the asset by id, evaluating to its exports. The asset must already be
@@ -328,9 +329,28 @@ pub struct LinkImport {
 #[derive(Debug, Default)]
 pub struct LinkTable {
   /// By importer, then by dependency index.
-  links: HashMap<AssetIndex, Box<[(u32, Arc<LinkedModule>)]>>,
+  links: HashMap<AssetIndex, Links>,
   /// The modules that run before each bundle's entries, by bundle id.
   entries: HashMap<u64, Box<[Arc<LinkedModule>]>>,
+}
+
+/// The modules an asset's dependencies are linked to, by dependency index.
+#[derive(Debug)]
+struct Links {
+  modules: Box<[(u32, Arc<LinkedModule>)]>,
+  /// A hash of `modules`, computed once as they're linked, in parallel.
+  hash: u64,
+}
+
+impl Links {
+  fn new(modules: Vec<(u32, Arc<LinkedModule>)>) -> Self {
+    let mut hasher = xxhash_rust::xxh3::Xxh3::new();
+    modules.hash(&mut hasher);
+    Links {
+      hash: hasher.finish(),
+      modules: modules.into_boxed_slice(),
+    }
+  }
 }
 
 impl LinkTable {
@@ -355,6 +375,7 @@ impl LinkTable {
     self
       .links
       .get(&importer)?
+      .modules
       .iter()
       .find(|(index, _)| *index as usize == dependency_index)
       .map(|(_, module)| module)
@@ -362,7 +383,10 @@ impl LinkTable {
 
   /// The modules the dependencies of `importer` are linked to, in dependency order.
   pub fn for_asset(&self, importer: AssetIndex) -> &[(u32, Arc<LinkedModule>)] {
-    self.links.get(&importer).map_or(&[], |links| links)
+    self
+      .links
+      .get(&importer)
+      .map_or(&[], |links| &links.modules)
   }
 
   /// Every linked module, in no particular order.
@@ -370,7 +394,7 @@ impl LinkTable {
     self
       .links
       .values()
-      .flat_map(|links| links.iter().map(|(_, module)| module))
+      .flat_map(|links| links.modules.iter().map(|(_, module)| module))
       .chain(self.entries.values().flatten())
   }
 
@@ -384,11 +408,8 @@ impl LinkTable {
   pub fn hash_bundle(&self, bundle: u64, assets: &[AssetIndex]) -> u64 {
     let mut hasher = xxhash_rust::xxh3::Xxh3::new();
     self.for_bundle(bundle).hash(&mut hasher);
-    for asset in assets {
-      for (dependency_index, module) in self.for_asset(*asset) {
-        dependency_index.hash(&mut hasher);
-        module.hash(&mut hasher);
-      }
+    for links in assets.iter().filter_map(|asset| self.links.get(asset)) {
+      links.hash.hash(&mut hasher);
     }
     hasher.finish()
   }
@@ -400,7 +421,7 @@ pub(crate) fn link(
   linkers: &[Arc<dyn Linker>],
   options: &ParcelOptions,
 ) -> Result<LinkTable, DiagnosticList> {
-  let results: Vec<Result<Option<(AssetIndex, Box<[(u32, Arc<LinkedModule>)]>)>, DiagnosticList>> =
+  let results: Vec<Result<Option<(AssetIndex, Links)>, DiagnosticList>> =
     (0..bundle_graph.asset_graph.assets.len())
       .into_par_iter()
       .map(|index| {
@@ -488,7 +509,7 @@ pub(crate) fn link(
             return Err(not_linked(&dependency).into());
           }
         }
-        Ok((!links.is_empty()).then(|| (importer_index, links.into_boxed_slice())))
+        Ok((!links.is_empty()).then(|| (importer_index, Links::new(links))))
       })
       .collect();
 

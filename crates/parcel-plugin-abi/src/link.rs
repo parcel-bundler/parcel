@@ -159,7 +159,7 @@ fn decode_code(
           .map(|_| bundle(&mut reader))
           .collect::<Result<Vec<_>, _>>()?;
         LinkCode::ImportMap {
-          bundles,
+          bundles: bundles.into(),
           omit_empty_after: None,
         }
       }
@@ -459,7 +459,7 @@ mod tests {
     assert_eq!(
       code.parts(),
       &[LinkCode::ImportMap {
-        bundles: vec![0, 1],
+        bundles: [0, 1].into(),
         omit_empty_after: None
       }]
     );
