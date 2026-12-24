@@ -5,9 +5,23 @@ import type {
   Namer as NamerOpts,
   Optimizer as OptimizerOpts,
   Reporter as ReporterOpts,
+  Linker as LinkerOpts,
 } from './types';
 
 export * from './types';
+export {
+  code,
+  join,
+  quote,
+  requireAsset,
+  assetId,
+  bundleName,
+  bundleUrl,
+  importMap,
+  LinkedCode,
+  LinkPart,
+} from './link';
+export type {LinkedCodeValue} from './link';
 
 // Parcel finds a plugin's methods under a key for the kind of plugin it is configured as, which
 // every copy of this package agrees on. A plugin of another kind, or one written for Parcel 2,
@@ -37,6 +51,13 @@ export class Optimizer<T> {
   constructor(opts: OptimizerOpts<T>) {
     // @ts-ignore
     this[Symbol.for('parcel.plugin.v3.optimizer')] = opts;
+  }
+}
+
+export class Linker<T> {
+  constructor(opts: LinkerOpts<T>) {
+    // @ts-ignore
+    this[Symbol.for('parcel.plugin.v3.linker')] = opts;
   }
 }
 

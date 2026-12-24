@@ -85,7 +85,7 @@ fn report_with_output_fs(
   )
   .expect("Error writing plugin API");
 
-  let plugin = JsPlugin::new(plugin_path, "test-plugin", config);
+  let plugin = JsPlugin::new(plugin_path, "test-plugin", "test-plugin", config);
   let options = ParcelOptions {
     input_fs: fs,
     output_fs,
@@ -161,6 +161,7 @@ fn test_asset(url: &str, ty: AssetType, target: Arc<Target>) -> Asset {
     bundle_behavior: BundleBehavior::None,
     flags: AssetFlags::empty(),
     unique_key: None,
+    tags: Default::default(),
     dependencies: vec![],
     symbols: Default::default(),
   }
