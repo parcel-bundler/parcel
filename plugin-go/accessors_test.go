@@ -4,12 +4,13 @@ package parcel
 
 import (
 	"errors"
+	"strings"
 	"testing"
 )
 
 func TestDependencyImportType(t *testing.T) {
 	withAccessorHost(func() {
-		for _, importType := range []ImportType{ImportTypeJavaScript, ImportTypeStyleSheet, ImportTypeURL, ImportTypeText, ImportTypeBytes} {
+		for _, importType := range []ImportType{ImportTypeJavaScript, ImportTypeStyleSheet, ImportTypeURL, ImportTypeText, ImportTypeBytes, ImportTypeNone} {
 			if got := dependencyWithHandle(uint64(importType)).ImportType(); got != importType {
 				t.Errorf("expected import type %d, got %d", importType, got)
 			}
@@ -72,6 +73,50 @@ func TestResolveFailureCarriesParcelDiagnostics(t *testing.T) {
 		}
 		if diagnostic.parcelDiagnostics == 0 {
 			t.Error("expected the error to stand for Parcel's diagnostics, to report them unchanged")
+		}
+	})
+}
+
+func TestGlob(t *testing.T) {
+	withFrameworkHost(0, func(host frameworkHost) {
+		options := optionsWithHandle(1)
+		if paths, err := options.Glob("/two"); err != nil || strings.Join(paths, "|") != "/a b.js|/c.js" {
+			t.Errorf("unexpected paths %q, %v", paths, err)
+		}
+		if paths, err := options.Glob("/none"); err != nil || len(paths) != 0 {
+			t.Errorf("expected no paths, got %q, %v", paths, err)
+		}
+		if _, err := options.Glob("relative"); err == nil || err.Error() != "Expected an absolute pattern" {
+			t.Errorf("expected Parcel's error, got %v", err)
+		}
+		if log := host.log(); log != "" {
+			t.Error(log)
+		}
+	})
+	// A Parcel that predates it, whose wrapper succeeds with nothing.
+	withFrameworkHost(firstLayoutDelta(), func(frameworkHost) {
+		if _, err := optionsWithHandle(1).Glob("/two"); !errors.Is(err, errors.ErrUnsupported) {
+			t.Errorf("expected an unsupported error, got %v", err)
+		}
+	})
+}
+
+func TestDependencyEnvironment(t *testing.T) {
+	withFrameworkHost(0, func(host frameworkHost) {
+		// Browser is both an environment and the zero value.
+		browser, node := EnvironmentBrowser, EnvironmentNode
+		for _, dep := range []DependencyOptions{
+			{Specifier: "./a"},
+			{Specifier: "./a", Environment: &browser},
+			{Specifier: "./a", Environment: &node},
+		} {
+			if err := assetWithHandle(1).AddDependency(dep); err != nil {
+				t.Fatal(err)
+			}
+		}
+		expected := "dependency env=0,0\ndependency env=1,0\ndependency env=1,4\n"
+		if log := host.log(); log != expected {
+			t.Errorf("expected\n%sgot\n%s", expected, log)
 		}
 	})
 }

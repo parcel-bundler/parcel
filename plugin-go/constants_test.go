@@ -100,6 +100,7 @@ func TestConstantsMatchHeader(t *testing.T) {
 		{"ImportTypeURL", "PARCEL_IMPORT_TYPE_URL", int(parcel.ImportTypeURL)},
 		{"ImportTypeText", "PARCEL_IMPORT_TYPE_TEXT", int(parcel.ImportTypeText)},
 		{"ImportTypeBytes", "PARCEL_IMPORT_TYPE_BYTES", int(parcel.ImportTypeBytes)},
+		{"ImportTypeNone", "PARCEL_IMPORT_TYPE_NONE", int(parcel.ImportTypeNone)},
 		// BundleBehavior
 		{"BundleBehaviorNone", "PARCEL_BUNDLE_BEHAVIOR_NONE", int(parcel.BundleBehaviorNone)},
 		{"BundleBehaviorInline", "PARCEL_BUNDLE_BEHAVIOR_INLINE", int(parcel.BundleBehaviorInline)},
@@ -113,6 +114,16 @@ func TestConstantsMatchHeader(t *testing.T) {
 		{"BundleGraphResolutionAsset", "PARCEL_BUNDLE_GRAPH_RESOLUTION_ASSET", int(parcel.BundleGraphResolutionAsset)},
 		{"BundleGraphResolutionBundle", "PARCEL_BUNDLE_GRAPH_RESOLUTION_BUNDLE", int(parcel.BundleGraphResolutionBundle)},
 		{"BundleGraphResolutionInternalized", "PARCEL_BUNDLE_GRAPH_RESOLUTION_INTERNALIZED", int(parcel.BundleGraphResolutionInternalized)},
+		{"BundleGraphResolutionLinked", "PARCEL_BUNDLE_GRAPH_RESOLUTION_LINKED", int(parcel.BundleGraphResolutionLinked)},
+		// The parts of a LinkedCode, which plugins write with its methods
+		{"linkCodeText", "PARCEL_LINK_CODE_TEXT", parcel.LinkCodeText},
+		{"linkCodeRequire", "PARCEL_LINK_CODE_REQUIRE", parcel.LinkCodeRequire},
+		{"linkCodeAssetID", "PARCEL_LINK_CODE_ASSET_ID", parcel.LinkCodeAssetID},
+		{"linkCodeBundleName", "PARCEL_LINK_CODE_BUNDLE_NAME", parcel.LinkCodeBundleName},
+		{"linkCodeBundleURL", "PARCEL_LINK_CODE_BUNDLE_URL", parcel.LinkCodeBundleURL},
+		{"linkCodeImportMap", "PARCEL_LINK_CODE_IMPORT_MAP", parcel.LinkCodeImportMap},
+		{"linkCodeQuoteStart", "PARCEL_LINK_CODE_QUOTE_START", parcel.LinkCodeQuoteStart},
+		{"linkCodeQuoteEnd", "PARCEL_LINK_CODE_QUOTE_END", parcel.LinkCodeQuoteEnd},
 		// DependencyFlags
 		{"DependencyFlagEntry", "PARCEL_DEP_ENTRY", int(parcel.DependencyFlagEntry)},
 		{"DependencyFlagOptional", "PARCEL_DEP_OPTIONAL", int(parcel.DependencyFlagOptional)},

@@ -27,6 +27,10 @@ type BundleIndex uintptr
 // InvalidAssetIndex is returned by the C ABI when an asset index is absent.
 const InvalidAssetIndex AssetIndex = ^AssetIndex(0)
 
+// InvalidBundleIndex is the bundle index of a dependency that resolved to no
+// other bundle.
+const InvalidBundleIndex BundleIndex = ^BundleIndex(0)
+
 // Content is either UTF-8 string content or arbitrary byte content. The
 // unexported method seals the interface to the variants defined by this SDK.
 type Content interface {
@@ -259,9 +263,9 @@ func (a *Asset) CustomContent() (AssetContent, bool) {
 	return customContent(a.ptr)
 }
 
-// BundleGraph is a read-only view of the bundle graph during packaging or
-// naming. It and all values obtained from it are valid only for the duration of
-// the Package or Name call.
+// BundleGraph is a read-only view of the bundle graph. It and all values obtained
+// from it are valid only for the duration of the call that received it, such as
+// Package, Name or Link.
 type BundleGraph struct {
 	ptr     C.BundleGraph
 	options C.Options
@@ -307,7 +311,8 @@ func (g *BundleGraph) Bundle(index BundleIndex) (*Bundle, bool) {
 	return &Bundle{ptr: raw, options: g.options}, true
 }
 
-// Bundles returns all bundles in graph order.
+// Bundles returns all bundles in graph order, so each one's position in the slice
+// is its BundleIndex.
 func (g *BundleGraph) Bundles() []*Bundle {
 	count := g.BundleCount()
 	bundles := make([]*Bundle, 0, count)
@@ -317,6 +322,35 @@ func (g *BundleGraph) Bundles() []*Bundle {
 		}
 	}
 	return bundles
+}
+
+// ReferencedBundles returns the bundles that loading bundle loads: bundle itself
+// first, then the bundles it references, transitively, in pre-order. Siblings
+// keep their reference order, which is cascade order for CSS. Empty for an index
+// out of range, and on a Parcel too old to provide it.
+func (g *BundleGraph) ReferencedBundles(bundle BundleIndex) []BundleIndex {
+	var bundles []BundleIndex
+	var referenced C.BundleIndex
+	var cursor C.uint64_t
+	for C.parcel_bundle_graph_get_next_referenced_bundle(&referenced, g.ptr, C.BundleIndex(bundle), &cursor) {
+		bundles = append(bundles, BundleIndex(referenced))
+	}
+	return bundles
+}
+
+// UsedExports returns the names of asset's exports that something in the graph
+// uses, including those it re-exports. Empty for an index out of range, and on a
+// Parcel too old to provide it.
+func (g *BundleGraph) UsedExports(asset AssetIndex) []string {
+	var exports []string
+	var cursor C.uint64_t
+	for {
+		var buf C.Buffer
+		if !C.parcel_bundle_graph_get_next_used_export(&buf, g.ptr, C.AssetIndex(asset), &cursor) {
+			return exports
+		}
+		exports = append(exports, takeBufferString(&buf))
+	}
 }
 
 // BundleGraphResolutionType describes a dependency's bundle-graph resolution.
@@ -331,6 +365,9 @@ const (
 	BundleGraphResolutionAsset
 	BundleGraphResolutionBundle
 	BundleGraphResolutionInternalized
+	// BundleGraphResolutionLinked is a module a linker generates, with
+	// [ModuleGenerator]. There's no asset.
+	BundleGraphResolutionLinked
 )
 
 // BundleGraphDependencyResolution is the resolved graph target of a dependency.
@@ -364,7 +401,8 @@ func (g *BundleGraph) DependencyResolution(asset AssetIndex, dependencyIndex int
 		BundleGraphResolutionExcluded,
 		BundleGraphResolutionAsset,
 		BundleGraphResolutionBundle,
-		BundleGraphResolutionInternalized:
+		BundleGraphResolutionInternalized,
+		BundleGraphResolutionLinked:
 		return BundleGraphDependencyResolution{
 			Type:   ty,
 			Asset:  AssetIndex(resolution.asset),
@@ -541,7 +579,7 @@ func (a *AssetRef) Dependencies() []*Dependency {
 	return dependencies
 }
 
-// Bundle is a read-only view of a bundle during packaging or naming.
+// Bundle is a read-only view of a bundle in a BundleGraph.
 type Bundle struct {
 	ptr     C.Bundle
 	options C.Options
