@@ -312,7 +312,7 @@ pub fn run(
         } else {
           // Without HMR, the process is restarted whenever code it runs changes.
           let changed = |entry| {
-            config_changed || result.output_paths_changed || {
+            config_changed || result.output_paths_changed || result.repackaged || {
               let assets = entry_context_assets(&result.bundle_graph, entry);
               result
                 .changed_assets
@@ -432,7 +432,8 @@ pub fn hmr_updates<'a>(
   server_entry: Option<usize>,
 ) -> HmrUpdates<'a> {
   // On a config change the Parcel was rebuilt from scratch, so there is no incremental update.
-  if config_changed || result.output_paths_changed {
+  // Nor is there when every bundle was packaged again for a file a namer, linker or optimizer read.
+  if config_changed || result.output_paths_changed || result.repackaged {
     return HmrUpdates {
       server: server_entry.map(|_| HmrUpdate::Reload),
       browser: Some(HmrUpdate::Reload),
