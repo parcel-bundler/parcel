@@ -12,7 +12,8 @@
 //     modules.
 //   - As an entry resolver, it resolves the project directory to the app's client
 //     entry, and a server entry, which it generates when the project doesn't have
-//     its own server.js.
+//     its own server.js. Once the build finishes, it writes a manifest naming the
+//     client's bundle.
 //
 // Build with:
 //
@@ -20,6 +21,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 	"sort"
@@ -44,6 +46,7 @@ var _ interface {
 	parcel.Transformer
 	parcel.Resolver
 	parcel.EntryResolver
+	parcel.OutputGenerator
 	parcel.Linker
 	parcel.ModuleGenerator
 } = (*ServerFunctionLinker)(nil)
@@ -80,6 +83,25 @@ func (*ServerFunctionLinker) ResolveEntry(path string, options *parcel.Options) 
 		server.Code = parcel.Ptr("module.exports = 'generated server';\n")
 	}
 	return []parcel.EntryOptions{client, server}, nil
+}
+
+// GenerateOutputs generates a deployment manifest naming the client's bundle,
+// written once bundles have their final names.
+func (*ServerFunctionLinker) GenerateOutputs(_ string, graph *parcel.BundleGraph, _ *parcel.Options) ([]parcel.OutputFile, error) {
+	for _, bundle := range graph.Bundles() {
+		if bundle.Target().Environment() != parcel.EnvironmentBrowser || bundle.Type() != "js" {
+			continue
+		}
+		name, ok := bundle.Name()
+		if !ok {
+			return nil, errors.New("the client bundle has no name")
+		}
+		return []parcel.OutputFile{{
+			Path:     filepath.Join(bundle.Target().DistDir(), "manifest.json"),
+			Contents: parcel.StringContent(fmt.Sprintf(`{"name": "app", "client": %q}`, name)),
+		}}, nil
+	}
+	return nil, nil
 }
 
 func (*ServerFunctionLinker) Resolve(_ *parcel.Dependency, specifier, _ string, _ *parcel.Options) (parcel.ResolveResult, error) {
