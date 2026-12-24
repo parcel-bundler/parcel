@@ -2996,3 +2996,203 @@ fn created_lists_are_reported_through_a_diagnostic() {
   assert_eq!(diagnostics.len(), 1);
   assert_eq!(diagnostics[0].code_frames.len(), 2);
 }
+
+fn entry_options(file_path: &str, target: *const TargetOptions) -> EntryOptions {
+  EntryOptions {
+    file_path: file_path.as_ptr(),
+    file_path_len: file_path.len(),
+    target,
+    ..EntryOptions::default()
+  }
+}
+
+#[test]
+fn entries_add_resolves_targets_from_what_is_set_and_the_defaults() {
+  let options = ParcelOptions {
+    input_fs: Arc::new(MemoryFileSystem::new()),
+    project_root: path("/project"),
+    default_target_options: parcel_core::DefaultTargetOptions {
+      public_url: "/".into(),
+      ..Default::default()
+    },
+    ..Default::default()
+  };
+  let context = EntriesContext::new(&options);
+  let file_path = test_utils::path("/project/server.js");
+  let file_path = file_path.to_str().unwrap();
+  let dist_dir = test_utils::path("/out");
+  let dist_dir = dist_dir.to_str().unwrap();
+
+  // Nothing set: a browser target with every default.
+  assert!(parcel_entries_add(
+    context.handle(),
+    &entry_options(file_path, ptr::null())
+  ));
+
+  let engines = Engines {
+    node: 18 << 8,
+    ..Engines::from(&CoreEngines::default())
+  };
+  let target = TargetOptions {
+    environment: Environment::PARCEL_ENV_NODE as u8,
+    flags: TargetOptionFlags::PARCEL_TARGET_HAS_OUTPUT_FORMAT as u8
+      | TargetOptionFlags::PARCEL_TARGET_HAS_INCLUDE_NODE_MODULES as u8,
+    output_format: OutputFormat::PARCEL_OUTPUT_FORMAT_COMMONJS as u8,
+    include_node_modules: false,
+    engines: &engines,
+    dist_dir: dist_dir.as_ptr(),
+    dist_dir_len: dist_dir.len(),
+    public_url: "".as_ptr(),
+    ..TargetOptions::default()
+  };
+  let code = "module.exports = 1;";
+  let entry = EntryOptions {
+    code: code.as_ptr(),
+    code_len: code.len(),
+    ..entry_options(file_path, &target)
+  };
+  assert!(parcel_entries_add(context.handle(), &entry));
+
+  let entries = context.entries.into_inner().unwrap();
+  let [default, server] = &entries[..] else {
+    panic!("expected two entries, got {entries:?}");
+  };
+  assert_eq!(default.target.environment, CoreEnvironment::Browser);
+  assert_eq!(default.target.dist_dir, path("/project/dist"));
+  assert_eq!(default.target.public_url, "/");
+  assert!(default.is_file());
+
+  assert_eq!(server.target.environment, CoreEnvironment::Node);
+  assert_eq!(server.target.output_format, CoreOutputFormat::Commonjs);
+  assert_eq!(server.target.engines.node.map(|v| v.major()), Some(18));
+  assert_eq!(server.target.dist_dir, path("/out"));
+  // Set, though empty.
+  assert_eq!(server.target.public_url, "");
+  assert_eq!(
+    server.target.include_node_modules,
+    parcel_core::IncludeNodeModules::Bool(false)
+  );
+  assert_eq!(
+    server.content.as_ref().unwrap().read().unwrap().to_vec(),
+    code.as_bytes()
+  );
+}
+
+#[test]
+fn entries_add_rejects_what_it_cannot_honor() {
+  let options = ParcelOptions::default();
+  let context = EntriesContext::new(&options);
+  let file_path = test_utils::path("/project/server.js");
+  let file_path = file_path.to_str().unwrap();
+
+  // A relative path.
+  assert!(!parcel_entries_add(
+    context.handle(),
+    &entry_options("server.js", ptr::null())
+  ));
+  // No path.
+  assert!(!parcel_entries_add(
+    context.handle(),
+    &EntryOptions::default()
+  ));
+  // A target flag this build doesn't know.
+  let target = TargetOptions {
+    flags: 1 << 7,
+    ..TargetOptions::default()
+  };
+  assert!(!parcel_entries_add(
+    context.handle(),
+    &entry_options(file_path, &target)
+  ));
+  // An environment this build doesn't know.
+  let target = TargetOptions {
+    environment: 200,
+    ..TargetOptions::default()
+  };
+  assert!(!parcel_entries_add(
+    context.handle(),
+    &entry_options(file_path, &target)
+  ));
+  assert!(context.entries.into_inner().unwrap().is_empty());
+}
+
+#[test]
+fn entries_add_configures_other_environments() {
+  let options = ParcelOptions {
+    input_fs: Arc::new(MemoryFileSystem::new()),
+    project_root: path("/project"),
+    ..Default::default()
+  };
+  let context = EntriesContext::new(&options);
+  let file_path = test_utils::path("/project/server.js");
+  let file_path = file_path.to_str().unwrap();
+
+  let public_url = "/static/";
+  let environments = [TargetOptions {
+    environment: Environment::PARCEL_ENV_BROWSER as u8,
+    public_url: public_url.as_ptr(),
+    public_url_len: public_url.len(),
+    ..TargetOptions::default()
+  }];
+  let target = TargetOptions {
+    environment: Environment::PARCEL_ENV_NODE as u8,
+    environments: environments.as_ptr(),
+    environments_len: environments.len(),
+    ..TargetOptions::default()
+  };
+  assert!(parcel_entries_add(
+    context.handle(),
+    &entry_options(file_path, &target)
+  ));
+  let entries = context.entries.into_inner().unwrap();
+  let [server] = &entries[..] else {
+    panic!("expected one entry, got {entries:?}");
+  };
+  let client = server.target.with_environment(CoreEnvironment::Browser);
+  assert_eq!(client.public_url, "/static/");
+  // What it leaves unset is derived from the server's target.
+  assert_eq!(client.output_format, CoreOutputFormat::Esmodule);
+  assert_eq!(client.dist_dir, server.target.dist_dir);
+}
+
+#[test]
+fn entries_add_rejects_nested_environments() {
+  let options = ParcelOptions::default();
+  let context = EntriesContext::new(&options);
+  let file_path = test_utils::path("/project/server.js");
+  let file_path = file_path.to_str().unwrap();
+
+  let nested = [TargetOptions::default()];
+  let environments = [TargetOptions {
+    environment: Environment::PARCEL_ENV_BROWSER as u8,
+    environments: nested.as_ptr(),
+    environments_len: nested.len(),
+    ..TargetOptions::default()
+  }];
+  let target = TargetOptions {
+    environment: Environment::PARCEL_ENV_NODE as u8,
+    environments: environments.as_ptr(),
+    environments_len: environments.len(),
+    ..TargetOptions::default()
+  };
+  assert!(!parcel_entries_add(
+    context.handle(),
+    &entry_options(file_path, &target)
+  ));
+  // The entry's own environment.
+  let environments = [TargetOptions {
+    environment: Environment::PARCEL_ENV_NODE as u8,
+    ..TargetOptions::default()
+  }];
+  let target = TargetOptions {
+    environment: Environment::PARCEL_ENV_NODE as u8,
+    environments: environments.as_ptr(),
+    environments_len: environments.len(),
+    ..TargetOptions::default()
+  };
+  assert!(!parcel_entries_add(
+    context.handle(),
+    &entry_options(file_path, &target)
+  ));
+  assert!(context.entries.into_inner().unwrap().is_empty());
+}

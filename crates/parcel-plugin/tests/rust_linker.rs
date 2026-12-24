@@ -47,3 +47,8 @@ fn build_rust_linker_plugin() -> std::path::PathBuf {
 fn test_rust_linker_plugin() {
   linker::check_linker(&build_rust_linker_plugin());
 }
+
+#[test]
+fn test_rust_entry_resolver() {
+  linker::check_entry_resolver(&build_rust_linker_plugin());
+}

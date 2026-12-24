@@ -135,7 +135,7 @@ impl Default for Engines {
   }
 }
 
-// Only Parcel writes this struct.
+// Parcel writes it for `parcel_target_get_engines()`, and plugins for `TargetOptions.engines`.
 unsafe impl Extensible for Engines {
   const MIN_SIZE: usize = std::mem::offset_of!(Engines, parcel) + size_of::<u16>();
 }
