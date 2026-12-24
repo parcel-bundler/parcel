@@ -1142,6 +1142,31 @@ export type EntryResolver<ConfigType> = {
      */
     fs: PluginFileSystem;
   }): Async<ReadonlyArray<EntryResult> | null | undefined>;
+
+  /**
+   * Generate files from the finished build for the entry at `path`, which `resolve` resolved, e.g.
+   * a deployment platform's configuration naming the server's modules and the browser's assets.
+   * It runs after every bundle is written, so bundle names are final. Parcel writes the files, skipping those whose contents didn't change, and
+   * deletes those a later build no longer generates. A thrown error fails the build.
+   */
+  generateOutputs?(args: {
+    path: FilePath;
+    bundleGraph: BundleGraph;
+    config: ConfigType;
+    options: PluginOptions;
+    /**
+     * For reading the files the outputs are generated from, e.g. the project's own platform
+     * configuration. A change to one generates the outputs again. See `PluginFileSystem`.
+     */
+    fs: PluginFileSystem;
+  }): Async<ReadonlyArray<OutputFile> | null | undefined>;
+};
+
+/** A file an entry resolver generates from the finished build. */
+export type OutputFile = {
+  /** The absolute path to write the file to. */
+  filePath: FilePath;
+  contents: string | Uint8Array;
 };
 
 /**
