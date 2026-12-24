@@ -81,6 +81,12 @@ public struct TargetOptions: Hashable, Sendable {
   /// imported at runtime.
   public var includeNodeModules: Bool?
   public var shouldOptimize: Bool?
+  /// Globals, and member paths such as `process.env.API_URL` or
+  /// `import.meta.env.API_URL`, the target's code has replaced by JavaScript
+  /// expressions, given as source code, like esbuild's `define`:
+  /// `["__DEV__": "false", "VERSION": "\"1.2.3\""]`. Code for other environments
+  /// derived from this target has them too, unless their own targets set theirs.
+  public var defines: [String: String]?
   public var isLibrary: Bool
   /// The targets of other environments the entry's code switches to, e.g. the
   /// browser target of a server entry's client components:
@@ -100,6 +106,7 @@ public struct TargetOptions: Hashable, Sendable {
     publicURL: String? = nil,
     includeNodeModules: Bool? = nil,
     shouldOptimize: Bool? = nil,
+    defines: [String: String]? = nil,
     isLibrary: Bool = false,
     environments: [TargetOptions] = []
   ) {
@@ -111,6 +118,7 @@ public struct TargetOptions: Hashable, Sendable {
     self.publicURL = publicURL
     self.includeNodeModules = includeNodeModules
     self.shouldOptimize = shouldOptimize
+    self.defines = defines
     self.isLibrary = isLibrary
     self.environments = environments
   }
@@ -135,6 +143,14 @@ public struct TargetOptions: Hashable, Sendable {
     if let includeNodeModules {
       flags.insert(.includeNodeModules)
       raw.pointee.include_node_modules = includeNodeModules
+    }
+    if let defines {
+      flags.insert(.defines)
+      (raw.pointee.defines, raw.pointee.defines_len) = memory.array(
+        defines.map { name, value in
+          let (name, value) = (memory.bytes(name), memory.bytes(value))
+          return TargetDefine(name: name.0, name_len: name.1, value: value.0, value_len: value.1)
+        })
     }
     raw.pointee.flags = flags.rawValue
     raw.pointee.is_library = isLibrary
@@ -168,4 +184,5 @@ struct TargetOptionFlags: OptionSet {
   static let sourceType = Self(rawValue: 1 << 1)
   static let shouldOptimize = Self(rawValue: 1 << 2)
   static let includeNodeModules = Self(rawValue: 1 << 3)
+  static let defines = Self(rawValue: 1 << 4)
 }

@@ -125,6 +125,7 @@ import Testing
     #expect(
       TargetOptionFlags.includeNodeModules.rawValue
         == PARCEL_TARGET_HAS_INCLUDE_NODE_MODULES.rawValue)
+    #expect(TargetOptionFlags.defines.rawValue == PARCEL_TARGET_HAS_DEFINES.rawValue)
   }
 
   /// Raw values the SDK writes or switches on without a Swift type.
