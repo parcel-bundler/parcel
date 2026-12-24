@@ -58,7 +58,7 @@ use swc_core::{
     sync::Lrc,
   },
   ecma::{
-    ast::{Expr, ExprStmt, Lit, Module, ModuleItem, Program, Stmt, Str},
+    ast::{Decl, Expr, ExprStmt, Lit, Module, ModuleDecl, ModuleItem, Program, Stmt, Str},
     atoms::Atom as JsWord,
     codegen::text_writer::{JsWriter, WriteJs, omit_trailing_semi},
     parser::{EsSyntax, Parser, StringInput, Syntax, TsSyntax, error::Error, lexer::Lexer},
@@ -628,6 +628,9 @@ pub fn transform_to_ast(
 
           let global_mark = result.ast.global_mark;
           let unresolved_mark = result.ast.unresolved_mark;
+          if config.is_type_script() {
+            remove_ambient_declarations(&mut module);
+          }
           module.mutate(&mut (
             resolver(unresolved_mark, global_mark, config.is_type_script()),
             // Decorators can use type information, so must run before the TypeScript pass.
@@ -967,6 +970,30 @@ pub fn transform_to_ast(
       )
     })
   })
+}
+
+/// Removes the values TypeScript's `declare` gives types to, e.g. `declare const __DEV__: boolean`.
+/// They describe globals, so they're removed before names are resolved, which would bind references
+/// to them as if the module declared them.
+fn remove_ambient_declarations(program: &mut Program) {
+  let is_ambient = |decl: &Decl| match decl {
+    Decl::Var(decl) => decl.declare,
+    Decl::Fn(decl) => decl.declare,
+    Decl::Class(decl) => decl.declare,
+    Decl::TsEnum(decl) => decl.declare,
+    Decl::TsModule(decl) => decl.declare,
+    _ => false,
+  };
+  match program {
+    Program::Module(module) => module.body.retain(|item| match item {
+      ModuleItem::Stmt(Stmt::Decl(decl)) => !is_ambient(decl),
+      ModuleItem::ModuleDecl(ModuleDecl::ExportDecl(export)) => !is_ambient(&export.decl),
+      _ => true,
+    }),
+    Program::Script(script) => script
+      .body
+      .retain(|stmt| !matches!(stmt, Stmt::Decl(decl) if is_ambient(decl))),
+  }
 }
 
 /// The symbols of a module, given all of its dependencies.
