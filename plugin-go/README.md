@@ -1,7 +1,7 @@
 # Parcel plugins in Go
 
 `github.com/parcel-bundler/parcel/plugin-go/v3` builds native [Parcel](https://parceljs.org)
-plugins in Go: transformers, resolvers, namers, optimizers, reporters and linkers,
+plugins in Go: transformers, resolvers, namers, optimizers, reporters, linkers and entry resolvers,
 compiled to a shared library that Parcel loads directly.
 
 ```sh
@@ -22,6 +22,7 @@ plugin:
 | `optimizers` | `parcel.Optimizer` |
 | `reporters` | One per kind of event it handles: any of `parcel.BuildStartReporter`, `parcel.BuildSuccessReporter`, `parcel.BuildFailureReporter` and `parcel.LogReporter` |
 | `linkers` | One per kind of module it generates: either or both of `parcel.Linker` and `parcel.EntryLinker` |
+| `entryResolvers` | `parcel.EntryResolver` |
 
 ```go
 package main
@@ -69,6 +70,38 @@ func main() {}
 ```
 
 More are in [examples](examples), one per kind of plugin.
+
+## Entry resolvers
+
+An entry resolver resolves an entry the build was given, such as the project directory, to the
+entries to build, with a target for each. It can generate an entry the project doesn't have with
+`Code`. Return `nil` to leave the path to the next entry resolver.
+
+```go
+func (*Framework) ResolveEntry(path string, options *parcel.Options) ([]parcel.EntryOptions, error) {
+	// Through Parcel, so creating the directory later resolves the entries again.
+	if options.FileKind(filepath.Join(path, "app"))&parcel.FileKindDir == 0 {
+		return nil, nil
+	}
+	return []parcel.EntryOptions{{
+		FilePath: filepath.Join(path, "server.js"),
+		Code:     parcel.Ptr("export {default} from './app/root.js';"),
+		Target: parcel.TargetOptions{
+			Environment:        parcel.EnvironmentNode,
+			OutputFormat:       parcel.Ptr(parcel.OutputFormatESModule),
+			IncludeNodeModules: parcel.Ptr(true),
+			// The target of code the server's switches to the browser.
+			Environments: []parcel.TargetOptions{{
+				Environment: parcel.EnvironmentBrowser,
+				PublicURL:   parcel.Ptr("/static/"),
+			}},
+		},
+	}}, nil
+}
+```
+
+What a target leaves unset is filled in as for any entry. Fields whose zero value is a setting of its
+own are pointers, which `parcel.Ptr` makes from a value.
 
 ## Linkers
 

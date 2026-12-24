@@ -61,3 +61,10 @@ fn test_go_linker_plugin() {
     linker::check_linker(&plugin);
   }
 }
+
+#[test]
+fn test_go_entry_resolver() {
+  if let Some(plugin) = build_go_linker_plugin() {
+    linker::check_entry_resolver(&plugin);
+  }
+}

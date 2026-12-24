@@ -28,6 +28,10 @@ func (*panickingPlugin) Optimize(*BundleGraph, *Bundle, []byte, string, *Options
 	panic("optimize panic")
 }
 
+func (*panickingPlugin) ResolveEntry(string, *Options) ([]EntryOptions, error) {
+	panic("resolve entry panic")
+}
+
 func (*panickingPlugin) Link(*BundleGraph, *LinkDependency, *Options) (*GeneratedModule, error) {
 	panic("link panic")
 }
