@@ -170,6 +170,23 @@ pub unsafe fn resolve<T: Plugin>(
 
 /// # Safety
 ///
+/// Called only as `parcel_plugin_load`, with the arguments Parcel passed.
+pub unsafe fn load<T: Plugin>(args: *const c_void, state: *mut c_void, diagnostic: *mut c_void) {
+  let diagnostic: *mut ffi::DiagnosticOptions = diagnostic.cast();
+  let plugin = unsafe { &*(state as *const T) };
+  guard("load", diagnostic, || {
+    let min_size = std::mem::offset_of!(ffi::LoadArgs, options) + size_of::<ffi::Options>();
+    let Some(args) = (unsafe { crate::read_sized(args.cast::<ffi::LoadArgs>(), min_size) }) else {
+      return Err(Diagnostic::new("Parcel passed invalid arguments to load"));
+    };
+    let mut asset = unsafe { Asset::from_raw(args.asset, args.options) };
+    let options = unsafe { Options::from_raw(args.options) };
+    plugin.load(&mut asset, &options)
+  });
+}
+
+/// # Safety
+///
 /// Called only as `parcel_plugin_resolve_entry`, with the arguments Parcel passed.
 pub unsafe fn resolve_entry<T: Plugin>(
   path: *const u8,
