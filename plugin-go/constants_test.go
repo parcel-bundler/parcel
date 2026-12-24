@@ -101,6 +101,7 @@ func TestConstantsMatchHeader(t *testing.T) {
 		{"ImportTypeText", "PARCEL_IMPORT_TYPE_TEXT", int(parcel.ImportTypeText)},
 		{"ImportTypeBytes", "PARCEL_IMPORT_TYPE_BYTES", int(parcel.ImportTypeBytes)},
 		{"ImportTypeNone", "PARCEL_IMPORT_TYPE_NONE", int(parcel.ImportTypeNone)},
+		{"ImportTypeAssets", "PARCEL_IMPORT_TYPE_ASSETS", int(parcel.ImportTypeAssets)},
 		// BundleBehavior
 		{"BundleBehaviorNone", "PARCEL_BUNDLE_BEHAVIOR_NONE", int(parcel.BundleBehaviorNone)},
 		{"BundleBehaviorInline", "PARCEL_BUNDLE_BEHAVIOR_INLINE", int(parcel.BundleBehaviorInline)},
