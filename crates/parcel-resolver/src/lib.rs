@@ -51,7 +51,7 @@ pub use package_json::{
   AliasValue, BrowserField, ExportsResolution, Fields, ModuleType, PackageJson, PackageJsonError,
   replace_captures,
 };
-use parcel_core::{ExportsCondition, IncludeNodeModules, SubPath};
+use parcel_core::{Conditions, ExportsCondition, IncludeNodeModules, SubPath};
 #[cfg(not(target_arch = "wasm32"))]
 pub use parcel_core::{FileKind, FileSystem, OsFileSystem, PathId};
 pub use specifier::{Specifier, SpecifierError, SpecifierType};
@@ -59,6 +59,12 @@ use specifier::{parse_package_specifier, parse_scheme};
 pub use tsconfig::{Jsx, TsConfig, TsConfigWrapper};
 
 mod builtins;
+
+/// Whether `specifier` names a Node built-in module without the `node:` scheme, e.g. `fs` or
+/// `fs/promises`.
+pub fn is_bare_builtin(specifier: &str) -> bool {
+  builtins::BUILTINS.contains(&specifier)
+}
 mod error;
 mod json_comments_rs;
 mod package_json;
@@ -136,8 +142,9 @@ pub struct Resolver<'a> {
   pub flags: Flags,
   /// Configures which node_modules should be resolved.
   pub include_node_modules: Cow<'a, IncludeNodeModules>,
-  /// package.json "exports" conditions to enable.
-  pub conditions: ExportsCondition,
+  /// package.json "exports" conditions to enable, besides `import` or `require` (and `module`),
+  /// which depend on the specifier type.
+  pub conditions: Conditions,
   /// A custom module directory resolution function, e.g. Yarn PnP.
   pub module_dir_resolver: Option<Arc<ResolveModuleDir>>,
 }
@@ -160,10 +167,9 @@ impl<'a> Extensions<'a> {
 /// Options for individual resolution requests.
 #[derive(Default, Debug)]
 pub struct ResolveOptions {
-  /// Known condition flags.
-  pub conditions: ExportsCondition,
-  /// Custom conditions.
-  pub custom_conditions: Vec<String>,
+  /// Conditions to resolve with, besides the resolver's, instead of those that depend on the
+  /// specifier type.
+  pub conditions: Conditions,
 }
 
 /// Describes the result of a resolution request.
@@ -201,7 +207,7 @@ impl<'a> Resolver<'a> {
       entries: Fields::MAIN,
       flags: Flags::NODE_CJS,
       include_node_modules: Cow::Owned(IncludeNodeModules::default()),
-      conditions: ExportsCondition::NODE,
+      conditions: (ExportsCondition::NODE).into(),
       module_dir_resolver: None,
     }
   }
@@ -215,7 +221,7 @@ impl<'a> Resolver<'a> {
       entries: Fields::MAIN,
       flags: Flags::NODE_ESM,
       include_node_modules: Cow::Owned(IncludeNodeModules::default()),
-      conditions: ExportsCondition::NODE,
+      conditions: (ExportsCondition::NODE).into(),
       module_dir_resolver: None,
     }
   }
@@ -229,7 +235,7 @@ impl<'a> Resolver<'a> {
       entries: Fields::MAIN | Fields::SOURCE | Fields::BROWSER | Fields::MODULE,
       flags: Flags::all(),
       include_node_modules: Cow::Owned(IncludeNodeModules::default()),
-      conditions: ExportsCondition::empty(),
+      conditions: Default::default(),
       module_dir_resolver: None,
     }
   }
@@ -258,11 +264,13 @@ impl<'a> Resolver<'a> {
       Ok(s) => s,
       Err(e) => return Err(e.into()),
     };
+    let conditions;
     let mut request = ResolveRequest::new(self, &specifier, specifier_type, &from, fs);
-    if !options.conditions.is_empty() || !options.custom_conditions.is_empty() {
+    if !options.conditions.is_empty() {
       // If custom conditions are defined, these override the default conditions inferred from the specifier type.
-      request.conditions = self.conditions | options.conditions;
-      request.custom_conditions = options.custom_conditions.as_slice();
+      conditions = self.conditions.union(&options.conditions);
+      request.conditions = conditions.flags;
+      request.custom_conditions = conditions.custom();
     }
 
     match request.resolve() {
@@ -444,7 +452,7 @@ impl<'a> ResolveRequest<'a> {
 
     // Add "import" or "require" condition to global conditions based on specifier type.
     // Also add the "module" condition if the "module" entry field is enabled.
-    let mut conditions = resolver.conditions;
+    let mut conditions = resolver.conditions.flags;
     let module_condition = if resolver.entries.contains(Fields::MODULE) {
       ExportsCondition::MODULE
     } else {
@@ -473,7 +481,7 @@ impl<'a> ResolveRequest<'a> {
       tsconfig: OnceCell::new(),
       root_package: OnceCell::new(),
       conditions,
-      custom_conditions: &[],
+      custom_conditions: resolver.conditions.custom(),
       priority_extension,
     }
   }
@@ -1283,7 +1291,7 @@ impl<'a> ResolveRequest<'a> {
               entries: Fields::TSCONFIG,
               flags: Flags::NODE_CJS,
               include_node_modules: Cow::Owned(IncludeNodeModules::default()),
-              conditions: ExportsCondition::TYPES,
+              conditions: (ExportsCondition::TYPES).into(),
               module_dir_resolver: self.resolver.module_dir_resolver.clone(),
             };
 

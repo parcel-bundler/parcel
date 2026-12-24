@@ -1212,6 +1212,100 @@ fn asset_path(graph: &BundleGraph, file_name: &str) -> Option<PathBuf> {
 }
 
 #[test]
+fn targets_resolve_with_their_environment_and_conditions() {
+  let mut files = vec![
+    (
+      "/project/package.json",
+      r#"{"private": true, "targets": {
+        "worker": {"context": "workerd", "conditions": ["custom"], "includeNodeModules": true, "distDir": "dist/worker"},
+        "deno": {"context": "deno", "includeNodeModules": true, "distDir": "dist/deno"},
+        "node": {"context": "node", "includeNodeModules": true, "distDir": "dist/node"}
+      }}"#,
+    ),
+    (
+      "/project/index.js",
+      "import pkg from 'pkg';\nimport b from 'bpkg';\nimport {readFileSync} from 'fs';\nconsole.log(pkg, b, readFileSync);\n",
+    ),
+    (
+      "/project/node_modules/pkg/package.json",
+      r#"{"name": "pkg", "exports": {"custom": "./custom.js", "workerd": "./workerd.js", "deno": "./deno.js", "node": "./node.js", "default": "./default.js"}}"#,
+    ),
+    (
+      "/project/node_modules/bpkg/package.json",
+      r#"{"name": "bpkg", "main": "main.js", "browser": "browser.js"}"#,
+    ),
+  ];
+  for file in [
+    "pkg/custom.js",
+    "pkg/workerd.js",
+    "pkg/deno.js",
+    "pkg/node.js",
+    "pkg/default.js",
+    "bpkg/main.js",
+    "bpkg/browser.js",
+  ] {
+    files.push((
+      Box::leak(format!("/project/node_modules/{file}").into_boxed_str()),
+      "export default 1;",
+    ));
+  }
+  let output_fs = Arc::new(MemoryFileSystem::new());
+  let graph = parcel::build(
+    &vec!["index.js".into()],
+    BuildOptions {
+      output_fs: output_fs.clone(),
+      ..memory_build_options(memory_fs(&files), "/project")
+    },
+  )
+  .unwrap();
+
+  let bundle = |dir: &str| {
+    let bundle = graph
+      .bundles
+      .iter()
+      .find(|bundle| bundle.target.dist_dir.to_path_buf().ends_with(dir))
+      .unwrap();
+    let mut assets: Vec<_> = bundle
+      .assets
+      .iter()
+      .filter_map(|&index| {
+        let path = graph.asset_graph.asset(index).loc.url.to_file_path().ok()?;
+        let path = path.to_path_buf().to_string_lossy().replace('\\', "/");
+        Some(path.split("node_modules/").nth(1)?.to_string())
+      })
+      .collect();
+    assets.sort();
+    let code = String::from_utf8(output_fs.read(bundle.dist_path()).unwrap()).unwrap();
+    (bundle.target.output_format, assets, code)
+  };
+
+  // The target's own conditions come first, then the environment's. workerd resolves like wrangler
+  // does: as a worker, with package.json `browser` fields.
+  let (format, assets, code) = bundle("worker");
+  assert_eq!(format, OutputFormat::Esmodule);
+  assert_eq!(assets, ["bpkg/browser.js", "pkg/custom.js"]);
+  assert!(code.contains(r#"from "node:fs""#), "{code}");
+
+  let (format, assets, code) = bundle("deno");
+  assert_eq!(format, OutputFormat::Esmodule);
+  assert_eq!(assets, ["bpkg/main.js", "pkg/deno.js"]);
+  assert!(code.contains(r#"from "node:fs""#), "{code}");
+  // Bun runs a file that mentions a free `module` as CommonJS, even with `import` statements, so
+  // ES module bundles' runtime doesn't.
+  assert!(code.contains("var commonjsModule = undefined;"), "{code}");
+  assert!(!code.contains("typeof module"), "{code}");
+
+  let (format, assets, code) = bundle("node");
+  assert_eq!(format, OutputFormat::Commonjs);
+  assert_eq!(assets, ["bpkg/main.js", "pkg/node.js"]);
+  assert!(!code.contains("node:fs"), "{code}");
+  assert!(
+    code.contains("var commonjsModule = typeof module"),
+    "{code}"
+  );
+}
+
+#[test]
 fn parcel_runtime_module_ids_do_not_depend_on_project_location() {
   let build = |root: &str| {
     let input_fs = memory_fs(&[

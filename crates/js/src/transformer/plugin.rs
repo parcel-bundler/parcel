@@ -103,7 +103,7 @@ impl Transformer for JsTransformer {
     let config = config(&mut asset, options, fs, self)?;
     let source_size = config.code.len();
     let mut resolver = parcel_resolver::Resolver::parcel(options.project_root);
-    resolver.conditions |= ExportsCondition::NODE | ExportsCondition::SOURCE;
+    resolver.conditions.flags |= ExportsCondition::NODE | ExportsCondition::SOURCE;
     // Macros run in Node, so ignore the browser field.
     resolver.entries.remove(parcel_resolver::Fields::BROWSER);
 
@@ -201,10 +201,7 @@ impl Transformer for JsTransformer {
     if let Some(target) = res.target {
       asset.target = target;
     } else if directives.iter().any(|d| d == "use server-entry") {
-      if !matches!(
-        asset.target.environment,
-        Environment::Node | Environment::ReactServer
-      ) {
+      if !asset.target.environment.is_server() {
         return Err(DiagnosticList(vec![Diagnostic {
           origin: Some("@parcel/transformer-js".into()),
           message: "use server-entry must be imported in a server environment".into(),
