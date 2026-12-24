@@ -21,6 +21,7 @@ import Testing
     #expect(ImportType.text.rawValue == PARCEL_IMPORT_TYPE_TEXT.rawValue)
     #expect(ImportType.bytes.rawValue == PARCEL_IMPORT_TYPE_BYTES.rawValue)
     #expect(ImportType.none.rawValue == PARCEL_IMPORT_TYPE_NONE.rawValue)
+    #expect(ImportType.assets.rawValue == PARCEL_IMPORT_TYPE_ASSETS.rawValue)
 
     #expect(BundleBehavior.none.rawValue == PARCEL_BUNDLE_BEHAVIOR_NONE.rawValue)
     #expect(BundleBehavior.inline.rawValue == PARCEL_BUNDLE_BEHAVIOR_INLINE.rawValue)
