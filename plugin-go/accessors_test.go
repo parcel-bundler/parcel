@@ -104,11 +104,10 @@ func TestGlob(t *testing.T) {
 func TestDependencyEnvironment(t *testing.T) {
 	withFrameworkHost(0, func(host frameworkHost) {
 		// Browser is both an environment and the zero value.
-		browser, node := EnvironmentBrowser, EnvironmentNode
 		for _, dep := range []DependencyOptions{
-			{Specifier: "./a"},
-			{Specifier: "./a", Environment: &browser},
-			{Specifier: "./a", Environment: &node},
+			{Specifier: heap("./a")},
+			{Specifier: heap("./a"), Environment: Ptr(EnvironmentBrowser)},
+			{Specifier: heap("./a"), Environment: Ptr(EnvironmentNode)},
 		} {
 			if err := assetWithHandle(1).AddDependency(dep); err != nil {
 				t.Fatal(err)

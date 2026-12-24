@@ -224,6 +224,7 @@ func TestConstantsMatchHeader(t *testing.T) {
 		"PARCEL_RESOLUTION_", // switched on as C constants by writeResolveResult and Resolve
 		"PARCEL_EVENT_",      // switched on as C constants by parcel_plugin_report
 		"PARCEL_IO_",         // switched on as C constants by the file system wrappers
+		"PARCEL_TARGET_HAS_", // set as C constants by TargetOptions, for the fields that are set
 	} {
 		for name := range defs {
 			if strings.HasPrefix(name, prefix) {

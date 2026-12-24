@@ -1,6 +1,7 @@
 //go:build parceltest
 
-// The mock host for the tests of linkers and tags. See testapi.go.
+// The mock host for the tests of entry resolvers, linkers and tags. See
+// testapi.go.
 
 package parcel
 
@@ -27,6 +28,11 @@ static void fw_print(const char *format, ...) {
   va_end(args);
   fw_log_len += len;
   if (fw_log_len >= sizeof(fw_log)) abort();
+}
+
+// Unset strings are not printed, so that an empty one that is set is told apart.
+static void fw_print_string(const char *name, const uint8_t *data, uintptr_t len) {
+  if (data) fw_print(" %s=\"%.*s\"", name, (int)len, (const char *)data);
 }
 
 static void fw_reset(void) {
@@ -64,6 +70,43 @@ static struct Buffer fw_buffer_alloc(const uint8_t *data, uintptr_t len) {
   return buf;
 }
 static void fw_give(struct Buffer *buf, const char *text) { fw_write(buf, (const uint8_t *)text, strlen(text), true); }
+
+static void fw_print_target(const struct TargetOptions *target) {
+  if (target->size != sizeof(struct TargetOptions)) abort();
+  fw_print("{env=%d", target->environment);
+  if (target->flags & PARCEL_TARGET_HAS_OUTPUT_FORMAT) fw_print(" format=%d", target->output_format);
+  if (target->flags & PARCEL_TARGET_HAS_SOURCE_TYPE) fw_print(" source=%d", target->source_type);
+  if (target->flags & PARCEL_TARGET_HAS_SHOULD_OPTIMIZE) fw_print(" optimize=%d", target->should_optimize);
+  if (target->flags & PARCEL_TARGET_HAS_INCLUDE_NODE_MODULES) fw_print(" node_modules=%d", target->include_node_modules);
+  if (target->is_library) fw_print(" library");
+  if (target->engines) {
+    if (target->engines->size != sizeof(struct Engines)) abort();
+    fw_print(" engines=%04x,%04x", target->engines->node, target->engines->safari);
+  }
+  fw_print_string("dist", target->dist_dir, target->dist_dir_len);
+  fw_print_string("url", target->public_url, target->public_url_len);
+  for (uintptr_t i = 0; i < target->environments_len; i++) {
+    fw_print(" ");
+    fw_print_target(&target->environments[i]);
+  }
+  fw_print("}");
+}
+
+// The Entries handle the host below takes. It rejects paths that aren't absolute.
+#define FW_ENTRIES 21
+
+static bool fw_entries_add(Entries entries, const struct EntryOptions *entry) {
+  if (entries != FW_ENTRIES || entry->size != sizeof(struct EntryOptions)) abort();
+  if (!entry->file_path || entry->file_path[0] != '/') return false;
+  fw_print("entry");
+  fw_print_string("file", entry->file_path, entry->file_path_len);
+  fw_print_string("code", entry->code, entry->code_len);
+  fw_print_string("to", entry->dist_entry, entry->dist_entry_len);
+  fw_print(" ");
+  fw_print_target(entry->target);
+  fw_print("\n");
+  return true;
+}
 
 static bool fw_asset_add_dependency(Asset asset, const struct DependencyOptions *dep) {
   fw_print("dependency env=%d,%d\n", dep->has_environment, dep->environment);
@@ -122,6 +165,14 @@ static bool fw_referenced_bundles(struct Buffer *buf, BundleGraph graph, BundleI
   return true;
 }
 
+// The options handle 1 is of a build given a dist dir, a public URL and to
+// optimize, and any other of one that wasn't.
+static void fw_get_dist_dir(struct Buffer *buf, Options options) {
+  if (options == 1) fw_give(buf, "/out");
+}
+static void fw_get_public_url(struct Buffer *buf, Options options) { fw_give(buf, options == 1 ? "/static/" : "/"); }
+static bool fw_get_should_optimize(Options options) { return options == 1; }
+
 static IoStatus fw_glob(struct Buffer *buf, Options options, const uint8_t *pattern, uintptr_t pattern_len) {
   if (!pattern || pattern[0] != '/') {
     fw_give(buf, "Expected an absolute pattern");
@@ -144,6 +195,7 @@ static void install_framework_api(struct ParcelApi *api) {
   api->buffer_write = fw_buffer_write;
   api->buffer_write_utf8 = fw_buffer_write_utf8;
   api->diagnostics_push = fw_diagnostics_push;
+  api->entries_add = fw_entries_add;
   api->asset_add_dependency = fw_asset_add_dependency;
   api->asset_has_tag = fw_asset_has_tag;
   api->asset_add_tag = fw_asset_add_tag;
@@ -153,6 +205,9 @@ static void install_framework_api(struct ParcelApi *api) {
   api->bundle_graph_get_assets_with_tag = fw_assets_with_tag;
   api->bundle_graph_get_used_exports = fw_used_exports;
   api->bundle_graph_get_referenced_bundles = fw_referenced_bundles;
+  api->options_get_dist_dir = fw_get_dist_dir;
+  api->options_get_public_url = fw_get_public_url;
+  api->options_get_should_optimize = fw_get_should_optimize;
   api->fs_glob = fw_glob;
 }
 */
@@ -167,7 +222,7 @@ const taggedAsset = C.FW_TAGGED_ASSET
 // frameworkHost reads what the host from [withFrameworkHost] was passed.
 type frameworkHost struct{}
 
-// log returns a line for each dependency added since the last call.
+// log returns a line for each entry and dependency added since the last call.
 func (frameworkHost) log() string {
 	log := C.GoString(C.fw_get_log())
 	live := C.fw_get_live_buffers()
@@ -179,7 +234,7 @@ func (frameworkHost) log() string {
 }
 
 // withFrameworkHost runs body with parcel_api pointing at a host table that has
-// what linkers and tags need. sizeDelta is as for [hostAPI].
+// what entry resolvers, linkers and tags need. sizeDelta is as for [hostAPI].
 func withFrameworkHost(sizeDelta int, body func(host frameworkHost)) {
 	api := hostAPI(sizeDelta, 0)
 	defer freeHostAPI(api)
@@ -198,6 +253,28 @@ func withDiagnostic(call func(diag *C.DiagnosticOptions)) string {
 	diag.size = C.sizeof_DiagnosticOptions
 	call(diag)
 	return string(bufferBytes(&diag.message))
+}
+
+// withPath passes path to call as Parcel does, in memory that is overwritten
+// once the call returns.
+func withPath(path string, call func(path *C.uint8_t, length C.uintptr_t)) {
+	raw := C.CString(path)
+	call((*C.uint8_t)(unsafe.Pointer(raw)), C.uintptr_t(len(path)))
+	C.memset(unsafe.Pointer(raw), 'x', C.size_t(len(path)))
+	C.free(unsafe.Pointer(raw))
+}
+
+// callResolveEntry calls parcel_plugin_resolve_entry on plugin as Parcel does,
+// and returns whether it resolved the path, and its diagnostic's message.
+func callResolveEntry(plugin any, path string) (resolved bool, message string) {
+	state, free := pluginState(plugin)
+	defer free()
+	message = withDiagnostic(func(diag *C.DiagnosticOptions) {
+		withPath(path, func(path *C.uint8_t, length C.uintptr_t) {
+			resolved = bool(parcel_plugin_resolve_entry(path, length, 1, C.FW_ENTRIES, state, diag))
+		})
+	})
+	return resolved, message
 }
 
 // linkOutcome is what a linker's entry point wrote.
