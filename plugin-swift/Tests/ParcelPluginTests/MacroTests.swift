@@ -14,12 +14,19 @@ final class MacroTests: XCTestCase {
         in: BasicMacroExpansionContext()
       ).map(\.description).joined(separator: "\n"))
     for symbol in [
-      "init2", "deinit", "transform", "resolve", "name", "optimize", "report",
+      "init2", "deinit", "transform", "resolve",
+      "name", "link", "generate", "link_entry", "optimize", "report",
     ] {
       XCTAssertTrue(
         expanded.contains("@_cdecl(\"parcel_plugin_\(symbol)\")"), "missing parcel_plugin_\(symbol)")
     }
-    XCTAssertTrue(expanded.contains("ParcelPlugin.PluginExports<MyPlugin>.initialize("))
+    for function in [
+      "initialize", "link", "generate", "linkEntry",
+    ] {
+      XCTAssertTrue(
+        expanded.contains("ParcelPlugin.PluginExports<MyPlugin>.\(function)("),
+        "nothing calls \(function)")
+    }
   }
 
   func testRejectsAnythingButAMetatype() {

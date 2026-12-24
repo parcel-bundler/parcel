@@ -16,6 +16,7 @@ let examples = [
   "CustomContentTransformer",
   "AsyncPlugin",
   "PrependTransformer",
+  "ServerFunctionLinker",
 ]
 
 let package = Package(

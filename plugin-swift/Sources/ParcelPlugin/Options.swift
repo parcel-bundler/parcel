@@ -133,6 +133,25 @@ public struct FileSystem: Sendable {
     return takeString(&buffer) ?? ""
   }
 
+  /// The paths matching the absolute glob `pattern`, such as
+  /// `/app/routes/**/*.{js,jsx}`, sorted within each directory.
+  ///
+  /// Tracked for the pattern rather than each path: a new file matching it re-runs
+  /// the call that globbed, as does deleting a match.
+  public func glob(_ pattern: String) throws(FileSystemError) -> [String] {
+    // The wrapper reports success, with no matches, when Parcel lacks it.
+    guard parcel_api_has_fs_glob() else {
+      throw .failed(path: pattern, message: "this version of Parcel does not support globbing")
+    }
+    var buffer = CParcelABI.Buffer()
+    let status = options.scope.shared("Options") {
+      withBytes(pattern) { parcel_fs_glob(&buffer, options.raw, $0, $1) }
+    }
+    try check(status, &buffer, pattern)
+    // Each path is followed by a NUL byte.
+    return (takeString(&buffer) ?? "").split(separator: "\0").map(String.init)
+  }
+
   private func check(
     _ status: UInt8, _ buffer: inout CParcelABI.Buffer, _ path: String
   ) throws(FileSystemError) {

@@ -126,7 +126,16 @@ public enum PluginExports<P: Plugin> {
         return
       }
       // Parcel allocated and sized this, so it is written field by field. Every
-      // field here is in the first layout; one added later must check `size` first.
+      // field here is in the first layout but `code` and `tags`, which are
+      // checked against `size` first, so an error leaves nothing written.
+      if case .file(let file) = resolution,
+        let unsupported = unsupportedFeature(of: file, size: output.pointee.size)
+      {
+        reportError(
+          Diagnostic("This version of Parcel does not support resolvers that \(unsupported)"),
+          to: diagnostic)
+        return
+      }
       switch resolution {
       case .unresolved:
         output.pointee.resolution_type = 0
@@ -136,11 +145,135 @@ public enum PluginExports<P: Plugin> {
         if let pipeline = file.pipeline, !pipeline.isEmpty {
           output.pointee.pipeline = allocBuffer(pipeline)
         }
+        if let code = file.code {
+          write(code, to: &output.pointee.code)
+          // An empty buffer is the same as none.
+          if output.pointee.code.data == nil {
+            output.pointee.has_code = true
+          }
+        }
+        if !file.tags.isEmpty {
+          withBytes(file.tags.flatMap(\.id)) { parcel_buffer_write(&output.pointee.tags, $0, $1) }
+        }
       case .external:
         output.pointee.resolution_type = 2
       case .excluded:
         output.pointee.resolution_type = 3
+      case .linked:
+        output.pointee.resolution_type = 4
       }
+    case .failure(let error):
+      reportError(error, to: diagnostic)
+    }
+  }
+
+  /// What `file` uses that a Parcel whose `ResolveResult` is `size` bytes predates.
+  private static func unsupportedFeature(of file: ResolvedFile, size: UInt) -> String? {
+    typealias Raw = CParcelABI.ResolveResult
+    func has<T>(_ field: KeyPath<Raw, T>) -> Bool {
+      size >= UInt(MemoryLayout<Raw>.offset(of: field)! + MemoryLayout<T>.stride)
+    }
+    if file.code != nil, !has(\.code) { return "generate code" }
+    if file.code == .string("") || file.code == .bytes([]), !has(\.has_code) { return "generate empty code" }
+    if !file.tags.isEmpty, !has(\.tags) { return "tag assets" }
+    return nil
+  }
+
+  // ── Link ─────────────────────────────────────────────────────────────────
+
+  public static func link(
+    _ bundleGraph: UInt64,
+    _ dependency: UnsafeRawPointer?,
+    _ options: UInt64,
+    _ output: UnsafeMutableRawPointer?,
+    _ state: UnsafeMutableRawPointer?,
+    _ diagnostic: UnsafeMutableRawPointer?
+  ) {
+    let minSize =
+      MemoryLayout<CParcelABI.LinkDependency>.offset(of: \.bundle)! + MemoryLayout<UInt>.size
+    guard
+      let raw = dependency.flatMap({
+        readSized($0, as: CParcelABI.LinkDependency.self, minSize: minSize)
+      })
+    else {
+      reportError(Diagnostic("Parcel passed no dependency to link"), to: diagnostic)
+      return
+    }
+    let dependency = LinkDependency(raw)
+    linkModule("link", bundleGraph, options, output, state, diagnostic) {
+      try await $0.link(dependency, in: $1, options: $2)
+    }
+  }
+
+  public static func generate(
+    _ bundleGraph: UInt64,
+    _ dependency: UnsafeRawPointer?,
+    _ options: UInt64,
+    _ output: UnsafeMutableRawPointer?,
+    _ state: UnsafeMutableRawPointer?,
+    _ diagnostic: UnsafeMutableRawPointer?
+  ) {
+    let minSize =
+      MemoryLayout<CParcelABI.GenerateDependency>.offset(of: \.dependency_index)!
+      + MemoryLayout<UInt>.size
+    guard
+      let raw = dependency.flatMap({
+        readSized($0, as: CParcelABI.GenerateDependency.self, minSize: minSize)
+      })
+    else {
+      reportError(Diagnostic("Parcel passed no dependency to generate"), to: diagnostic)
+      return
+    }
+    let dependency = GenerateDependency(raw)
+    linkModule("generate", bundleGraph, options, output, state, diagnostic) {
+      try await $0.generate(dependency, in: $1, options: $2)
+    }
+  }
+
+  public static func linkEntry(
+    _ bundleGraph: UInt64,
+    _ bundle: Int,
+    _ options: UInt64,
+    _ output: UnsafeMutableRawPointer?,
+    _ state: UnsafeMutableRawPointer?,
+    _ diagnostic: UnsafeMutableRawPointer?
+  ) {
+    linkModule("linkEntry", bundleGraph, options, output, state, diagnostic) {
+      try await $0.linkEntry(bundle, in: $1, options: $2)
+    }
+  }
+
+  /// Runs `body` with the linker, and writes the module it returns, if any, to the
+  /// `LinkResult` at `output`.
+  private static func linkModule(
+    _ entry: StaticString,
+    _ bundleGraph: UInt64,
+    _ options: UInt64,
+    _ output: UnsafeMutableRawPointer?,
+    _ state: UnsafeMutableRawPointer?,
+    _ diagnostic: UnsafeMutableRawPointer?,
+    _ body: @escaping @Sendable (any Linker, BundleGraph, Options) async throws -> LinkedModule?
+  ) {
+    guard let linker = role(state, diagnostic, \.linker, "a linker") else { return }
+    let scope = CallScope(entry)
+    defer { scope.close() }
+
+    let result = runOnHostThread {
+      let options = Options(raw: options, scope: scope)
+      return try await body(linker, BundleGraph(raw: bundleGraph, options: options), options)
+    }
+    switch result {
+    case .success(let module):
+      guard let module, let output = output?.assumingMemoryBound(to: LinkResult.self) else {
+        return
+      }
+      // Parcel allocated and sized this, so it is written field by field. Every
+      // field here is in the first layout; one added later must check `size` first.
+      withBytes(module.code.encoded) { parcel_buffer_write(&output.pointee.code, $0, $1) }
+      if let id = module.id, !id.isEmpty {
+        withBytes(id) { parcel_buffer_write_utf8(&output.pointee.id, $0, $1) }
+      }
+      output.pointee.linked = true
     case .failure(let error):
       reportError(error, to: diagnostic)
     }
@@ -323,6 +456,7 @@ public enum PluginExports<P: Plugin> {
     case "a transformer": "Transformer"
     case "a resolver": "Resolver"
     case "a namer": "Namer"
+    case "a linker": "Linker"
     case "an optimizer": "Optimizer"
     default: "Reporter"
     }
@@ -335,6 +469,7 @@ final class PluginState: Sendable {
   let transformer: (any Transformer)?
   let resolver: (any Resolver)?
   let namer: (any Namer)?
+  let linker: (any Linker)?
   let optimizer: (any Optimizer)?
   let reporter: (any Reporter)?
 
@@ -343,6 +478,7 @@ final class PluginState: Sendable {
     transformer = plugin as? any Transformer
     resolver = plugin as? any Resolver
     namer = plugin as? any Namer
+    linker = plugin as? any Linker
     optimizer = plugin as? any Optimizer
     reporter = plugin as? any Reporter
   }

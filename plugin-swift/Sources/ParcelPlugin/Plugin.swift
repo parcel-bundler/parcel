@@ -6,8 +6,8 @@
 
 /// A native Parcel plugin.
 ///
-/// Conform to one or more of ``Transformer``, ``Resolver``, ``Namer``,
-/// ``Optimizer``, and ``Reporter``, then export the type with
+/// Conform to one or more of ``Transformer``, ``Resolver``,
+/// ``Namer``, ``Linker``, ``Optimizer``, and ``Reporter``, then export the type with
 /// ``parcelPlugin(_:)`` once, at file scope:
 ///
 /// ```swift
@@ -108,6 +108,47 @@ public protocol Namer: Plugin {
   /// to pass it to the next namer.
   func name(_ bundle: OutputBundle, in bundleGraph: BundleGraph, options: Options) async throws
     -> String?
+}
+
+/// Generates modules once the bundle graph is complete, before packaging: in place
+/// of what an importer sees for a dependency, for a dependency a resolver resolved
+/// as ``ResolveResult/linked``, or to run before a bundle's entries.
+///
+/// Every method generates nothing by default; implement those you need. Parcel
+/// calls them in parallel.
+public protocol Linker: Plugin {
+  /// Returns the module the importer of `dependency` sees in place of the asset it
+  /// resolved to, or `nil` to leave the dependency to the next linker.
+  ///
+  /// Called for every dependency of every bundled asset that resolves to an asset,
+  /// so return quickly for those the linker doesn't handle.
+  func link(_ dependency: LinkDependency, in bundleGraph: BundleGraph, options: Options)
+    async throws -> LinkedModule?
+
+  /// Returns the module for `dependency`, which a resolver resolved as
+  /// ``ResolveResult/linked``, generated from the bundle graph, or `nil` to leave
+  /// it to the next linker. It's an error if no linker generates it.
+  func generate(_ dependency: GenerateDependency, in bundleGraph: BundleGraph, options: Options)
+    async throws -> LinkedModule?
+
+  /// Returns a module that runs when the bundle at index `bundle` starts, before
+  /// its entries, or `nil` for none. Called once for each bundle.
+  func linkEntry(_ bundle: BundleIndex, in bundleGraph: BundleGraph, options: Options)
+    async throws -> LinkedModule?
+}
+
+extension Linker {
+  public func link(_ dependency: LinkDependency, in bundleGraph: BundleGraph, options: Options)
+    async throws -> LinkedModule?
+  { nil }
+
+  public func generate(
+    _ dependency: GenerateDependency, in bundleGraph: BundleGraph, options: Options
+  ) async throws -> LinkedModule? { nil }
+
+  public func linkEntry(_ bundle: BundleIndex, in bundleGraph: BundleGraph, options: Options)
+    async throws -> LinkedModule?
+  { nil }
 }
 
 /// The output of an ``Optimizer``.
