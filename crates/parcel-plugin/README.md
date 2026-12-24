@@ -80,13 +80,13 @@ name the plugin by its package name, as users will:
 
 A plugin that needs several plugin types, such as a framework's, can ship a preset: a config in
 its package naming its plugins in each pipeline, which apps extend. A preset names its own plugins
-by its package's name, or by relative paths. An app configures a preset as it configures a plugin,
-with `config`:
+by its package's name, or by relative paths. An app can configure a preset with `config`, as it does
+a plugin:
 
 ```json
 {
   "extends": {
-    "plugin": "my-framework/parcelrc.json",
+    "preset": "my-framework/parcelrc.json",
     "config": { "routesDirectory": "app/routes" }
   }
 }
@@ -106,8 +106,21 @@ nested or have different names. `config` has the defaults, for options the app d
 ```
 
 The empty pointer is the whole value: `{ "": "" }` gives a plugin all of the options. Without
-`configBindings`, it gets none. An entry can't configure a plugin that `"..."` includes, so name the plugin instead of `"..."`, with a glob that also matches the type it outputs
-(`*.{js,tsx}`, not `*.tsx`). Otherwise the default pipeline runs it again.
+`configBindings`, it gets none. An entry can't configure a plugin that `"..."` includes, so name the
+plugin instead of `"..."`, with a glob that also matches the type it outputs (`*.{js,tsx}`, not
+`*.tsx`). Otherwise the default pipeline runs it again.
+
+A preset passes options to one it extends in the same way:
+
+```json
+{
+  "extends": {
+    "preset": "other-preset/parcelrc.json",
+    "config": { "mode": "server" },
+    "configBindings": { "/routes": "/routesDirectory" }
+  }
+}
+```
 
 To publish, build for every platform with the reusable workflow described in
 [.github/scripts/native-plugin](https://github.com/parcel-bundler/parcel/blob/v3/.github/scripts/native-plugin/README.md),

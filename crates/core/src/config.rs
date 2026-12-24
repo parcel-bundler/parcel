@@ -29,8 +29,8 @@ impl ParcelConfig {
     Self::read_preset(fs, path, factory, None)
   }
 
-  /// Reads the config at `path`, a preset extended with `options`, as `"extends": {"plugin":
-  /// "preset", "config": {...options}}`. Its entries get those their `configBindings` name.
+  /// Reads the config at `path`, a preset extended with `options`, as `"extends": {"preset":
+  /// "my-preset", "config": {...options}}`. Its entries get those their `configBindings` name.
   pub fn read_preset(
     fs: &dyn FileSystem,
     path: PathId,
@@ -385,28 +385,15 @@ struct EntryContext<'a> {
   options: Option<&'a serde_json::Value>,
 }
 
-impl PluginWithConfig {
-  fn plugin(&self) -> &str {
-    match self {
-      PluginWithConfig::Plugin(p) => p,
-      PluginWithConfig::Config { plugin, .. } => plugin,
-    }
-  }
-
-  /// The plugin's name, and its config with the options bound to it.
+impl EntryContext<'_> {
+  /// The config of the entry naming `name`, a plugin or preset, with the options bound to it.
   fn configure(
-    self,
-    ctx: &EntryContext,
-  ) -> Result<(String, Option<serde_json::Value>), DiagnosticList> {
-    let (plugin, mut config, bindings) = match self {
-      PluginWithConfig::Plugin(plugin) => (plugin, None, None),
-      PluginWithConfig::Config {
-        plugin,
-        config,
-        config_bindings,
-      } => (plugin, config, config_bindings),
-    };
-    let error = |d: Diagnostic| d.with_url(&SourceUrl::from_path(&ctx.from));
+    &self,
+    name: &str,
+    mut config: Option<serde_json::Value>,
+    bindings: Option<IndexMap<String, String>>,
+  ) -> Result<Option<serde_json::Value>, DiagnosticList> {
+    let error = |d: Diagnostic| d.with_url(&SourceUrl::from_path(&self.from));
 
     for (field, option) in bindings.iter().flatten() {
       if let Some(pointer) = [field, option]
@@ -415,17 +402,26 @@ impl PluginWithConfig {
       {
         return Err(
           error(Diagnostic::from_message(format!(
-            "Invalid binding \"{pointer}\" in `configBindings` of {plugin}: expected a JSON Pointer, e.g. \"/{pointer}\""
+            "Invalid binding \"{pointer}\" in `configBindings` of {name}: expected a JSON Pointer, e.g. \"/{pointer}\""
           )))
           .into(),
         );
       }
-      if let Some(value) = ctx.options.and_then(|options| options.pointer(option)) {
+      if let Some(value) = self.options.and_then(|options| options.pointer(option)) {
         bind(config.get_or_insert(serde_json::Value::Null), field, value).map_err(error)?;
       }
     }
 
-    Ok((plugin, config))
+    Ok(config)
+  }
+}
+
+impl PluginWithConfig {
+  fn plugin(&self) -> &str {
+    match self {
+      PluginWithConfig::Plugin(p) => p,
+      PluginWithConfig::Config { plugin, .. } => plugin,
+    }
   }
 
   fn resolve<
@@ -436,8 +432,51 @@ impl PluginWithConfig {
     ctx: &EntryContext,
     factory: &F,
   ) -> Result<Arc<T>, DiagnosticList> {
-    let (plugin, config) = self.configure(ctx)?;
-    factory(&plugin, config)
+    match self {
+      PluginWithConfig::Plugin(plugin) => factory(&plugin, None),
+      PluginWithConfig::Config {
+        plugin,
+        config,
+        config_bindings,
+      } => {
+        let config = ctx.configure(&plugin, config, config_bindings)?;
+        factory(&plugin, config)
+      }
+    }
+  }
+}
+
+/// A config to extend, alone or configured with options.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum PresetWithConfig {
+  Preset(String),
+  #[serde(rename_all = "camelCase")]
+  Config {
+    preset: String,
+    config: Option<serde_json::Value>,
+    /// In a preset that extends another, as in [`PluginWithConfig::Config`].
+    config_bindings: Option<IndexMap<String, String>>,
+  },
+}
+
+impl PresetWithConfig {
+  fn resolve(
+    self,
+    ctx: &EntryContext,
+    factory: &dyn PluginFactory,
+  ) -> Result<ParcelConfig, DiagnosticList> {
+    match self {
+      PresetWithConfig::Preset(preset) => factory.config(&preset, ctx.from, None),
+      PresetWithConfig::Config {
+        preset,
+        config,
+        config_bindings,
+      } => {
+        let config = ctx.configure(&preset, config, config_bindings)?;
+        factory.config(&preset, ctx.from, config.as_ref())
+      }
+    }
   }
 }
 
@@ -453,10 +492,13 @@ struct RawParcelConfig {
 }
 
 #[derive(Deserialize)]
-#[serde(untagged)]
+#[serde(
+  untagged,
+  expecting = "expected a preset to extend, or a list of them, each its name or `{\"preset\": name, \"config\": {...}}`"
+)]
 enum ParcelConfigExtends {
-  One(PluginWithConfig),
-  Many(Vec<PluginWithConfig>),
+  One(PresetWithConfig),
+  Many(Vec<PresetWithConfig>),
 }
 
 #[derive(Default, Deserialize)]
@@ -527,19 +569,15 @@ impl RawParcelConfig {
   ) -> Result<ParcelConfig, DiagnosticList> {
     let ctx = EntryContext { from, options };
 
-    // A config to extend is named as a plugin is: `"preset"`, or `{"plugin": "preset", "config":
-    // {...options}}`.
     let extends = match self.extends {
       None => Vec::new(),
-      Some(ParcelConfigExtends::One(e)) => vec![e],
-      Some(ParcelConfigExtends::Many(a)) => a,
+      Some(ParcelConfigExtends::One(preset)) => vec![preset],
+      Some(ParcelConfigExtends::Many(presets)) => presets,
     }
     .into_iter()
-    .map(|e| {
-      let (preset, options) = e.configure(&ctx)?;
-      factory.config(&preset, from, options.as_ref())
-    })
+    .map(|preset| preset.resolve(&ctx, factory))
     .collect::<Result<Vec<_>, DiagnosticList>>()?;
+
     let mut transformers = self
       .transformers
       .unwrap_or_default()

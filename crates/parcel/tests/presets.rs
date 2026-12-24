@@ -1,5 +1,5 @@
 //! A framework distributed as a preset: a config in its package naming its plugins, which an app
-//! extends with options, `"extends": {"plugin": "preset", "config": {...options}}`.
+//! extends with options, `"extends": {"preset": "my-preset", "config": {...options}}`.
 #[path = "../../core/tests/support/mod.rs"]
 mod test_utils;
 
@@ -136,7 +136,7 @@ fn comments(output: &str) -> Vec<&str> {
 #[test]
 fn a_preset_s_plugins_only_get_the_options_bound_to_them() {
   let output = build(
-    r#"{"extends": {"plugin": "parcel-preset-framework/parcelrc", "config": {"routes": "app/routes", "prerender": true}}}"#,
+    r#"{"extends": {"preset": "parcel-preset-framework/parcelrc", "config": {"routes": "app/routes", "prerender": true}}}"#,
   )
   .unwrap();
   assert_eq!(
@@ -181,7 +181,7 @@ const OTHER: &str = r#"{
 #[test]
 fn bindings_give_options_to_another_package_s_plugin() {
   let output = build_with(
-    r#"{"extends": {"plugin": "parcel-preset-wrapper/parcelrc.json", "config": {"level": "high", "a/b": ["first"], "flag": false, "unbound": 1}}}"#,
+    r#"{"extends": {"preset": "parcel-preset-wrapper/parcelrc.json", "config": {"level": "high", "a/b": ["first"], "flag": false, "unbound": 1}}}"#,
     OTHER,
   )
   .unwrap();
@@ -198,7 +198,7 @@ fn a_binding_to_a_missing_option_keeps_the_default() {
   let expected = r#"other: {"literal":"/level","level":"default","nested":{"kept":1}}"#;
   for parcelrc in [
     r#"{"extends": "parcel-preset-wrapper/parcelrc.json"}"#,
-    r#"{"extends": {"plugin": "parcel-preset-wrapper/parcelrc.json", "config": {}}}"#,
+    r#"{"extends": {"preset": "parcel-preset-wrapper/parcelrc.json", "config": {}}}"#,
   ] {
     assert_eq!(comments(&build_with(parcelrc, OTHER).unwrap()), [expected]);
   }
@@ -207,13 +207,34 @@ fn a_binding_to_a_missing_option_keeps_the_default() {
 #[test]
 fn a_preset_binds_options_of_a_preset_it_extends() {
   let output = build_with(
-    r#"{"extends": {"plugin": "parcel-preset-wrapper/parcelrc.json", "config": {"app": {"dir": "pages"}}}}"#,
+    r#"{"extends": {"preset": "parcel-preset-wrapper/parcelrc.json", "config": {"app": {"dir": "pages"}}}}"#,
     r#"{
       "extends": {
-        "plugin": "parcel-preset-framework/parcelrc",
+        "preset": "parcel-preset-framework/parcelrc",
         "config": {"prerender": true},
         "configBindings": {"/routes": "/app/dir"}
       }
+    }"#,
+  )
+  .unwrap();
+  assert_eq!(
+    comments(&output),
+    [
+      r#"own: {"glob":"*.js","routes":"pages","prerender":true}"#,
+      "local: null",
+      "other: null",
+    ]
+  );
+}
+
+#[test]
+fn a_preset_passes_all_of_its_options_to_a_preset_it_extends() {
+  let output = build_with(
+    r#"{"extends": {"preset": "parcel-preset-wrapper/parcelrc.json", "config": {"routes": "pages", "prerender": true}}}"#,
+    r#"{
+      "extends": [
+        {"preset": "parcel-preset-framework/parcelrc", "configBindings": {"": ""}}
+      ]
     }"#,
   )
   .unwrap();
@@ -237,7 +258,7 @@ fn a_binding_can_give_a_plugin_all_of_the_options() {
       }}"#
     );
     build_with(
-      r#"{"extends": {"plugin": "parcel-preset-wrapper/parcelrc.json", "config": {"a": 1, "b": 2}}}"#,
+      r#"{"extends": {"preset": "parcel-preset-wrapper/parcelrc.json", "config": {"a": 1, "b": 2}}}"#,
       &wrapper,
     )
     .unwrap()
@@ -270,7 +291,7 @@ fn invalid_bindings_are_errors() {
       }}"#
     );
     let errors = build_with(
-      r#"{"extends": {"plugin": "parcel-preset-wrapper/parcelrc.json", "config": {"level": 1}}}"#,
+      r#"{"extends": {"preset": "parcel-preset-wrapper/parcelrc.json", "config": {"level": 1}}}"#,
       &wrapper,
     )
     .unwrap_err();
