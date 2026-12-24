@@ -103,6 +103,16 @@ struct Framework: EntryResolver {
         code: options.fileSystem.exists(server) ? nil : .string(defaultServer)),
     ]
   }
+
+  // Optional. Runs after every bundle is written, so bundle names are final.
+  func generateOutputs(for path: String, in bundleGraph: BundleGraph, options: Options)
+    async throws -> [OutputFile]
+  {
+    let names = bundleGraph.bundles.compactMap(\.name)
+    return [
+      OutputFile(path: "\(path)/dist/bundles.txt", contents: .string(names.joined(separator: "\n")))
+    ]
+  }
 }
 ```
 

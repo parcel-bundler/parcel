@@ -12,7 +12,8 @@
 //   modules, which only the complete bundle graph knows.
 // - As an entry resolver, it resolves the project directory to the app's client
 //   entry, and a server entry, which it generates when the project doesn't have its
-//   own `server.js`.
+//   own `server.js`. Once the build is finished, it generates a manifest naming the
+//   client's bundle.
 //
 //   swift build -c release --product ServerFunctionLinker
 //
@@ -53,6 +54,23 @@ struct ServerFunctionLinker: EntryResolver, Transformer, Resolver, Linker {
         target: TargetOptions(
           .node, outputFormat: .commonJS, engines: Engines(node: Version(major: 18))),
         code: hasServer ? nil : .string("module.exports = 'generated server';\n")),
+    ]
+  }
+
+  func generateOutputs(for path: String, in bundleGraph: BundleGraph, options: Options)
+    async throws -> [OutputFile]
+  {
+    // Written once bundles have their final names.
+    guard
+      let client = bundleGraph.bundles.first(where: {
+        $0.target.environment == .browser && $0.type == "js"
+      })
+    else { return [] }
+    guard let name = client.name else { throw Diagnostic("the client bundle has no name") }
+    return [
+      OutputFile(
+        path: "\(client.target.distDir)/manifest.json",
+        contents: .string(#"{"name": "app", "client": \#(stringLiteral(name))}"#))
     ]
   }
 
@@ -134,7 +152,7 @@ struct ServerFunctionLinker: EntryResolver, Transformer, Resolver, Linker {
   }
 }
 
-/// `string` as a JavaScript string literal.
+/// `string` as a JavaScript string literal, which is also valid JSON.
 func stringLiteral(_ string: String) -> String {
   var literal = "\""
   for scalar in string.unicodeScalars {

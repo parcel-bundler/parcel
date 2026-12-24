@@ -63,6 +63,26 @@ private struct FrameworkPlugin: EntryResolver, Linker, Resolver {
     }
   }
 
+  func generateOutputs(
+    for path: String, in bundleGraph: ParcelPlugin.BundleGraph, options: ParcelPlugin.Options
+  ) async throws -> [OutputFile] {
+    switch path {
+    case "/app":
+      return [
+        OutputFile(path: "/out/a.json", contents: .string("{}")),
+        OutputFile(path: "/out/b.bin", contents: .bytes([0, 0xff])),
+        OutputFile(path: "/out/empty", contents: .string("")),
+      ]
+    case "/relative":
+      return [OutputFile(path: "a.json", contents: .string("{}"))]
+    case "/escape":
+      escapedGraph.withLock { $0 = bundleGraph }
+      return []
+    default:
+      throw ParcelPlugin.Diagnostic("no outputs")
+    }
+  }
+
   func link(
     _ dependency: ParcelPlugin.LinkDependency, in bundleGraph: ParcelPlugin.BundleGraph,
     options: ParcelPlugin.Options
@@ -124,15 +144,21 @@ private struct NotOne: Reporter {
   init(config: NoConfig, context: InitContext) {}
 }
 
-/// A resolver and linker relying on the default for everything optional.
-private struct Minimal: Resolver, Linker {
+/// A resolver, entry resolver and linker relying on the default for everything optional.
+private struct Minimal: Resolver, EntryResolver, Linker {
   init(config: NoConfig, context: InitContext) {}
 
   func resolve(
     _ dependency: ParcelPlugin.Dependency, specifier: String, pipeline: String?,
     options: ParcelPlugin.Options
   ) async throws -> ParcelPlugin.ResolveResult { .unresolved }
+
+  func resolveEntry(_ path: String, options: ParcelPlugin.Options) async throws
+    -> [ParcelPlugin.EntryOptions]?
+  { nil }
 }
+
+private let escapedGraph = Mutex<ParcelPlugin.BundleGraph?>(nil)
 
 // ── Mock host ───────────────────────────────────────────────────────────────
 
@@ -161,7 +187,13 @@ private struct RecordedEntry {
   var target: RecordedTarget
 }
 
+private struct RecordedOutput: Equatable {
+  var path: String
+  var contents: [UInt8]
+}
+
 private let entries = Mutex<[UInt64: [RecordedEntry]]>([:])
+private let outputs = Mutex<[UInt64: [RecordedOutput]]>([:])
 /// The messages pushed to each diagnostics list.
 private let diagnostics = Mutex<[UInt64: [String]]>([:])
 /// The ids of the tags on each asset handle.
@@ -290,6 +322,14 @@ func mockEntryPointFunctions(_ api: inout ParcelApi) {
       filePath: path, code: string(entry.pointee.code, entry.pointee.code_len),
       distEntry: string(entry.pointee.dist_entry, entry.pointee.dist_entry_len), target: target)
     entries.withLock { $0[handle, default: []].append(recorded) }
+    return true
+  }
+  api.outputs_add = { handle, path, pathCount, contents, count in
+    guard let path = string(path, pathCount), path.hasPrefix("/") else { return false }
+    let contents = Array(UnsafeBufferPointer(start: contents, count: Int(count)))
+    outputs.withLock {
+      $0[handle, default: []].append(RecordedOutput(path: path, contents: contents))
+    }
     return true
   }
   api.asset_add_tag = { asset, tag in
@@ -510,6 +550,64 @@ private func linkOutcome(
     let (resolved, _, errors) = resolveEntry("/app", with: NotOne.self)
     #expect(!resolved)
     #expect(errors == ["NotOne is configured as an entry resolver, but is not one"])
+  }
+
+  private func generateOutputs<P: Plugin>(for path: String, with plugin: P.Type) -> (
+    outputs: [RecordedOutput], errors: [String]
+  ) {
+    let handle = nextHandle.add(1, ordering: .relaxed).newValue
+    let ((), errors) = withState(of: plugin) { state in
+      withDiagnostic { diagnostic in
+        withBytes(path) { path, count in
+          if plugin == FrameworkPlugin.self {
+            parcel_plugin_generate_outputs(path, count, 1, 1, handle, state, diagnostic)
+          } else {
+            PluginExports<P>.generateOutputs(path, Int(count), 1, 1, handle, state, diagnostic)
+          }
+        }
+      }
+    }
+    return (outputs.withLock { $0[handle] } ?? [], errors)
+  }
+
+  @Test func generatesOutputs() {
+    let (outputs, errors) = generateOutputs(for: "/app", with: FrameworkPlugin.self)
+    #expect(errors == [])
+    #expect(
+      outputs == [
+        RecordedOutput(path: "/out/a.json", contents: Array("{}".utf8)),
+        RecordedOutput(path: "/out/b.bin", contents: [0, 0xff]),
+        RecordedOutput(path: "/out/empty", contents: []),
+      ])
+  }
+
+  @Test func generatesNoOutputsByDefault() {
+    let (outputs, errors) = generateOutputs(for: "/app", with: Minimal.self)
+    #expect(outputs == [] && errors == [])
+  }
+
+  @Test func reportsOutputErrors() {
+    #expect(generateOutputs(for: "/x", with: FrameworkPlugin.self).errors == ["no outputs"])
+    let errors = generateOutputs(for: "/relative", with: FrameworkPlugin.self).errors
+    #expect(errors.count == 1 && errors[0].contains("a.json: its path must be absolute"))
+  }
+
+  /// The graph is valid only until the call that received it returns.
+  @Test func usingAnEscapedBundleGraphTraps() async throws {
+    let result = try await #require(
+      processExitsWith: .failure, observing: [\.standardErrorContent]
+    ) {
+      withState(of: FrameworkPlugin.self) { state in
+        withBytes("/escape") {
+          parcel_plugin_generate_outputs($0, $1, 1, 1, 1, state, nil)
+        }
+      }
+      _ = escapedGraph.withLock { $0 }?.assetCount
+    }
+    #if DEBUG  // Release builds don't print why they trap.
+      let message = String(decoding: result.standardErrorContent, as: UTF8.self)
+      #expect(message.contains("BundleGraph used after the generateOutputs call"))
+    #endif
   }
 }
 
