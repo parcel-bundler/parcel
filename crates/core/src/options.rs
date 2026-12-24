@@ -44,6 +44,35 @@ pub struct ParcelOptions {
   /// they load). Runtimes cache modules and whatever state they hold, so a change to anything
   /// read here requires a full rebuild. `None` leaves reads untracked, using `input_fs`.
   pub plugin_tracker: Option<Arc<TrackingFileSystem>>,
+  /// What the build was given to construct entries' targets from, for options a target doesn't
+  /// set itself.
+  pub default_target_options: DefaultTargetOptions,
+}
+
+/// The options the build was given for targets that don't set their own, e.g. `--dist-dir` and
+/// `--public-url`.
+#[derive(Clone, Debug, Default)]
+pub struct DefaultTargetOptions {
+  /// The output directory. `None` builds into `dist` in the project root, or in a package's
+  /// directory for a package's targets.
+  pub dist_dir: Option<PathId>,
+  pub public_url: String,
+  pub source_map: Option<TargetSourceMapOptions>,
+  /// Whether to optimize: `--optimize`, else in production mode.
+  pub should_optimize: bool,
+}
+
+impl DefaultTargetOptions {
+  pub fn new(options: &BuildOptions) -> Self {
+    DefaultTargetOptions {
+      dist_dir: options.dist_dir,
+      public_url: options.public_url.clone(),
+      source_map: options.source_map.clone(),
+      should_optimize: options
+        .optimize
+        .unwrap_or(options.mode == BuildMode::Production),
+    }
+  }
 }
 
 impl Default for ParcelOptions {
@@ -60,6 +89,7 @@ impl Default for ParcelOptions {
       reporters: Reporters::none(),
       content_hash: false,
       plugin_tracker: None,
+      default_target_options: Default::default(),
     }
   }
 }

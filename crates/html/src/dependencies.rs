@@ -514,7 +514,7 @@ impl<'arena, 'a> DependencyCollector<'arena, 'a> {
           }
 
           if source_type == SourceType::Module
-            && self.target.engines.supports(EnvironmentFeature::Esmodules)
+            && self.target.supports(EnvironmentFeature::Esmodules)
             && !is_svg
           {
             output_format = OutputFormat::Esmodule;
@@ -569,7 +569,7 @@ impl<'arena, 'a> DependencyCollector<'arena, 'a> {
           let code = node.text_content();
 
           if source_type == SourceType::Module {
-            if self.target.engines.supports(EnvironmentFeature::Esmodules) && !is_svg {
+            if self.target.supports(EnvironmentFeature::Esmodules) && !is_svg {
               output_format = OutputFormat::Esmodule;
             } else {
               node.remove_attribute(expanded_name!("", "type"));

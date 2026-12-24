@@ -6,7 +6,7 @@ use parcel_core::{
   Asset, AssetGraph, AssetIndex, AssetType, BuildMode, Bundle, BundleBehavior, BundleFlags,
   BundleGraph, BundleGraphDependencyResolution, Bundler, ContentType, DependencyFlags,
   DependencyId, Diagnostic, DiagnosticList, Environment, EnvironmentFlags, ImportType,
-  ParcelOptions, Priority, SpecifierType,
+  ParcelOptions, PathId, Priority, SpecifierType,
 };
 
 use crate::library_bundler::LibraryBundler;
@@ -251,6 +251,13 @@ impl Bundler for DefaultBundler {
     // same assets because their packager cannot use empty execution facades.
     let mut mirrored_bundles = HashMap::<usize, Vec<usize>>::new();
 
+    // The paths entry resolvers asked for entries' bundles to be written to, by entry asset.
+    let entry_dist_paths: HashMap<AssetIndex, PathId> = asset_graph
+      .entries
+      .iter()
+      .filter_map(|entry| Some((asset_graph.resolved_entry(entry)?, entry.dist_entry?)))
+      .collect();
+
     // Create bundles for each bundle root first.
     for (root_index, bundle_root_asset_index) in bundle_roots.iter_active() {
       let asset = &asset_graph.asset(bundle_root_asset_index);
@@ -288,7 +295,12 @@ impl Bundler for DefaultBundler {
         } else {
           BundleFlags::empty()
         },
-        dist_path: None,
+        dist_path: match members {
+          [member] if bundle_roots.is_entry_root(root_index) => {
+            entry_dist_paths.get(member).copied()
+          }
+          _ => None,
+        },
         assets: Vec::new(),
         entry_assets: if executes_on_load {
           members.to_vec()
@@ -319,7 +331,8 @@ impl Bundler for DefaultBundler {
                 target: bundles[existing].target.clone(),
                 bundle_behavior: bundles[existing].bundle_behavior,
                 flags: bundles[existing].flags,
-                dist_path: None,
+                // The entry's path, which the facade now loads instead.
+                dist_path: bundles[existing].dist_path.take(),
                 assets: Vec::new(),
                 main_entry_asset: Some(previous_root),
                 entry_assets: vec![previous_root],

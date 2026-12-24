@@ -1,4 +1,5 @@
 {
+  "entryResolvers": ["@parcel/entry-resolver-default"],
   "resolvers": ["@parcel/resolver-default"],
   "transformers": {
     "bundle-text:*": ["...", "@parcel/transformer-inline"],
