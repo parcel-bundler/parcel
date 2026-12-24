@@ -97,12 +97,7 @@ impl JsContent {
         .flags
         .contains(EnvironmentFlags::SHOULD_OPTIMIZE);
       insert_node_replacements(&mut ast, content, asset, bundle, should_optimize);
-      insert_node_replacement_helpers(
-        &mut ast,
-        content,
-        bundle.target.output_format,
-        should_optimize,
-      );
+      insert_node_replacement_helpers(&mut ast, content, &bundle.target, should_optimize);
 
       let used_symbols = asset
         .symbols

@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, hash::Hash, num::NonZeroU16, str::FromStr, sync::Arc};
 
-use crate::{Defines, Diagnostic, PathId, SourceUrl, impl_bitflags_serde};
+use crate::{Conditions, Defines, Diagnostic, PathId, SourceUrl, impl_bitflags_serde};
 use bitflags::bitflags;
 use browserslist::Distrib;
 use serde::{Deserialize, Serialize};
@@ -19,8 +19,11 @@ pub struct Target {
   pub engines: Engines,
   pub dist_dir: PathId,
   pub public_url: String,
-  /// The environment variables and globals defined for the target's code.
+  /// The expressions defined for the target's code.
   pub defines: Arc<Defines>,
+  /// Conditions to resolve packages' `exports` with, besides those of the environment,
+  /// e.g. `react-server`.
+  pub conditions: Conditions,
   /// The accumulated style loading condition from the `@import` chain that
   /// loads a stylesheet. Each conditional variant of a stylesheet becomes a
   /// separate asset, transformed and bundled independently; the packager wraps
@@ -65,6 +68,7 @@ pub struct TargetConfig {
   pub dist_dir: PathId,
   pub public_url: String,
   pub defines: Arc<Defines>,
+  pub conditions: Conditions,
 }
 
 impl TargetConfig {
@@ -74,6 +78,11 @@ impl TargetConfig {
     let mut target = self.clone();
     target.environment = environment;
     target.source_type = SourceType::Module;
+    // The conditions are those of server code, or of browser code: code switched from one to the
+    // other has none.
+    if environment.is_browser() != self.environment.is_browser() {
+      target.conditions = Conditions::default();
+    }
     match environment {
       Environment::ReactServer => {
         if target.output_format == OutputFormat::Global {
@@ -108,6 +117,7 @@ impl TargetConfig {
       && self.dist_dir == target.dist_dir
       && self.public_url == target.public_url
       && self.defines == target.defines
+      && self.conditions == target.conditions
   }
 
   /// Hashes the same as [`Target::stable_hash`] does its target, without the group.
@@ -128,6 +138,7 @@ impl TargetConfig {
     SourceUrl::from_directory_path(&self.dist_dir).stable_hash(project_root, state);
     self.public_url.hash(state);
     self.defines.stable_hash(state);
+    stable_hash_conditions(&self.conditions, state);
   }
 }
 
@@ -199,6 +210,7 @@ impl EntryTargets {
       dist_dir: config.dist_dir,
       public_url: config.public_url.clone(),
       defines: config.defines.clone(),
+      conditions: config.conditions.clone(),
       style_condition: None,
     }
   }
@@ -231,6 +243,7 @@ impl Target {
         dist_dir: self.dist_dir,
         public_url: self.public_url.clone(),
         defines: self.defines.clone(),
+        conditions: self.conditions.clone(),
       },
       [],
     )
@@ -359,6 +372,7 @@ impl Target {
     SourceUrl::from_directory_path(&self.dist_dir).stable_hash(project_root, state);
     self.public_url.hash(state);
     self.defines.stable_hash(state);
+    stable_hash_conditions(&self.conditions, state);
     // Only hashed when present so unconditioned targets keep their identity.
     if let Some(condition) = &self.style_condition {
       condition.hash(state);
@@ -843,12 +857,27 @@ pub enum Environment {
   ElectronRenderer,
   ReactClient,
   ReactServer,
+  Bun,
+  Deno,
+  /// Cloudflare Workers.
+  Workerd,
 }
 
 impl Environment {
+  /// Whether code in this environment runs on Node, or a runtime with Node's built-in modules (and
+  /// globals such as `process`): Bun, Deno, and workerd (with `nodejs_compat`).
   pub fn is_node(&self) -> bool {
     use Environment::*;
-    matches!(self, Node | ElectronMain | ElectronRenderer | ReactServer)
+    matches!(
+      self,
+      Node | ElectronMain | ElectronRenderer | ReactServer | Bun | Deno | Workerd
+    )
+  }
+
+  /// Whether Node's built-in modules must be imported with the `node:` scheme (`node:fs`) rather
+  /// than as bare specifiers (`fs`).
+  pub fn requires_node_scheme(&self) -> bool {
+    matches!(self, Environment::Deno | Environment::Workerd)
   }
 
   pub fn is_browser(&self) -> bool {
@@ -871,7 +900,7 @@ impl Environment {
 
   pub fn is_server(&self) -> bool {
     use Environment::*;
-    matches!(self, Node | ReactServer)
+    matches!(self, Node | ReactServer | Bun | Deno | Workerd)
   }
 
   pub fn is_worklet(&self) -> bool {
@@ -885,7 +914,12 @@ impl Environment {
   /// `with {env: 'browser'}`, or workers, and is only referred to.
   pub fn runs_in(self, host: Environment) -> bool {
     use Environment::*;
-    let server = |environment| matches!(environment, Node | ReactServer | ElectronMain);
+    let server = |environment| {
+      matches!(
+        environment,
+        Node | ReactServer | ElectronMain | Bun | Deno | Workerd
+      )
+    };
     let window = |environment| matches!(environment, Browser | ReactClient | ElectronRenderer);
     self == host
       || (server(self) && server(host))
@@ -902,7 +936,7 @@ impl Environment {
     match self {
       ReactServer | ReactClient => ReactClient,
       ElectronMain | ElectronRenderer => ElectronRenderer,
-      Browser | WebWorker | ServiceWorker | Worklet | Node => Browser,
+      Browser | WebWorker | ServiceWorker | Worklet | Node | Bun | Deno | Workerd => Browser,
     }
   }
 }
@@ -921,6 +955,9 @@ impl std::fmt::Display for Environment {
       ElectronRenderer => "electron-renderer",
       ReactClient => "react-client",
       ReactServer => "react-server",
+      Bun => "bun",
+      Deno => "deno",
+      Workerd => "workerd",
     })
   }
 }
@@ -939,6 +976,9 @@ impl TryFrom<&str> for Environment {
       "electron-renderer" => ElectronRenderer,
       "react-client" => ReactClient,
       "react-server" => ReactServer,
+      "bun" => Bun,
+      "deno" => Deno,
+      "workerd" => Workerd,
       _ => {
         return Err(Diagnostic::from_message(format!(
           "Unsupported environment {}",
@@ -946,6 +986,15 @@ impl TryFrom<&str> for Environment {
         )));
       }
     })
+  }
+}
+
+/// Hashes a target's conditions into a stable hash: nothing for none, so that targets that don't
+/// set them keep the ids they had before targets could.
+fn stable_hash_conditions<H: std::hash::Hasher>(conditions: &Conditions, state: &mut H) {
+  if !conditions.is_empty() {
+    conditions.flags.bits().hash(state);
+    conditions.custom().hash(state);
   }
 }
 
