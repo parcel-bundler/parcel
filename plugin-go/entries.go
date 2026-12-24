@@ -83,8 +83,15 @@ type TargetOptions struct {
 	// {"__DEV__": "false", "VERSION": `"1.2.3"`}. Code for other environments
 	// derived from this target has them too, unless their own targets set theirs,
 	// which may be empty but not nil for none.
-	Defines   map[string]string
-	IsLibrary bool
+	Defines map[string]string
+	// Conditions and CustomConditions, for those without an ExportsConditions
+	// flag, resolve packages' exports with these conditions too, besides the
+	// environment's. Code for other environments of the same kind (server or
+	// browser) derived from this target has them too, unless their own targets
+	// set either. An empty CustomConditions that is not nil sets none.
+	Conditions       ExportsConditions
+	CustomConditions []string
+	IsLibrary        bool
 	// Environments configures the targets of code the entry's code switches to
 	// another environment, each named by its Environment, e.g. the browser target
 	// of a server entry's client components. What they leave unset is that of the
@@ -209,6 +216,11 @@ func (t *TargetOptions) writeRaw(raw *C.TargetOptions, pinner *runtime.Pinner) {
 		raw.defines = &defines[0]
 		raw.defines_len = C.uintptr_t(len(defines))
 	}
+	if t.Conditions != 0 || t.CustomConditions != nil {
+		raw.flags |= C.PARCEL_TARGET_HAS_CONDITIONS
+		raw.conditions = C.ExportsConditions(t.Conditions)
+		raw.custom_conditions, raw.custom_conditions_len = borrowConditions(pinner, t.CustomConditions)
+	}
 }
 
 func (e *Engines) raw() C.Engines {
@@ -247,4 +259,17 @@ func borrowSetString(pinner *runtime.Pinner, s string) (*C.uint8_t, C.uintptr_t)
 	ptr := nonNullPtr(s)
 	pinner.Pin(ptr)
 	return ptr, C.uintptr_t(len(s))
+}
+
+// borrowConditions returns names as a struct passed to C holds them, pinned.
+func borrowConditions(pinner *runtime.Pinner, names []string) (*C.CustomCondition, C.uintptr_t) {
+	if len(names) == 0 {
+		return nil, 0
+	}
+	conditions := make([]C.CustomCondition, len(names))
+	for i, name := range names {
+		conditions[i].name, conditions[i].name_len = borrowString(pinner, name)
+	}
+	pinner.Pin(&conditions[0])
+	return &conditions[0], C.uintptr_t(len(conditions))
 }
