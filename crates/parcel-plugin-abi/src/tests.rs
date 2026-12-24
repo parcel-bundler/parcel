@@ -10,7 +10,7 @@ use parcel_core::{
   BundleGraph as CoreBundleGraph, Content, ContentWithSourceMap, Dependency as CoreDependency,
   DependencyFlags as CoreDependencyFlags, DependencyId, DependencyResolution, DiagnosticList,
   Engines as CoreEngines, Environment as CoreEnvironment, EnvironmentFlags as CoreEnvironmentFlags,
-  ExportsCondition as CoreExportsCondition, FileSystem, ImportType, MemoryFileSystem,
+  ExportsCondition as CoreExportsCondition, FileSystem, ImportType, LoadContent, MemoryFileSystem,
   OutputFormat as CoreOutputFormat, ParcelOptions, PathId, PluginContext, Priority as CorePriority,
   Resolver, SourceLocation, SourceType as CoreSourceType, SourceUrl,
   SpecifierType as CoreSpecifierType, Target as CoreTarget, TrackingFileSystem,
@@ -1776,7 +1776,7 @@ fn asset_resolve_runs_the_resolver_chain() {
 }
 
 #[test]
-fn fs_is_unavailable_outside_transform_and_resolve() {
+fn fs_is_unavailable_without_a_plugin_context() {
   let (options, _) = tracked_project();
   let context = OptionsContext::new(&options);
   let handle = context.handle();
@@ -1786,7 +1786,7 @@ fn fs_is_unavailable_outside_transform_and_resolve() {
 
   let (status, message) = read_file(handle, &file);
   assert_eq!(status, IoStatus::PARCEL_IO_ERROR);
-  assert!(message.unwrap().contains("only available"));
+  assert!(message.unwrap().contains("isn't available"));
   assert_eq!(parcel_fs_get_kind(handle, file.as_ptr(), file.len()), 0);
   let asset = asset_fixture(target_fixture());
   assert!(asset_resolve(&asset, handle, "pkg", "").is_err());
@@ -2065,6 +2065,13 @@ fn struct_layouts_only_grow() {
   assert_eq!(ResolveResult::MIN_SIZE, 80);
   assert_eq!(offset_of!(ResolveResult, code), 80);
   assert_eq!(offset_of!(ResolveResult, tags), 112);
+  assert_eq!(offset_of!(ResolveResult, has_code), 144);
+  assert_eq!(offset_of!(ResolveResult, load), 145);
+
+  assert_eq!(offset_of!(LoadArgs, size), 0);
+  assert_eq!(offset_of!(LoadArgs, asset), 8);
+  assert_eq!(offset_of!(LoadArgs, options), 16);
+  assert_eq!(LoadArgs::MIN_SIZE, 24);
 
   assert_eq!(offset_of!(OptimizeResult, size), 0);
   assert_eq!(offset_of!(OptimizeResult, contents), 8);
@@ -3195,4 +3202,224 @@ fn entries_add_rejects_nested_environments() {
     &entry_options(file_path, &target)
   ));
   assert!(context.entries.into_inner().unwrap().is_empty());
+}
+
+/// A resolver resolving `virtual.css` as a virtual module, with `load` set.
+extern "C" fn resolve_virtual(
+  _dependency: Dependency,
+  _specifier: *const u8,
+  _specifier_len: usize,
+  _pipeline: *const u8,
+  _pipeline_len: usize,
+  _options: Options,
+  result: *mut ResolveResult,
+  _state: *mut c_void,
+  _diagnostic: *mut DiagnosticOptions,
+) {
+  let file = test_utils::path("/project/src/virtual.css")
+    .to_string_lossy()
+    .into_owned();
+  let result = unsafe { &mut *result };
+  result.resolution_type = ResolutionType::PARCEL_RESOLUTION_FILE_PATH as ResolutionTypeFFI;
+  parcel_buffer_write_utf8(&mut result.file_path, file.as_ptr(), file.len());
+  result.load = true;
+}
+
+/// Loads the virtual module from `index.scss`, read through the call's `Options`.
+extern "C" fn load_virtual(
+  args: *const LoadArgs,
+  _state: *mut c_void,
+  _diagnostic: *mut DiagnosticOptions,
+) {
+  let args = unsafe { &*args };
+  let (_, source) = read_file(args.options, "/project/src/index.scss");
+  let code = format!("/* loaded */ {}", source.unwrap());
+  parcel_asset_set_content_utf8(args.asset, code.as_ptr(), code.len(), ptr::null(), 0);
+}
+
+#[test]
+fn resolvers_load_virtual_modules() {
+  let (options, fs) = tracked_project();
+  let dyn_fs: Arc<dyn FileSystem> = fs.clone();
+  let resolvers: Vec<Arc<dyn Resolver>> = vec![Arc::new(CPlugin::test_resolver(
+    resolve_virtual,
+    Some(load_virtual),
+  ))];
+  let transformers = Default::default();
+  let ctx = PluginContext::new(&options, &dyn_fs).with_resolvers(&resolvers, &transformers);
+  let dep = CoreDependency {
+    import_type: ImportType::StyleSheet,
+    ..dependency_fixture(target_fixture())
+  };
+
+  let DependencyResolution::Deferred(req) = ctx.resolve(&dep).unwrap() else {
+    panic!("not resolved to an asset");
+  };
+  assert!(req.content.downcast_ref::<LoadContent>().is_some());
+  // Resolving again is the same request, so it isn't transformed again.
+  let DependencyResolution::Deferred(again) = ctx.resolve(&dep).unwrap() else {
+    panic!("not resolved to an asset");
+  };
+  assert!(req.content.eq(&*again.content));
+  assert!(fs.take().invalidate_on_file_change.is_empty());
+
+  let asset = CoreAsset {
+    loc: req.loc.clone(),
+    content: req.content.clone(),
+    ..asset_fixture(target_fixture())
+  };
+  let asset = resolvers[0].load(asset, &ctx).unwrap();
+  assert_eq!(
+    asset.content.read_string().unwrap(),
+    "/* loaded */ a { color: red }"
+  );
+  assert_eq!(
+    fs.take().invalidate_on_file_change,
+    [path("/project/src/index.scss")]
+  );
+}
+
+extern "C" fn resolve_virtual_with_code(
+  dependency: Dependency,
+  specifier: *const u8,
+  specifier_len: usize,
+  pipeline: *const u8,
+  pipeline_len: usize,
+  options: Options,
+  result: *mut ResolveResult,
+  state: *mut c_void,
+  diagnostic: *mut DiagnosticOptions,
+) {
+  resolve_virtual(
+    dependency,
+    specifier,
+    specifier_len,
+    pipeline,
+    pipeline_len,
+    options,
+    result,
+    state,
+    diagnostic,
+  );
+  let result = unsafe { &mut *result };
+  parcel_buffer_write_utf8(&mut result.code, b"x".as_ptr(), 1);
+}
+
+#[test]
+fn resolving_with_load_needs_the_load_entry_point_and_no_code() {
+  let (options, fs) = tracked_project();
+  let dyn_fs: Arc<dyn FileSystem> = fs.clone();
+  let dep = CoreDependency {
+    import_type: ImportType::StyleSheet,
+    // Not optional, which would exclude it rather than fail.
+    flags: CoreDependencyFlags::SIDE_EFFECTS,
+    ..dependency_fixture(target_fixture())
+  };
+  for (resolve, load, message) in [
+    (
+      resolve_virtual as ParcelPluginResolveFn,
+      None,
+      "with `load`, but the plugin doesn't export `parcel_plugin_load()`",
+    ),
+    (
+      resolve_virtual_with_code,
+      Some(load_virtual as ParcelPluginLoadFn),
+      "with both `code` and `load`",
+    ),
+  ] {
+    let resolvers: Vec<Arc<dyn Resolver>> = vec![Arc::new(CPlugin::test_resolver(resolve, load))];
+    let transformers = Default::default();
+    let ctx = PluginContext::new(&options, &dyn_fs).with_resolvers(&resolvers, &transformers);
+    let error = ctx.resolve(&dep).unwrap_err();
+    assert!(
+      error.0.iter().any(|d| d.message.ends_with(message)),
+      "{:?}",
+      error.0
+    );
+  }
+}
+
+/// A resolver whose generated module is empty.
+extern "C" fn resolve_empty_code(
+  _dependency: Dependency,
+  _specifier: *const u8,
+  _specifier_len: usize,
+  _pipeline: *const u8,
+  _pipeline_len: usize,
+  _options: Options,
+  result: *mut ResolveResult,
+  _state: *mut c_void,
+  _diagnostic: *mut DiagnosticOptions,
+) {
+  let file = test_utils::path("/project/src/generated.css")
+    .to_string_lossy()
+    .into_owned();
+  let result = unsafe { &mut *result };
+  result.resolution_type = ResolutionType::PARCEL_RESOLUTION_FILE_PATH as ResolutionTypeFFI;
+  parcel_buffer_write_utf8(&mut result.file_path, file.as_ptr(), file.len());
+  parcel_buffer_write_utf8(&mut result.code, b"x".as_ptr(), 0);
+  result.has_code = true;
+}
+
+#[test]
+fn resolvers_can_generate_empty_modules() {
+  let (options, fs) = tracked_project();
+  let dyn_fs: Arc<dyn FileSystem> = fs.clone();
+  let resolvers: Vec<Arc<dyn Resolver>> =
+    vec![Arc::new(CPlugin::test_resolver(resolve_empty_code, None))];
+  let transformers = Default::default();
+  let ctx = PluginContext::new(&options, &dyn_fs).with_resolvers(&resolvers, &transformers);
+  let dep = CoreDependency {
+    import_type: ImportType::StyleSheet,
+    ..dependency_fixture(target_fixture())
+  };
+  let DependencyResolution::Deferred(req) = ctx.resolve(&dep).unwrap() else {
+    panic!("not resolved to an asset");
+  };
+  // Rather than the contents of the file, which doesn't exist.
+  assert_eq!(req.content.read_string().unwrap(), "");
+}
+
+/// A resolver returning a pipeline, and tags that aren't whole ids.
+extern "C" fn resolve_invalid_tags(
+  _dependency: Dependency,
+  _specifier: *const u8,
+  _specifier_len: usize,
+  _pipeline: *const u8,
+  _pipeline_len: usize,
+  _options: Options,
+  result: *mut ResolveResult,
+  _state: *mut c_void,
+  _diagnostic: *mut DiagnosticOptions,
+) {
+  let file = test_utils::path("/project/src/generated.css")
+    .to_string_lossy()
+    .into_owned();
+  let result = unsafe { &mut *result };
+  result.resolution_type = ResolutionType::PARCEL_RESOLUTION_FILE_PATH as ResolutionTypeFFI;
+  parcel_buffer_write_utf8(&mut result.file_path, file.as_ptr(), file.len());
+  parcel_buffer_write_utf8(&mut result.pipeline, b"custom".as_ptr(), 6);
+  parcel_buffer_write(&mut result.tags, [0u8; 17].as_ptr(), 17);
+}
+
+#[test]
+fn invalid_resolved_tags_are_an_error() {
+  let (options, fs) = tracked_project();
+  let dyn_fs: Arc<dyn FileSystem> = fs.clone();
+  let resolvers: Vec<Arc<dyn Resolver>> =
+    vec![Arc::new(CPlugin::test_resolver(resolve_invalid_tags, None))];
+  let transformers = Default::default();
+  let ctx = PluginContext::new(&options, &dyn_fs).with_resolvers(&resolvers, &transformers);
+  let dep = CoreDependency {
+    flags: CoreDependencyFlags::SIDE_EFFECTS,
+    ..dependency_fixture(target_fixture())
+  };
+  let error = ctx.resolve(&dep).unwrap_err();
+  assert!(
+    error.0.iter().any(|d| d
+      .message
+      .ends_with("with invalid tags: 17 bytes is not a whole number of 16-byte tag ids")),
+    "{:?}",
+    error.0
+  );
 }

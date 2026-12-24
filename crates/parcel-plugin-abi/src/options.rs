@@ -44,7 +44,7 @@ pub(crate) struct OptionsContext<'a> {
 }
 
 impl<'a> OptionsContext<'a> {
-  /// For entry points with no plugin context: namers, optimizers, reporters, packagers.
+  /// For entry points with no plugin context, which can't read files: reporters and packagers.
   pub fn new(options: &'a ParcelOptions) -> Self {
     OptionsContext {
       options,
@@ -54,7 +54,7 @@ impl<'a> OptionsContext<'a> {
     }
   }
 
-  /// For inits, transforms and resolves.
+  /// For every other entry point, whose reads are tracked by the context's file system.
   pub fn with_plugin(plugin: &'a PluginContext<'a>) -> Self {
     OptionsContext {
       options: plugin.options,
