@@ -26,6 +26,8 @@ pub enum TargetOptionFlags {
   PARCEL_TARGET_HAS_SOURCE_TYPE = 1 << 1,
   PARCEL_TARGET_HAS_SHOULD_OPTIMIZE = 1 << 2,
   PARCEL_TARGET_HAS_INCLUDE_NODE_MODULES = 1 << 3,
+  /// `defines` is set, even when it's empty.
+  PARCEL_TARGET_HAS_DEFINES = 1 << 4,
 }
 
 pub type TargetOptionFlagsFFI = u8;
@@ -33,7 +35,17 @@ pub type TargetOptionFlagsFFI = u8;
 const KNOWN_TARGET_FLAGS: u8 = TargetOptionFlags::PARCEL_TARGET_HAS_OUTPUT_FORMAT as u8
   | TargetOptionFlags::PARCEL_TARGET_HAS_SOURCE_TYPE as u8
   | TargetOptionFlags::PARCEL_TARGET_HAS_SHOULD_OPTIMIZE as u8
-  | TargetOptionFlags::PARCEL_TARGET_HAS_INCLUDE_NODE_MODULES as u8;
+  | TargetOptionFlags::PARCEL_TARGET_HAS_INCLUDE_NODE_MODULES as u8
+  | TargetOptionFlags::PARCEL_TARGET_HAS_DEFINES as u8;
+
+/// A name and its expression, in `TargetOptions`' `defines`. Neither is NUL-terminated.
+#[repr(C)]
+pub struct TargetDefine {
+  pub name: *const u8,
+  pub name_len: usize,
+  pub value: *const u8,
+  pub value_len: usize,
+}
 
 /// The target of an entry an entry resolver adds. Whatever it leaves unset is filled in as for any
 /// entry: the output format from the entry's extension and its package.json `type`, the engines
@@ -75,6 +87,13 @@ pub struct TargetOptions {
   /// they can't configure this target's environment, or another one twice.
   pub environments: *const TargetOptions,
   pub environments_len: usize,
+  /// Global names and member paths (`__DEV__`, `process.env.API_URL`, `import.meta.env.API_URL`)
+  /// the target's code has replaced by JavaScript expressions, given as source code (`true`,
+  /// `"1.2.3"` with its quotes), like esbuild's `define`, when `PARCEL_TARGET_HAS_DEFINES` is set:
+  /// an array of `defines_len`. Otherwise, none, or for the target of another environment, the
+  /// entry's. Check `PARCEL_HAS_FIELD(target, defines_len)` before setting it.
+  pub defines: *const TargetDefine,
+  pub defines_len: usize,
 }
 
 impl_extensible!(
@@ -252,9 +271,38 @@ impl TargetOptions {
       should_optimize: has(TargetOptionFlags::PARCEL_TARGET_HAS_SHOULD_OPTIMIZE)
         .then_some(options.should_optimize),
       is_library: options.is_library,
+      defines: match has(TargetOptionFlags::PARCEL_TARGET_HAS_DEFINES) {
+        true => Some(unsafe { read_defines(options.defines, options.defines_len) }?),
+        false => None,
+      },
       environments,
     })
   }
+}
+
+/// The `len` names and expressions at `defines`, which may be NULL when `len` is 0.
+///
+/// # Safety
+///
+/// `defines` must point to `len` of them, whose pointers point to as many bytes as their lengths.
+unsafe fn read_defines(
+  defines: *const TargetDefine,
+  len: usize,
+) -> Option<std::collections::HashMap<String, String>> {
+  if len == 0 {
+    return Some(Default::default());
+  }
+  if defines.is_null() {
+    return None;
+  }
+  unsafe { std::slice::from_raw_parts(defines, len) }
+    .iter()
+    .map(|define| {
+      let name = unsafe { plugin_str(define.name, define.name_len) }?;
+      let value = unsafe { plugin_str(define.value, define.value_len) }?;
+      Some((name.to_string(), value.to_string()))
+    })
+    .collect()
 }
 
 impl EntryOptions {

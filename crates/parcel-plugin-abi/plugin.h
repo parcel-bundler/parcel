@@ -612,6 +612,10 @@ enum TargetOptionFlags
   PARCEL_TARGET_HAS_SOURCE_TYPE = (1 << 1),
   PARCEL_TARGET_HAS_SHOULD_OPTIMIZE = (1 << 2),
   PARCEL_TARGET_HAS_INCLUDE_NODE_MODULES = (1 << 3),
+  /**
+   * `defines` is set, even when it's empty.
+   */
+  PARCEL_TARGET_HAS_DEFINES = (1 << 4),
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L
@@ -1153,6 +1157,16 @@ typedef struct ResolvedDependency {
 typedef uint64_t Entries;
 
 /**
+ * A name and its expression, in `TargetOptions`' `defines`. Neither is NUL-terminated.
+ */
+typedef struct TargetDefine {
+  const uint8_t *name;
+  uintptr_t name_len;
+  const uint8_t *value;
+  uintptr_t value_len;
+} TargetDefine;
+
+/**
  * The target of an entry an entry resolver adds. Whatever it leaves unset is filled in as for any
  * entry: the output format from the entry's extension and its package.json `type`, the engines
  * from the package.json, and the dist dir, public URL and optimization from the build's options.
@@ -1213,6 +1227,15 @@ typedef struct TargetOptions {
    */
   const struct TargetOptions *environments;
   uintptr_t environments_len;
+  /**
+   * Global names and member paths (`__DEV__`, `process.env.API_URL`, `import.meta.env.API_URL`)
+   * the target's code has replaced by JavaScript expressions, given as source code (`true`,
+   * `"1.2.3"` with its quotes), like esbuild's `define`, when `PARCEL_TARGET_HAS_DEFINES` is set:
+   * an array of `defines_len`. Otherwise, none, or for the target of another environment, the
+   * entry's. Check `PARCEL_HAS_FIELD(target, defines_len)` before setting it.
+   */
+  const struct TargetDefine *defines;
+  uintptr_t defines_len;
 } TargetOptions;
 
 /**
