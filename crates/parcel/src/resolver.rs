@@ -68,6 +68,7 @@ impl Resolver for DefaultResolver {
         // As for an installed package without a `sideEffects` field.
         side_effects: true,
         unique_key: None,
+        tags: Default::default(),
       })));
     }
 
@@ -186,6 +187,7 @@ impl Resolver for DefaultResolver {
             ty,
             side_effects,
             unique_key: None,
+            tags: Default::default(),
           })))
         }
         Resolution::External => Ok(DependencyResolution::External),
@@ -200,6 +202,7 @@ impl Resolver for DefaultResolver {
           pipeline: pipeline.map(|p| p.into()),
           side_effects,
           unique_key: None,
+          tags: Default::default(),
         }))),
         Resolution::Global(global) => Ok(DependencyResolution::Deferred(Arc::new(AssetRequest {
           ty: AssetType::Js,
@@ -215,6 +218,7 @@ impl Resolver for DefaultResolver {
           pipeline: pipeline.map(|p| p.into()),
           side_effects,
           unique_key: None,
+          tags: Default::default(),
         }))),
         Resolution::Builtin { module, .. } => {
           if dep.target.flags.contains(EnvironmentFlags::IS_LIBRARY)
@@ -260,6 +264,7 @@ impl Resolver for DefaultResolver {
                 pipeline: pipeline.map(|p| p.into()),
                 side_effects,
                 unique_key: None,
+                tags: Default::default(),
               })));
             }
           };

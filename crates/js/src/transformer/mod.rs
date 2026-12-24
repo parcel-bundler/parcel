@@ -265,6 +265,7 @@ pub(crate) fn react_target(target: &Arc<Target>, environment: Environment) -> Ar
 
   if environment == Environment::ReactServer
     && let Some(server_target) = &target.rsc_server_target
+    && server_target.environment == environment
   {
     return server_target.clone();
   }

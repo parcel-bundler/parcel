@@ -5,15 +5,15 @@ use std::{
 
 use parcel_core::{
   AssetType, CodeFrame, CodeHighlight, Diagnostic, DiagnosticList, DiagnosticSeverity, FileKind,
-  FileSystem, JsonSourceLocationType, Namer, Optimizer, ParcelConfig, ParcelOptions, PathId,
-  PluginFactory, Reporter, SourceUrl, Transformer, json_source_location,
+  FileSystem, JsonSourceLocationType, Linker, Namer, Optimizer, ParcelConfig, ParcelOptions,
+  PathId, PluginFactory, Reporter, SourceUrl, Transformer, json_source_location,
 };
 use parcel_css::{CssTransformer, StyleAttrTransformer};
 use parcel_html::{
   HtmlTransformer, MarkdownTransformer, SvgToJsxTransformer, SvgTransformer, XmlTransformer,
 };
 use parcel_image::{ImageOptimizer, ImageTransformer};
-use parcel_js::JsTransformer;
+use parcel_js::{JsTransformer, RscLinker};
 use parcel_plugin_abi::{
   CPlugin, PARCEL_ABI_VERSION, PluginKind,
   manifest::{PluginPackage, TARGET},
@@ -201,6 +201,21 @@ impl PluginFactory for DefaultPluginFactory {
     )
   }
 
+  fn linker(
+    &self,
+    name: &str,
+    config: Option<serde_json::Value>,
+    from: PathId,
+  ) -> Result<Arc<dyn Linker>, DiagnosticList> {
+    match name {
+      "@parcel/linker-rsc" => Ok(Arc::new(RscLinker)),
+      _ => match self.resolve_plugin(PluginKind::Linker, name, from, config)? {
+        ResolvedPlugin::Native(plugin) => Ok(plugin),
+        ResolvedPlugin::Js(plugin) => Ok(plugin),
+      },
+    }
+  }
+
   fn config(
     &self,
     specifier: &str,
@@ -312,6 +327,16 @@ impl DefaultPluginFactory {
       return Err(not_found());
     };
 
+    let pkg = self.resolver.find_package(path, &*self.fs);
+    let package_name = pkg
+      .as_ref()
+      .and_then(|pkg| match &**pkg {
+        Ok(pkg) => Some(pkg),
+        Err(_) => None,
+      })
+      .map(|pkg| pkg.name.as_str())
+      .unwrap_or_else(|| name);
+
     match path.extension().map(|s| s.as_bytes()) {
       // A path to a shared library, e.g. one a plugin author built locally.
       Some(b"so" | b"dylib" | b"dll") => Ok(ResolvedPlugin::Native(Arc::new(CPlugin::new(
@@ -323,7 +348,10 @@ impl DefaultPluginFactory {
         &self.options,
       )?))),
       _ => Ok(ResolvedPlugin::Js(Arc::new(JsPlugin::new(
-        path, name, config,
+        path,
+        name,
+        package_name,
+        config,
       )))),
     }
   }

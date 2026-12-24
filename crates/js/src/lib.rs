@@ -9,6 +9,7 @@ pub mod packager;
 mod runtime_modules;
 mod transformer;
 
+pub use packager::RscLinker;
 pub use runtime_modules::{RuntimeModule, runtime_module};
 pub use transformer::JsTransformer;
 

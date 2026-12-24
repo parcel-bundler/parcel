@@ -16,7 +16,7 @@ use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
 use super::*;
-use parcel_core::{AssetFlags, LogLevel};
+use parcel_core::{AssetFlags, ImportType, LogLevel};
 
 #[cfg(test)]
 #[path = "optimizer_tests.rs"]
@@ -432,13 +432,17 @@ pub(super) fn optimize(
       // eagerly requested in the importing activation.
       protected.insert(target);
       let dep = &graph.asset(id.asset).dependencies[id.dependency];
+      // The importer never loads an `ImportType::None` target, so it's like a lazy one.
+      let unloaded = dep.import_type == ImportType::None;
       if dep.priority != Priority::Lazy
+        && !unloaded
         && (dep.priority == Priority::Parallel || dep.specifier_type != SpecifierType::Url)
         && dep.bundle_behavior != BundleBehavior::Isolated
         && bundles[target].bundle_behavior != BundleBehavior::Isolated
       {
         asset_requests[id.asset.index()].push(target);
       } else if dep.priority == Priority::Lazy
+        || unloaded
         || (dep.specifier_type == SpecifierType::Url && bundles[target].ty == AssetType::Js)
       {
         independent.insert(target);

@@ -70,6 +70,8 @@ pub(crate) struct PrevBundle {
   pub final_path: PathId,
   /// The hash of the content that named the bundle, if it was named by its own content.
   pub content_hash: Option<u128>,
+  /// The hash of the modules its assets' dependencies were linked to (see `LinkTable::hash_assets`).
+  pub links: u64,
 }
 
 /// Declares a bundle's dependencies for the duration of its packaging.

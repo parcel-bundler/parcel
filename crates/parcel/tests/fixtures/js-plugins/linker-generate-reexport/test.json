@@ -1,0 +1,6 @@
+{
+  "description": "a module without side effects that re-exports from a linked dependency gives its importers what the linker generates",
+  "options": {"config": ".parcelrc"},
+  "input": "index.js",
+  "output": "linked"
+}

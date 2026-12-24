@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 
 use fixedbitset::FixedBitSet;
-use parcel_core::{AssetGraph, BundleBehavior, Priority};
+use parcel_core::{AssetGraph, BundleBehavior, ImportType, Priority};
 
 use super::{
   bit_matrix::{AsBitRow, BitMatrix, BitRow},
@@ -204,14 +204,17 @@ impl AvailabilityGraph {
         let dep = &asset.dependencies[dep_index];
         let target_asset = asset_graph.asset(target);
 
-        // Cross-environment dependencies start an independent availability scope.
-        // Explicit inline/isolated roots were already marked as boundaries above.
-        if asset.target.environment != target_asset.target.environment {
+        // Cross-environment dependencies start an independent availability scope, as do ones the
+        // importer never loads (`ImportType::None`). Explicit inline/isolated roots were already
+        // marked as boundaries above.
+        let unloaded = dep.import_type == ImportType::None;
+        if asset.target.environment != target_asset.target.environment || unloaded {
           boundaries.insert(root);
         }
 
         // Choose the transfer rule applied to each incoming occurrence of this root.
         let kind = match dep.priority {
+          _ if unloaded => AvailabilityEdgeKind::Lazy,
           Priority::Lazy => AvailabilityEdgeKind::Lazy,
           // Non-isolated parallel roots contribute their synchronous classes to
           // subsequent parallel occurrences in this source asset's dependency list.

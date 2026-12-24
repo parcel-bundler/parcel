@@ -7,7 +7,7 @@ use fixedbitset::FixedBitSet;
 
 use crate::{
   AssetFlags, AssetIndex, AssetType, BundleBehavior, BundleFlags, DependencyResolution,
-  Environment, PathId, asset_graph::AssetGraph, bundle::Bundle,
+  Environment, PathId, asset_graph::AssetGraph, bundle::Bundle, linker::LinkTable,
 };
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
@@ -22,6 +22,8 @@ pub enum BundleGraphDependencyResolution {
   Deferred,
   External,
   Excluded,
+  /// A module a linker generates (see `Linker::generate`).
+  Linked,
   Asset(AssetIndex),
   Internalized(AssetIndex),
   Bundle {
@@ -121,6 +123,9 @@ pub struct BundleGraph<'a> {
   /// Assets that something outside the one bundle containing them may refer to by id (see
   /// `is_bundle_private`), computed on first use.
   externally_referenced: OnceLock<FixedBitSet>,
+  /// The generated modules linked dependencies resolve to (see `linker`). Empty until linking,
+  /// which happens after bundling and naming.
+  links: LinkTable,
 }
 
 impl<'a> BundleGraph<'a> {
@@ -143,7 +148,22 @@ impl<'a> BundleGraph<'a> {
       context_closures: OnceLock::new(),
       bundle_environments: OnceLock::new(),
       externally_referenced: OnceLock::new(),
+      links: LinkTable::default(),
     }
+  }
+
+  /// The generated modules linked dependencies resolve to.
+  pub fn links(&self) -> &LinkTable {
+    &self.links
+  }
+
+  /// Sets the link table, once linking is done.
+  pub(crate) fn set_links(&mut self, links: LinkTable) {
+    self.links = links;
+    // Linked modules import assets by id, so which assets are bundle private may have changed, and
+    // they load bundles of their own (see `context_closure`).
+    self.externally_referenced = OnceLock::new();
+    self.context_closures = OnceLock::new();
   }
 
   /// Whether nothing outside the one bundle that contains `asset` refers to it by id: no other
@@ -177,6 +197,12 @@ impl<'a> BundleGraph<'a> {
       for entry in bundle.entry_assets.iter().chain(&bundle.main_entry_asset) {
         referenced.insert(entry.index());
       }
+      // Modules that run before the bundle's entries refer to assets by id too.
+      for module in self.links.for_bundle(bundle.id) {
+        for asset in module.referenced_assets() {
+          referenced.insert(asset.index());
+        }
+      }
     }
 
     for (bundle_index, bundle) in self.bundles.iter().enumerate() {
@@ -202,6 +228,12 @@ impl<'a> BundleGraph<'a> {
         for import in &asset.symbols.imports {
           if let Some(target) = import.resolved.asset_index() {
             reference(&mut referenced, target);
+          }
+        }
+        // Generated modules import assets by id, from wherever the importer is.
+        for (_, module) in self.links.for_asset(asset_index) {
+          for asset in module.referenced_assets() {
+            referenced.insert(asset.index());
           }
         }
       }
@@ -271,6 +303,7 @@ impl<'a> BundleGraph<'a> {
       DependencyResolution::Deferred(_) => BundleGraphDependencyResolution::Deferred,
       DependencyResolution::External => BundleGraphDependencyResolution::External,
       DependencyResolution::Excluded => BundleGraphDependencyResolution::Excluded,
+      DependencyResolution::Linked => BundleGraphDependencyResolution::Linked,
       DependencyResolution::Asset(asset_node_index) => {
         match self.asset_graph.asset_nodes[asset_node_index.index()].asset {
           Some(asset_index) => BundleGraphDependencyResolution::Asset(asset_index),
@@ -337,8 +370,8 @@ impl<'a> BundleGraph<'a> {
   }
 
   /// Bundles that code in `root`'s execution context may load or resolve by stable key (see
-  /// `Bundle::is_context_root`): everything reachable through bundle references and Parcel's
-  /// loader, without entering other contexts. Workers, URL imports and other roots are included,
+  /// `Bundle::is_context_root`): everything reachable through bundle references, Parcel's loader
+  /// and the bundles generated modules load, without entering other contexts. Workers, URL imports and other roots are included,
   /// but not their contents. The runtime resolves these through a manifest.
   pub fn context_closure(&self, root: &Bundle) -> &[usize] {
     let indices = self.bundle_indices.get_or_init(|| {
@@ -358,20 +391,25 @@ impl<'a> BundleGraph<'a> {
   fn compute_context_closure(&self, root: &Bundle) -> Vec<usize> {
     let mut closure = Vec::new();
     let mut visited = vec![false; self.bundles.len()];
-    let mut stack: Vec<usize> = self
+    // Each bundle to visit, and whether a generated module loads it into this context (see
+    // `linked_bundles`), even if it's a root of its own.
+    let mut stack: Vec<(usize, bool)> = self
       .bundle_dependency_targets(root)
       .chain(root.referenced_bundles.iter().copied())
+      .map(|index| (index, false))
+      .chain(self.linked_bundles(root).map(|index| (index, true)))
       .collect();
-    while let Some(index) = stack.pop() {
+    while let Some((index, linked)) = stack.pop() {
       if std::mem::replace(&mut visited[index], true) || self.bundles[index].id == root.id {
         continue;
       }
       let bundle = &self.bundles[index];
       // Inline content runs in this context, but has no name of its own. Server rendering runs
-      // client code in the same process as the server, sharing its runtime.
+      // client code in the same process as the server, sharing its runtime. A root a generated
+      // module requires from runs here too, with everything it loads.
       let enters = bundle.bundle_behavior == BundleBehavior::Inline
         || (bundle.ty == AssetType::Js
-          && !bundle.is_context_root()
+          && (!bundle.is_context_root() || linked)
           && (bundle.target.environment == root.target.environment
             || (root.target.environment == Environment::ReactServer
               && bundle.target.environment == Environment::ReactClient)));
@@ -379,12 +417,34 @@ impl<'a> BundleGraph<'a> {
         closure.push(index);
       }
       if enters {
-        stack.extend(self.bundle_dependency_targets(bundle));
-        stack.extend(&bundle.referenced_bundles);
+        stack.extend(
+          self
+            .bundle_dependency_targets(bundle)
+            .chain(bundle.referenced_bundles.iter().copied())
+            .map(|index| (index, false)),
+        );
+        stack.extend(self.linked_bundles(bundle).map(|index| (index, true)));
       }
     }
     closure.sort_unstable();
     closure
+  }
+
+  /// The bundles that generated modules in `bundle` load before they run (see
+  /// `LinkedModule::requires_bundles`).
+  fn linked_bundles<'b>(&'b self, bundle: &'b Bundle) -> impl Iterator<Item = usize> + 'b {
+    self
+      .links
+      .for_bundle(bundle.id)
+      .iter()
+      .chain(bundle.assets.iter().flat_map(|asset| {
+        self
+          .links
+          .for_asset(*asset)
+          .iter()
+          .map(|(_, module)| module)
+      }))
+      .flat_map(|module| module.requires_bundles.iter().copied())
   }
 
   /// Whether `root` is only ever loaded by HTML pages Parcel builds, which then provide its

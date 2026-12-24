@@ -215,6 +215,12 @@ impl Bundle {
     self.name_state.final_path.get().copied().or(self.dist_path)
   }
 
+  /// Whether the bundle's name will contain a hash of its content, so that it differs from its
+  /// stable key, and is only known once it's packaged.
+  pub fn is_content_hashed(&self, options: &ParcelOptions) -> bool {
+    is_content_hashed(self, options)
+  }
+
   /// Whether the bundle's name can be read: it has its final path, or doesn't need one yet.
   pub fn is_name_available(&self) -> bool {
     self.has_final_path()

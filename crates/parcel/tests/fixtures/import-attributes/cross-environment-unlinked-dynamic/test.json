@@ -1,0 +1,24 @@
+{
+  "description": "a dynamic import of browser code from a server is an error without a linker too",
+  "input": "index.js",
+  "diagnostics": [
+    {
+      "message": "'./client' is built for the browser environment, so ",
+      "codeFrames": [
+        {
+          "codeHighlights": [
+            {
+              "start": {
+                "line": 1,
+                "column": 23
+              }
+            }
+          ]
+        }
+      ],
+      "hints": [
+        "Import it with `type: 'url'` for its URL. If a framework handles this import, check that its linker is in .parcelrc."
+      ]
+    }
+  ]
+}

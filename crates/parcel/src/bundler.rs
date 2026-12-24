@@ -5,8 +5,8 @@ use glob_match::glob_match;
 use parcel_core::{
   Asset, AssetGraph, AssetIndex, AssetType, BuildMode, Bundle, BundleBehavior, BundleFlags,
   BundleGraph, BundleGraphDependencyResolution, Bundler, ContentType, DependencyFlags,
-  DependencyId, Diagnostic, DiagnosticList, Environment, EnvironmentFlags, ParcelOptions, Priority,
-  SpecifierType,
+  DependencyId, Diagnostic, DiagnosticList, Environment, EnvironmentFlags, ImportType,
+  ParcelOptions, Priority, SpecifierType,
 };
 
 use crate::library_bundler::LibraryBundler;
@@ -747,6 +747,7 @@ fn resolve_bundle_dependencies(
         continue;
       };
       let is_sync_module_dep = dep.priority == Priority::Sync
+        && dep.import_type != ImportType::None
         && dep.bundle_behavior == BundleBehavior::None
         && dep.specifier_type != SpecifierType::Url
         && bundles[root.load].bundle_behavior == BundleBehavior::None;

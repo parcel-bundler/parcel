@@ -181,6 +181,7 @@ mod tests {
           side_effects: false,
           target: Default::default(),
           unique_key: None,
+          tags: Default::default(),
         })))
       } else {
         Ok(DependencyResolution::None)
@@ -212,6 +213,7 @@ mod tests {
           side_effects: false,
           target: Default::default(),
           unique_key: None,
+          tags: Default::default(),
         })))
       } else {
         Ok(DependencyResolution::None)

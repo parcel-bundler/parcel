@@ -1,0 +1,24 @@
+{
+  "description": "a server importing browser code that no linker handles is an error, rather than a missing module when it runs",
+  "input": "index.js",
+  "diagnostics": [
+    {
+      "message": "'./client' is built for the browser environment, so ",
+      "codeFrames": [
+        {
+          "codeHighlights": [
+            {
+              "start": {
+                "line": 1,
+                "column": 20
+              }
+            }
+          ]
+        }
+      ],
+      "hints": [
+        "Import it with `type: 'url'` for its URL. If a framework handles this import, check that its linker is in .parcelrc."
+      ]
+    }
+  ]
+}

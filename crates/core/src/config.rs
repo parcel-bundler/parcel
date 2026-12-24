@@ -6,7 +6,7 @@ use std::{borrow::Cow, collections::HashSet, ffi::OsStr, path::Path, slice, sync
 
 use crate::{
   Diagnostic, DiagnosticList, FileSystem, ImportType, PathId, SourceUrl, bundler::Bundler,
-  namer::Namer, optimizer::Optimizer, reporter::Reporter, resolver::Resolver,
+  linker::Linker, namer::Namer, optimizer::Optimizer, reporter::Reporter, resolver::Resolver,
   transformer::Transformer,
 };
 
@@ -15,6 +15,7 @@ pub struct ParcelConfig {
   pub transformers: PipelineMap<dyn Transformer>,
   pub bundler: Arc<dyn Bundler>,
   pub namers: Vec<Arc<dyn Namer>>,
+  pub linkers: Vec<Arc<dyn Linker>>,
   pub optimizers: PipelineMap<dyn Optimizer>,
   pub compressors: PipelineMap<()>,
   pub reporters: Vec<Arc<dyn Reporter>>,
@@ -487,6 +488,7 @@ struct RawParcelConfig {
   transformers: Option<RawPipelineMap>,
   bundler: Option<PluginWithConfig>,
   namers: Option<RawPipeline>,
+  linkers: Option<RawPipeline>,
   optimizers: Option<RawPipelineMap>,
   reporters: Option<RawPipeline>,
 }
@@ -541,6 +543,14 @@ pub trait PluginFactory {
     config: Option<serde_json::Value>,
     from: PathId,
   ) -> Result<Arc<dyn Namer>, DiagnosticList>;
+  fn linker(
+    &self,
+    name: &str,
+    _config: Option<serde_json::Value>,
+    _from: PathId,
+  ) -> Result<Arc<dyn Linker>, DiagnosticList> {
+    Err(Diagnostic::from_message(format!("Could not find linker {}", name)).into())
+  }
   fn optimizer(
     &self,
     name: &str,
@@ -600,9 +610,11 @@ impl RawParcelConfig {
     let mut extended_resolvers = Vec::new();
     let mut extended_namers = Vec::new();
     let mut extended_reporters = Vec::new();
+    let mut extended_linkers = Vec::new();
     for config in extends {
       extended_resolvers.extend(config.resolvers);
       extended_namers.extend(config.namers);
+      extended_linkers.extend(config.linkers);
       extended_reporters.extend(config.reporters);
       transformers.0.extend(config.transformers.0);
       optimizers.0.extend(config.optimizers.0);
@@ -620,6 +632,11 @@ impl RawParcelConfig {
         &ctx,
         &|name, config| factory.namer(name, config, from),
         extended_namers.into_iter(),
+      )?,
+      linkers: self.linkers.unwrap_or_default().resolve_extended(
+        &ctx,
+        &|name, config| factory.linker(name, config, from),
+        extended_linkers.into_iter(),
       )?,
       optimizers,
       compressors: Default::default(),

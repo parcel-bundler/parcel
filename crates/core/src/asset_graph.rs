@@ -140,6 +140,7 @@ impl AssetNode {
         content: asset.content.clone(),
         side_effects: asset.flags.contains(AssetFlags::SIDE_EFFECTS),
         unique_key: asset.unique_key.clone(),
+        tags: asset.tags.clone(),
       }),
       pending_symbols: Vec::new(),
       requested: true,
@@ -275,6 +276,7 @@ impl AssetGraphBuilder {
           // their requests carry the file's real side effects, which replace this one.
           side_effects: true,
           unique_key: None,
+          tags: Default::default(),
         });
 
         let node_index = AssetNodeIndex::from_index(self.asset_nodes.len());
@@ -827,6 +829,16 @@ fn finalize_import(
   let name = symbol.symbol.clone();
   let environment = asset.target.environment;
   let priority = dep.priority;
+  // Code the importer doesn't load (e.g. browser code imported from a server with
+  // `with {env: 'browser'}`, see `Dependency::is_loaded_by`) is never imported there. What the
+  // importer gets is up to a linker, so its names aren't resolved against the target's exports:
+  // the whole target is requested, so that it's built, and the importer reads names from what the
+  // dependency resolves to at runtime.
+  let resolved = asset_nodes[resolved_node_index.index()].asset;
+  let crosses_runtime = !dep.is_loaded_by(
+    environment,
+    resolved.map(|index| &*assets[index.index()].target),
+  );
   let requested = resolve_symbol(
     &mut RequestSymbols {
       asset_nodes,
@@ -835,7 +847,11 @@ fn finalize_import(
       missing: Some(missing_symbols),
     },
     resolved_node_index,
-    name.clone(),
+    if crosses_runtime {
+      SymbolName::Namespace
+    } else {
+      name.clone()
+    },
     Some(environment),
     Some((asset_index, dep_index)),
     // Only synchronous imports read symbols from where they resolve; other imports read them from
@@ -845,7 +861,15 @@ fn finalize_import(
   );
   // Lazy imports resolve at runtime, but the request above still marks the
   // target's symbols as used so its dependencies are packaged.
-  let resolution = if priority == Priority::Lazy
+  let resolution = if crosses_runtime {
+    match asset_nodes[resolved_node_index.index()].asset {
+      Some(target_index) => SymbolResolution::Runtime {
+        asset_index: target_index,
+        name,
+      },
+      None => requested,
+    }
+  } else if priority == Priority::Lazy
     && let Some(target_index) = asset_nodes[resolved_node_index.index()].asset
   {
     // The target's exports object must provide the name, including through
@@ -902,8 +926,15 @@ fn finalize_unneeded_import(
   let asset = &assets[asset_index.index()];
   let symbol = &asset.symbols.imports[import_index];
   let dep_index = symbol.dep_index;
-  if let DependencyResolution::Asset(resolved_node_index) =
-    asset.dependencies[dep_index as usize].resolution
+  let dep = &asset.dependencies[dep_index as usize];
+  // Names imported from code the importer doesn't load aren't checked (see `finalize_import`).
+  if let DependencyResolution::Asset(resolved_node_index) = dep.resolution
+    && dep.is_loaded_by(
+      asset.target.environment,
+      asset_nodes[resolved_node_index.index()]
+        .asset
+        .map(|index| &*assets[index.index()].target),
+    )
   {
     let name = symbol.symbol.clone();
     let environment = asset.target.environment;
@@ -1311,9 +1342,11 @@ fn resolve_symbol<G: SymbolGraph>(
 
       return resolution;
     } else {
-      // Preserve the re-export when its dependency is external and cannot be followed.
+      // The dependency isn't an asset in the graph that the symbol can be followed into: it's
+      // external, or a linker generates it. Preserve the re-export, and read the symbol from this
+      // module at runtime, so importers keep their dependency on it even without side effects.
       graph.mark_indirect_requested(asset_node_index, indirect_index);
-      return SymbolResolution::None;
+      return SymbolResolution::Runtime { asset_index, name };
     }
   }
 
@@ -1901,6 +1934,7 @@ mod tests {
       bundle_behavior: BundleBehavior::None,
       flags: AssetFlags::empty(),
       unique_key: None,
+      tags: Default::default(),
       dependencies,
       symbols: AssetSymbols {
         imports,
