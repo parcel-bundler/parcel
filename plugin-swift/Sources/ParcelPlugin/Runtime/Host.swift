@@ -89,6 +89,70 @@ func readSized<T>(_ raw: UnsafeRawPointer, as type: T.Type, minSize: Int) -> T? 
   }
 }
 
+/// Memory Parcel borrows for the duration of a host call: strings and
+/// structs that point at each other, freed together once
+/// ``withCallMemory(_:)`` returns.
+final class CallMemory {
+  private var allocations: [UnsafeMutableRawPointer] = []
+
+  fileprivate init() {}
+
+  fileprivate func free() {
+    for allocation in allocations {
+      allocation.deallocate()
+    }
+    allocations = []
+  }
+
+  private func allocate(byteCount: Int, alignment: Int) -> UnsafeMutableRawPointer {
+    let memory = UnsafeMutableRawPointer.allocate(
+      byteCount: max(byteCount, 1), alignment: alignment)
+    memory.initializeMemory(as: UInt8.self, repeating: 0, count: max(byteCount, 1))
+    allocations.append(memory)
+    return memory
+  }
+
+  /// A copy of `string`'s UTF-8 bytes. Never null, since Parcel reads an optional
+  /// string that is null as unset, rather than empty.
+  func bytes(_ string: String) -> (UnsafePointer<UInt8>?, UInt) {
+    withBytes(string) { copy($0, $1) }
+  }
+
+  /// A copy of `content`'s bytes. Never null, like ``bytes(_:)-(String)``.
+  func bytes(_ content: Content) -> (UnsafePointer<UInt8>?, UInt) {
+    switch content {
+    case .string(let string): bytes(string)
+    case .bytes(let bytes): withBytes(bytes) { copy($0, $1) }
+    }
+  }
+
+  private func copy(_ bytes: UnsafePointer<UInt8>, _ count: UInt) -> (UnsafePointer<UInt8>?, UInt) {
+    let memory = allocate(byteCount: Int(count), alignment: 1)
+    memory.copyMemory(from: bytes, byteCount: Int(count))
+    return (UnsafePointer(memory.assumingMemoryBound(to: UInt8.self)), count)
+  }
+
+  /// `count` zeroed structs whose `size` is set, like ``withSized(_:_:)``. Set
+  /// their fields in place, so their padding stays zeroed.
+  func sized<T>(_ type: T.Type, count: Int = 1) -> UnsafeMutablePointer<T> {
+    let memory = allocate(
+      byteCount: count * MemoryLayout<T>.stride, alignment: MemoryLayout<T>.alignment)
+    for index in 0..<count {
+      memory.storeBytes(
+        of: UInt(MemoryLayout<T>.size), toByteOffset: index * MemoryLayout<T>.stride, as: UInt.self)
+    }
+    return memory.bindMemory(to: T.self, capacity: count)
+  }
+}
+
+/// Calls `body` with memory for the structs and strings it passes Parcel, which
+/// is freed when it returns.
+func withCallMemory<R>(_ body: (CallMemory) throws -> R) rethrows -> R {
+  let memory = CallMemory()
+  defer { memory.free() }
+  return try body(memory)
+}
+
 /// A 16-byte id, as the ABI's `const uint8_t (*)[16]` points to.
 typealias RawID = (
   UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8,

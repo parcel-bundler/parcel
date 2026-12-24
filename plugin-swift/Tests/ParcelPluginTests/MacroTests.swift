@@ -14,14 +14,14 @@ final class MacroTests: XCTestCase {
         in: BasicMacroExpansionContext()
       ).map(\.description).joined(separator: "\n"))
     for symbol in [
-      "init2", "deinit", "transform", "resolve",
+      "init2", "deinit", "transform", "resolve", "resolve_entry",
       "name", "link", "generate", "link_entry", "optimize", "report",
     ] {
       XCTAssertTrue(
         expanded.contains("@_cdecl(\"parcel_plugin_\(symbol)\")"), "missing parcel_plugin_\(symbol)")
     }
     for function in [
-      "initialize", "link", "generate", "linkEntry",
+      "initialize", "resolveEntry", "link", "generate", "linkEntry",
     ] {
       XCTAssertTrue(
         expanded.contains("ParcelPlugin.PluginExports<MyPlugin>.\(function)("),

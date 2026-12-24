@@ -10,12 +10,55 @@ import Testing
 
 #parcelPlugin(FrameworkPlugin.self)
 
-/// A linker and resolver, whose behavior each test picks with
-/// the specifier or index it passes.
-private struct FrameworkPlugin: Linker, Resolver {
+/// An entry resolver, linker and resolver, whose behavior each test picks with
+/// the path, specifier or index it passes.
+private struct FrameworkPlugin: EntryResolver, Linker, Resolver {
   static let generated = Tag("generated")
 
   init(config: NoConfig, context: InitContext) {}
+
+  func resolveEntry(_ path: String, options: ParcelPlugin.Options) async throws
+    -> [ParcelPlugin.EntryOptions]?
+  {
+    switch path {
+    case "/app":
+      return [
+        EntryOptions(
+          "/app/client.js",
+          target: TargetOptions(
+            engines: Engines(browsers: Browsers(safari: Version(major: 15, minor: 4))),
+            publicURL: "")),
+        EntryOptions(
+          "/app/server.js",
+          target: TargetOptions(
+            .node,
+            outputFormat: .commonJS,
+            sourceType: .script,
+            distDir: "/out",
+            publicURL: "/static/",
+            includeNodeModules: true,
+            shouldOptimize: false,
+            isLibrary: true,
+            environments: [
+              TargetOptions(.browser, publicURL: "/client/"),
+              TargetOptions(.reactServer),
+            ]),
+          code: .string(""),
+          distEntry: "/out/main.js"),
+      ]
+    case "/relative":
+      return [EntryOptions("/app/ok.js"), EntryOptions("app.js")]
+    case "/nested":
+      let nested = TargetOptions(.browser, environments: [TargetOptions(.reactServer)])
+      return [EntryOptions("/app.js", target: TargetOptions(.node, environments: [nested]))]
+    case "/empty":
+      return []
+    case "/throws":
+      throw ParcelPlugin.Diagnostic("no app here")
+    default:
+      return nil
+    }
+  }
 
   func link(
     _ dependency: ParcelPlugin.LinkDependency, in bundleGraph: ParcelPlugin.BundleGraph,
@@ -89,6 +132,29 @@ private struct Minimal: Resolver, Linker {
 
 // ── Mock host ───────────────────────────────────────────────────────────────
 
+/// What the mock host read from a target, copied out while the call lasted.
+private struct RecordedTarget: Equatable {
+  var environment: UInt8
+  var flags: UInt8
+  var outputFormat: UInt8
+  var sourceType: UInt8
+  var shouldOptimize: Bool
+  var includeNodeModules: Bool
+  var isLibrary: Bool
+  var safari: UInt16?
+  var distDir: String?
+  var publicURL: String?
+  var environments: [RecordedTarget]
+}
+
+private struct RecordedEntry {
+  var filePath: String
+  var code: String?
+  var distEntry: String?
+  var target: RecordedTarget
+}
+
+private let entries = Mutex<[UInt64: [RecordedEntry]]>([:])
 /// The messages pushed to each diagnostics list.
 private let diagnostics = Mutex<[UInt64: [String]]>([:])
 /// The ids of the tags on each asset handle.
@@ -140,6 +206,40 @@ private func string(_ data: UnsafePointer<UInt8>?, _ count: UInt) -> String? {
   data.map { String(decoding: UnsafeBufferPointer(start: $0, count: Int(count)), as: UTF8.self) }
 }
 
+/// Reads a target as Parcel does, or nil for one it rejects: one with a wrong size,
+/// or anything but zeros in its padding, where a newer field may go.
+private func readTarget(_ raw: UnsafePointer<CParcelABI.TargetOptions>) -> RecordedTarget? {
+  typealias Raw = CParcelABI.TargetOptions
+  func offset<T>(_ field: KeyPath<Raw, T>) -> Int { MemoryLayout<Raw>.offset(of: field)! }
+  let target = raw.pointee
+  let bytes = UnsafeRawBufferPointer(start: raw, count: MemoryLayout<Raw>.size)
+  let padding = [
+    offset(\.is_library) + 1..<offset(\.engines),
+  ]
+  guard target.size == UInt(MemoryLayout<Raw>.size),
+    padding.allSatisfy({ bytes[$0].allSatisfy { $0 == 0 } })
+  else { return nil }
+
+  var others: [RecordedTarget] = []
+  for index in 0..<Int(target.environments_len) {
+    guard let other = readTarget(target.environments + index) else { return nil }
+    others.append(other)
+  }
+  if let engines = target.engines,
+    engines.pointee.size != UInt(MemoryLayout<CParcelABI.Engines>.size)
+  {
+    return nil
+  }
+  return RecordedTarget(
+    environment: target.environment, flags: target.flags, outputFormat: target.output_format,
+    sourceType: target.source_type, shouldOptimize: target.should_optimize,
+    includeNodeModules: target.include_node_modules, isLibrary: target.is_library,
+    safari: target.engines?.pointee.safari,
+    distDir: string(target.dist_dir, target.dist_dir_len),
+    publicURL: string(target.public_url, target.public_url_len),
+    environments: others)
+}
+
 /// Adds what the entry points call to the mock host's table.
 func mockEntryPointFunctions(_ api: inout ParcelApi) {
   api.buffer_free = { freeHostBuffer($0) }
@@ -157,6 +257,18 @@ func mockEntryPointFunctions(_ api: inout ParcelApi) {
     return true
   }
   api.diagnostics_add_hint = { _, _, _ in true }
+  // Like Parcel, rejects paths that aren't absolute.
+  api.entries_add = { handle, entry in
+    guard let entry, let path = string(entry.pointee.file_path, entry.pointee.file_path_len),
+      entry.pointee.size == UInt(MemoryLayout<CParcelABI.EntryOptions>.size),
+      path.hasPrefix("/"), let target = entry.pointee.target.flatMap({ readTarget($0) })
+    else { return false }
+    let recorded = RecordedEntry(
+      filePath: path, code: string(entry.pointee.code, entry.pointee.code_len),
+      distEntry: string(entry.pointee.dist_entry, entry.pointee.dist_entry_len), target: target)
+    entries.withLock { $0[handle, default: []].append(recorded) }
+    return true
+  }
   api.asset_add_tag = { asset, tag in
     guard let tag else { return }
     let id = withUnsafeBytes(of: tag.pointee) { Array($0) }
@@ -219,6 +331,12 @@ func mockEntryPointFunctions(_ api: inout ParcelApi) {
     }
     return IoStatus(PARCEL_IO_OK.rawValue)
   }
+  // Even options handles have a dist dir, and optimize.
+  api.options_get_dist_dir = { buffer, options in
+    if options % 2 == 0 { buffer?.pointee = hostBuffer("/out", owner: options) }
+  }
+  api.options_get_public_url = { $0?.pointee = hostBuffer("/public/", owner: $1) }
+  api.options_get_should_optimize = { $0 % 2 == 0 }
 }
 
 // ── Calling entry points ────────────────────────────────────────────────────
@@ -271,6 +389,96 @@ private func linkOutcome(
     return LinkOutcome(
       generated: result.pointee.generated, code: takeBytes(&result.pointee.code),
       id: takeString(&result.pointee.id), errors: errors)
+  }
+}
+
+@Suite struct EntryResolverEntryPointTests {
+  private func resolveEntry<P: Plugin>(_ path: String, with plugin: P.Type) -> (
+    resolved: Bool, entries: [RecordedEntry], errors: [String]
+  ) {
+    let handle = nextHandle.add(1, ordering: .relaxed).newValue
+    let (resolved, errors) = withState(of: plugin) { state in
+      withDiagnostic { diagnostic in
+        withBytes(path) { path, count in
+          plugin == FrameworkPlugin.self
+            ? parcel_plugin_resolve_entry(path, count, 1, handle, state, diagnostic)
+            : PluginExports<P>.resolveEntry(path, Int(count), 1, handle, state, diagnostic)
+        }
+      }
+    }
+    return (resolved, entries.withLock { $0[handle] } ?? [], errors)
+  }
+
+  @Test func addsEachEntry() throws {
+    let (resolved, entries, errors) = resolveEntry("/app", with: FrameworkPlugin.self)
+    #expect(resolved)
+    #expect(errors == [])
+    try #require(entries.count == 2)
+
+    // Whatever is unset is left for Parcel to fill in, but an empty URL is set.
+    let client = entries[0]
+    #expect(client.filePath == "/app/client.js")
+    #expect(client.code == nil && client.distEntry == nil)
+    #expect(
+      client.target
+        == RecordedTarget(
+          environment: 0, flags: 0, outputFormat: 0, sourceType: 0, shouldOptimize: false,
+          includeNodeModules: false, isLibrary: false, safari: 15 << 8 | 4, distDir: nil,
+          publicURL: "", environments: []))
+
+    let server = entries[1]
+    #expect(server.filePath == "/app/server.js")
+    #expect(server.code == "")  // Generated, as an empty file, rather than unset.
+    #expect(server.distEntry == "/out/main.js")
+    let target = server.target
+    #expect(target.environment == Environment.node.rawValue)
+    #expect(target.flags == 0b1111)
+    #expect(target.outputFormat == OutputFormat.commonJS.rawValue)
+    #expect(target.sourceType == SourceType.script.rawValue)
+    #expect(!target.shouldOptimize && target.includeNodeModules && target.isLibrary)
+    #expect(target.safari == nil)
+    #expect(target.distDir == "/out")
+    #expect(target.publicURL == "/static/")
+
+    try #require(target.environments.count == 2)
+    #expect(target.environments[0].environment == Environment.browser.rawValue)
+    #expect(target.environments[0].flags == 0)
+    #expect(target.environments[0].publicURL == "/client/")
+    #expect(target.environments[1].environment == Environment.reactServer.rawValue)
+  }
+
+  @Test func leavesOtherPathsToTheNextResolver() {
+    let (resolved, entries, errors) = resolveEntry("/other", with: FrameworkPlugin.self)
+    #expect(!resolved && entries.isEmpty && errors.isEmpty)
+  }
+
+  @Test func resolvesToNoEntries() {
+    let (resolved, entries, errors) = resolveEntry("/empty", with: FrameworkPlugin.self)
+    #expect(resolved && entries.isEmpty && errors.isEmpty)
+  }
+
+  @Test func reportsWhatItThrows() {
+    let (resolved, _, errors) = resolveEntry("/throws", with: FrameworkPlugin.self)
+    #expect(!resolved)
+    #expect(errors == ["no app here"])
+  }
+
+  @Test func reportsAnEntryParcelRejects() {
+    let (resolved, _, errors) = resolveEntry("/relative", with: FrameworkPlugin.self)
+    #expect(!resolved)
+    #expect(errors.count == 1 && errors[0].contains("could not add the entry app.js"))
+  }
+
+  @Test func reportsNestedEnvironments() {
+    let (resolved, entries, errors) = resolveEntry("/nested", with: FrameworkPlugin.self)
+    #expect(!resolved && entries.isEmpty)
+    #expect(errors.count == 1 && errors[0].contains("environments of its own"))
+  }
+
+  @Test func reportsAPluginThatIsNotOne() {
+    let (resolved, _, errors) = resolveEntry("/app", with: NotOne.self)
+    #expect(!resolved)
+    #expect(errors == ["NotOne is configured as an entry resolver, but is not one"])
   }
 }
 
@@ -457,6 +665,18 @@ private func linkOutcome(
     // Every buffer the host handed out for the call is freed.
     defer { #expect(liveBufferCount(of: handle) == 0) }
     return try body(ParcelPlugin.Options(raw: handle, scope: scope))
+  }
+
+  @Test func buildOptions() {
+    withOptions { options in
+      #expect(options.distDir == "/out")
+      #expect(options.publicURL == "/public/")
+      #expect(options.shouldOptimize)
+    }
+    withOptions(even: false) { options in
+      #expect(options.distDir == nil)
+      #expect(!options.shouldOptimize)
+    }
   }
 
   @Test func glob() throws {
