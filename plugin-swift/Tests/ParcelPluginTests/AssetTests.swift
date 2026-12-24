@@ -47,6 +47,9 @@ nonisolated(unsafe) let mockAPI: UnsafeMutablePointer<ParcelApi> = {
   api.pointee.asset_add_dependency = { asset, dep in
     guard let dep else { return false }
     sizedStructs.withLock { $0[asset] = rawBytes(of: dep) }
+    let conditions = readConditions(
+      dep.pointee.custom_conditions, dep.pointee.custom_conditions_len)
+    dependencyConditions.withLock { $0[asset] = conditions }
     let specifier = decodeString(dep.pointee.specifier, Int(dep.pointee.specifier_len))
     return dep.pointee.size >= UInt(MemoryLayout<CParcelABI.DependencyOptions>.size)
       && specifier != "unsupported"
@@ -116,6 +119,9 @@ nonisolated(unsafe) let mockAPI: UnsafeMutablePointer<ParcelApi> = {
 /// The bytes of the last sized struct the mock host was handed, by asset or
 /// bundle graph handle.
 private let sizedStructs = Mutex<[UInt64: [UInt8]]>([:])
+
+/// The custom conditions of the last dependency added to each asset handle.
+private let dependencyConditions = Mutex<[UInt64: [String]]>([:])
 
 /// The resolution type `Asset.resolve` gets for each asset handle.
 private let resolutionTypes = Mutex<[UInt64: UInt8]>([:])
@@ -293,7 +299,7 @@ private func setContent(_ body: (ParcelPlugin.Asset) -> Void) -> SetContentCall?
     #expect(matches(CParcelABI.GenerateDependency.self))
     #expect(matches(CParcelABI.GeneratedModule.self))
     #if arch(arm64) || arch(x86_64)
-      #expect(MemoryLayout<CParcelABI.DependencyOptions>.size == 40)
+      #expect(MemoryLayout<CParcelABI.DependencyOptions>.size == 56)
     #endif
   }
 
@@ -314,16 +320,22 @@ private func setContent(_ body: (ParcelPlugin.Asset) -> Void) -> SetContentCall?
     #expect(bytes[end...].allSatisfy { $0 == 0 })
   }
 
-  @Test func addDependencyPassesItsEnvironment() throws {
-    let bytes = try withAssetHandle { asset, handle in
-      try asset.addDependency("./a.js", importType: .none, environment: .browser)
-      return sizedStructs.withLock { $0[handle] } ?? []
+  @Test func addDependencyPassesItsEnvironmentAndCustomConditions() throws {
+    let (bytes, conditions) = try withAssetHandle { asset, handle in
+      try asset.addDependency(
+        "./a.js", conditions: .style, customConditions: ["my-framework", "", "other"],
+        importType: .none, environment: .browser)
+      return (
+        sizedStructs.withLock { $0[handle] } ?? [], dependencyConditions.withLock { $0[handle] }
+      )
     }
     let raw = bytes.withUnsafeBytes { $0.loadUnaligned(as: CParcelABI.DependencyOptions.self) }
     #expect(raw.import_type == ImportType.none.rawValue)
     // The browser is 0, so whether it is set is separate.
     #expect(raw.has_environment)
     #expect(raw.environment == Environment.browser.rawValue)
+    #expect(raw.conditions == ExportsConditions.style.rawValue)
+    #expect(conditions == ["my-framework", "", "other"])
   }
 
   @Test func addDependencyThrowsWhenParcelRejectsIt() {
