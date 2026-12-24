@@ -2,7 +2,10 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::{Diagnostic, Engines, Environment, OutputFormat, SourceType, Version, ffi, with_sized};
+use crate::{
+  Conditions, Diagnostic, Engines, Environment, ExportsConditions, OutputFormat, SourceType,
+  Version, ffi, with_sized,
+};
 
 /// The target of an entry an entry resolver returns. Whatever is left `None` is filled in as for
 /// any entry: the output format from the entry's extension and its package.json `type`, the engines
@@ -29,6 +32,8 @@ pub struct TargetOptions {
   pub should_optimize: Option<bool>,
   /// Globals replaced by expressions: see [`TargetOptions::define`].
   pub defines: Option<Vec<(String, String)>>,
+  /// Conditions to resolve packages' `exports` with: see [`TargetOptions::conditions`].
+  pub conditions: Option<Conditions>,
   pub is_library: bool,
   /// The targets of other environments the entry's code switches to: see
   /// [`TargetOptions::environment_target`].
@@ -54,6 +59,7 @@ impl TargetOptions {
       include_node_modules: None,
       should_optimize: None,
       defines: None,
+      conditions: None,
       is_library: false,
       environments: Vec::new(),
     }
@@ -104,6 +110,30 @@ impl TargetOptions {
       .defines
       .get_or_insert_with(Vec::new)
       .push((name.into(), expression.into()));
+    self
+  }
+
+  /// Resolves packages' `exports` with `conditions` too, besides the environment's,
+  /// e.g. [`ExportsConditions::REACT_SERVER`]. Code for other environments of the same kind
+  /// (server or browser) derived from this target has them too, unless their own targets set their
+  /// own.
+  pub fn conditions(mut self, conditions: ExportsConditions) -> Self {
+    self
+      .conditions
+      .get_or_insert_with(Conditions::default)
+      .flags
+      .insert(conditions);
+    self
+  }
+
+  /// Resolves packages' `exports` with the condition `name`, which has no flag, too: see
+  /// [`TargetOptions::conditions`].
+  pub fn custom_condition(mut self, name: impl Into<String>) -> Self {
+    self
+      .conditions
+      .get_or_insert_with(Conditions::default)
+      .custom
+      .push(name.into());
     self
   }
 
@@ -171,12 +201,19 @@ impl TargetOptions {
         .collect()
     };
     let defines = self.defines.as_deref().map(raw_defines);
+    let custom_conditions = self.conditions.as_ref().map(Conditions::raw_custom);
     Ok(with_sized(|raw: &mut ffi::TargetOptions| {
       raw.environment = self.environment.0;
       if let Some(defines) = &defines {
         raw.flags |= ffi::TargetOptionFlags::DEFINES;
         raw.defines = defines.as_ptr();
         raw.defines_len = defines.len();
+      }
+      if let (Some(conditions), Some(custom)) = (&self.conditions, &custom_conditions) {
+        raw.flags |= ffi::TargetOptionFlags::CONDITIONS;
+        raw.conditions = conditions.flags;
+        raw.custom_conditions = custom.as_ptr();
+        raw.custom_conditions_len = custom.len();
       }
       if let Some(output_format) = self.output_format {
         raw.flags |= ffi::TargetOptionFlags::OUTPUT_FORMAT;
@@ -393,6 +430,34 @@ mod tests {
           ffi::TargetOptionFlags(0)
         );
         assert!(raw.defines.is_null());
+      })
+      .unwrap();
+  }
+
+  #[test]
+  fn targets_pass_their_conditions() {
+    TargetOptions::new(Environment::Workerd)
+      .conditions(ExportsConditions::REACT_SERVER)
+      .custom_condition("my-framework")
+      .with_raw(|raw| {
+        let raw = unsafe { &*raw };
+        let has = |flag| raw.flags & flag != ffi::TargetOptionFlags(0);
+        assert!(has(ffi::TargetOptionFlags::CONDITIONS));
+        assert_eq!(raw.conditions, ExportsConditions::REACT_SERVER);
+        let custom =
+          unsafe { std::slice::from_raw_parts(raw.custom_conditions, raw.custom_conditions_len) };
+        let name = unsafe { std::slice::from_raw_parts(custom[0].name, custom[0].name_len) };
+        assert_eq!((custom.len(), name), (1, &b"my-framework"[..]));
+      })
+      .unwrap();
+
+    TargetOptions::new(Environment::Node)
+      .with_raw(|raw| {
+        let raw = unsafe { &*raw };
+        assert_eq!(
+          raw.flags & ffi::TargetOptionFlags::CONDITIONS,
+          ffi::TargetOptionFlags(0)
+        );
       })
       .unwrap();
   }
