@@ -1,6 +1,7 @@
 pub mod async_module;
 mod collect;
 mod comments;
+mod define_replacer;
 mod dependency_collector;
 mod env_replacer;
 mod fs;
@@ -27,6 +28,7 @@ use std::{
 };
 
 use collect::{Collect, import_namespace};
+use define_replacer::DefineReplacer;
 pub use dependency_collector::{DependencyKind, dependency_collector};
 use env_replacer::*;
 use fs::inline_fs;
@@ -678,7 +680,14 @@ pub fn transform_to_ast(
             }
           }
 
+          // What the target defines, such as `__DEV__`, is replaced in every module,
+          // before dead branches are removed.
+          let (define_replacer, errors) =
+            DefineReplacer::new(&config.target.defines, &source_map, unresolved_mark);
+          diagnostics.extend(errors);
+          let has_define_replacer = !define_replacer.is_empty();
           module.visit_mut_with(&mut (
+            Optional::new(define_replacer, has_define_replacer),
             Optional::new(
               TypeofReplacer::new(unresolved_mark, config.is_node()),
               config.source_type() != SourceType::Script,
@@ -687,6 +696,16 @@ pub fn transform_to_ast(
             Optional::new(
               EnvReplacer {
                 replace_env: config.replace_env(),
+                import_meta_env: Some(ImportMetaEnv {
+                  mode: if config.is_development {
+                    "development"
+                  } else {
+                    "production"
+                  },
+                  dev: config.is_development,
+                  ssr: !config.is_browser(),
+                  base_url: config.target.public_url.clone(),
+                }),
                 env: &config.env,
                 is_browser: config.is_browser(),
                 used_env: &mut used_env,

@@ -15,9 +15,24 @@ use swc_core::{
 
 use crate::transformer::utils::*;
 
-/// Replaces process.env usage with the literal strings for values referenced.
+/// What `import.meta.env` has besides the environment variables, as Vite defines it.
+pub struct ImportMetaEnv {
+  /// `MODE`: `"development"` or `"production"`.
+  pub mode: &'static str,
+  /// `DEV`, and `PROD`, its opposite.
+  pub dev: bool,
+  /// `SSR`: whether the code runs on a server.
+  pub ssr: bool,
+  /// `BASE_URL`: the target's public URL.
+  pub base_url: String,
+}
+
+/// Replaces process.env and import.meta.env usage with the literal strings for values referenced.
 pub struct EnvReplacer<'a> {
   pub replace_env: bool,
+  /// Replaces `import.meta.env`, when set. Unlike `process.env`, it doesn't exist at runtime, so
+  /// it's replaced in every environment, and a variable that isn't defined is `undefined`.
+  pub import_meta_env: Option<ImportMetaEnv>,
   pub is_browser: bool,
   pub env: &'a HashMap<JsWord, JsWord>,
   pub used_env: &'a mut HashSet<JsWord>,
@@ -32,6 +47,11 @@ impl<'a> VisitMut for EnvReplacer<'a> {
     // TODO: this seems questionable but we did it in the JS version??
     if let Some(value) = self.replace_browser_assignment(&node) {
       *node = value;
+      return;
+    }
+
+    if let Some(replacement) = self.replace_import_meta_env(node) {
+      *node = replacement;
       return;
     }
 
@@ -210,6 +230,58 @@ impl<'a> VisitMut for EnvReplacer<'a> {
 }
 
 impl<'a> EnvReplacer<'a> {
+  /// The replacement of `node` if it reads `import.meta.env`: `import.meta.env.FOO`,
+  /// `'FOO' in import.meta.env`, or `import.meta.env` itself.
+  fn replace_import_meta_env(&mut self, node: &Expr) -> Option<Expr> {
+    let meta = self.import_meta_env.as_ref()?;
+    match node {
+      Expr::Bin(binary) if binary.op == BinaryOp::In && is_import_meta_env(&binary.right) => {
+        let Expr::Lit(Lit::Str(name)) = &*binary.left else {
+          return None;
+        };
+        let name = JsWord::from(&*name.value.to_string_lossy());
+        let value = builtin(meta, &name).is_some() || {
+          self.used_env.insert(name.clone());
+          self.env.contains_key(&name)
+        };
+        Some(Expr::Lit(Lit::Bool(Bool {
+          value,
+          span: DUMMY_SP,
+        })))
+      }
+      Expr::Member(member) if is_import_meta_env(&member.obj) => {
+        let (name, _) = match_property_name(member)?;
+        if let Some(value) = builtin(meta, &name) {
+          return Some(value);
+        }
+        Some(match self.replace(&name, false) {
+          Some(value) => value,
+          None => Expr::Ident(get_undefined_ident(self.unresolved_mark)),
+        })
+      }
+      _ if is_import_meta_env(node) => {
+        // Only the built-ins: the environment variables are the build's, which can include
+        // secrets, so code that enumerates them must not put them all in its output.
+        let names = ["BASE_URL", "MODE", "DEV", "PROD", "SSR"];
+        let prop = |name: &str, value: Expr| {
+          PropOrSpread::Prop(Box::new(Prop::KeyValue(KeyValueProp {
+            key: PropName::Str(name.into()),
+            value: Box::new(value),
+          })))
+        };
+        let props: Vec<PropOrSpread> = names
+          .into_iter()
+          .map(|name| prop(name, builtin(meta, name).unwrap()))
+          .collect();
+        Some(Expr::Object(ObjectLit {
+          span: DUMMY_SP,
+          props,
+        }))
+      }
+      _ => None,
+    }
+  }
+
   /// If an expression matches `process.browser = ...` then the RHS is replaced with
   /// `true` when `is_browser` is set to true.
   ///
@@ -361,6 +433,7 @@ mod test {
   ) -> EnvReplacer<'a> {
     EnvReplacer {
       replace_env: true,
+      import_meta_env: None,
       is_browser: true,
       env,
       used_env,
@@ -368,6 +441,94 @@ mod test {
       diagnostics,
       unresolved_mark: run_test_context.unresolved_mark,
     }
+  }
+
+  fn import_meta_env() -> Option<ImportMetaEnv> {
+    Some(ImportMetaEnv {
+      mode: "production",
+      dev: false,
+      ssr: false,
+      base_url: "/app/".into(),
+    })
+  }
+
+  #[test]
+  fn test_replace_import_meta_env() {
+    let mut env: HashMap<JsWord, JsWord> = HashMap::new();
+    env.insert("API_URL".into(), "https://api.example.com".into());
+    let mut used_env = HashSet::new();
+    let mut diagnostics = Vec::new();
+
+    let RunVisitResult { output_code, .. } = run_visit(
+      r#"
+const url = import.meta.env.API_URL;
+const missing = import.meta.env['MISSING'];
+const mode = import.meta.env.MODE;
+if (import.meta.env.DEV) dev();
+const flags = [import.meta.env.PROD, import.meta.env.SSR, import.meta.env.BASE_URL];
+const has = ['API_URL' in import.meta.env, 'MISSING' in import.meta.env, 'DEV' in import.meta.env];
+const other = import.meta.url;
+"#,
+      |run_test_context: RunTestContext| EnvReplacer {
+        import_meta_env: import_meta_env(),
+        ..make_env_replacer(run_test_context, &env, &mut used_env, &mut diagnostics)
+      },
+    );
+
+    assert_eq!(
+      output_code,
+      r#"const url = "https://api.example.com";
+const missing = undefined;
+const mode = "production";
+if (false) dev();
+const flags = [
+    true,
+    false,
+    "/app/"
+];
+const has = [
+    true,
+    false,
+    true
+];
+const other = import.meta.url;
+"#
+    );
+    assert_eq!(
+      used_env,
+      ["API_URL", "MISSING"]
+        .iter()
+        .map(|s| (*s).into())
+        .collect::<HashSet<JsWord>>()
+    );
+    assert_eq!(diagnostics, vec![]);
+  }
+
+  #[test]
+  fn test_replace_import_meta_env_object() {
+    let mut env: HashMap<JsWord, JsWord> = HashMap::new();
+    env.insert("SECRET".into(), "1".into());
+    let mut used_env = HashSet::new();
+    let mut diagnostics = Vec::new();
+    let RunVisitResult { output_code, .. } =
+      run_visit("const env = import.meta.env;", |run_test_context| {
+        EnvReplacer {
+          import_meta_env: import_meta_env(),
+          ..make_env_replacer(run_test_context, &env, &mut used_env, &mut diagnostics)
+        }
+      });
+    // Only the built-ins: the build's environment variables aren't enumerable.
+    assert_eq!(
+      output_code,
+      r#"const env = {
+    "BASE_URL": "/app/",
+    "MODE": "production",
+    "DEV": false,
+    "PROD": true,
+    "SSR": false
+};
+"#
+    );
   }
 
   #[test]
@@ -384,6 +545,7 @@ const { package, IS_TEST: isTest2, ...other } = process.env;
 "#,
       |run_test_context: RunTestContext| EnvReplacer {
         replace_env: false,
+        import_meta_env: None,
         is_browser: true,
         env: &env,
         used_env: &mut used_env,
@@ -724,5 +886,38 @@ const env = process.env;
     // tracks that the variable was used
     assert_eq!(used_env, HashSet::new());
     assert_eq!(diagnostics, vec![]);
+  }
+}
+
+/// Whether `expr` is `import.meta.env`.
+fn is_import_meta_env(expr: &Expr) -> bool {
+  let Expr::Member(member) = expr else {
+    return false;
+  };
+  matches!(
+    &*member.obj,
+    Expr::MetaProp(MetaPropExpr {
+      kind: MetaPropKind::ImportMeta,
+      ..
+    })
+  ) && match_property_name(member).is_some_and(|(name, _)| name == "env")
+}
+
+/// The value of `import.meta.env`'s built-in `name`, if it is one.
+fn builtin(meta: &ImportMetaEnv, name: &str) -> Option<Expr> {
+  let bool = |value| {
+    Some(Expr::Lit(Lit::Bool(Bool {
+      value,
+      span: DUMMY_SP,
+    })))
+  };
+  let str = |value: &str| Some(Expr::Lit(Lit::Str(value.into())));
+  match name {
+    "MODE" => str(meta.mode),
+    "DEV" => bool(meta.dev),
+    "PROD" => bool(!meta.dev),
+    "SSR" => bool(meta.ssr),
+    "BASE_URL" => str(&meta.base_url),
+    _ => None,
   }
 }

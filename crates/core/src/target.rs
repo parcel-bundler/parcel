@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, hash::Hash, num::NonZeroU16, str::FromStr, sync::Arc};
 
-use crate::{Diagnostic, PathId, SourceUrl, impl_bitflags_serde};
+use crate::{Defines, Diagnostic, PathId, SourceUrl, impl_bitflags_serde};
 use bitflags::bitflags;
 use browserslist::Distrib;
 use serde::{Deserialize, Serialize};
@@ -19,6 +19,8 @@ pub struct Target {
   pub engines: Engines,
   pub dist_dir: PathId,
   pub public_url: String,
+  /// The environment variables and globals defined for the target's code.
+  pub defines: Arc<Defines>,
   /// The accumulated style loading condition from the `@import` chain that
   /// loads a stylesheet. Each conditional variant of a stylesheet becomes a
   /// separate asset, transformed and bundled independently; the packager wraps
@@ -62,6 +64,7 @@ pub struct TargetConfig {
   pub engines: Engines,
   pub dist_dir: PathId,
   pub public_url: String,
+  pub defines: Arc<Defines>,
 }
 
 impl TargetConfig {
@@ -104,6 +107,7 @@ impl TargetConfig {
       && self.engines == target.engines
       && self.dist_dir == target.dist_dir
       && self.public_url == target.public_url
+      && self.defines == target.defines
   }
 
   /// Hashes the same as [`Target::stable_hash`] does its target, without the group.
@@ -123,6 +127,7 @@ impl TargetConfig {
       .hash(state);
     SourceUrl::from_directory_path(&self.dist_dir).stable_hash(project_root, state);
     self.public_url.hash(state);
+    self.defines.stable_hash(state);
   }
 }
 
@@ -193,6 +198,7 @@ impl EntryTargets {
       engines: config.engines.clone(),
       dist_dir: config.dist_dir,
       public_url: config.public_url.clone(),
+      defines: config.defines.clone(),
       style_condition: None,
     }
   }
@@ -224,6 +230,7 @@ impl Target {
         engines: self.engines.clone(),
         dist_dir: self.dist_dir,
         public_url: self.public_url.clone(),
+        defines: self.defines.clone(),
       },
       [],
     )
@@ -273,6 +280,8 @@ impl Target {
       let resource = Arc::make_mut(&mut target);
       resource.entry_targets = None;
       resource.engines = resource.engines.clone().for_context(resource.environment);
+      // Defines only replace expressions in code.
+      resource.defines = Defines::empty();
     }
     target
   }
@@ -340,6 +349,7 @@ impl Target {
       .hash(state);
     SourceUrl::from_directory_path(&self.dist_dir).stable_hash(project_root, state);
     self.public_url.hash(state);
+    self.defines.stable_hash(state);
     // Only hashed when present so unconditioned targets keep their identity.
     if let Some(condition) = &self.style_condition {
       condition.hash(state);
@@ -1110,7 +1120,7 @@ mod tests {
       Environment::Node,
       vec![TargetConfig {
         environment: Environment::Browser,
-        output_format: OutputFormat::Global,
+        defines: Defines::new([("DEBUG".into(), "true".into())]),
         ..Default::default()
       }],
     );
