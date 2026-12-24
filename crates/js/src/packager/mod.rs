@@ -1262,11 +1262,16 @@ fn write_runtime_globals(
     )?;
 
     // The runtime reads `module` through this rather than by name, since Bun runs a file that
-    // mentions a free `module` as CommonJS, even with `import` statements.
-    let commonjs_module = if bundle.target.output_format == OutputFormat::Commonjs {
-      "typeof module==='undefined'?undefined:module"
-    } else {
+    // mentions a free `module` as CommonJS, even with `import` statements. React client bundles
+    // are ES modules that CommonJS servers require too, though: Node runs those that don't import
+    // anything as CommonJS, and the first bundle's runtime is the one that requires built-in
+    // modules for all of them.
+    let commonjs_module = if bundle.target.output_format == OutputFormat::Esmodule
+      && bundle.target.environment != Environment::ReactClient
+    {
       "undefined"
+    } else {
+      "typeof module==='undefined'?undefined:module"
     };
     printer.write_var(
       runtime_name(should_optimize, "commonjsModule", RUNTIME_COMMONJS_MODULE),
