@@ -8,6 +8,9 @@ public struct DependencyOptions: Hashable, Sendable {
   public var bundleBehavior: BundleBehavior
   public var flags: DependencyFlags
   public var conditions: ExportsConditions
+  /// Package `exports` conditions without an `ExportsConditions` flag to resolve the dependency
+  /// with, e.g. a framework's.
+  public var customConditions: [String]
   public var importType: ImportType
   /// The environment the dependency is resolved and built in, as with the
   /// `with {env: '...'}` import attribute, or `nil` for the asset's. With
@@ -22,6 +25,7 @@ public struct DependencyOptions: Hashable, Sendable {
     bundleBehavior: BundleBehavior = .none,
     flags: DependencyFlags = [],
     conditions: ExportsConditions = [],
+    customConditions: [String] = [],
     importType: ImportType = .javaScript,
     environment: Environment? = nil
   ) {
@@ -31,15 +35,15 @@ public struct DependencyOptions: Hashable, Sendable {
     self.bundleBehavior = bundleBehavior
     self.flags = flags
     self.conditions = conditions
+    self.customConditions = customConditions
     self.importType = importType
     self.environment = environment
   }
 
   func withRaw<R>(_ body: (UnsafePointer<CParcelABI.DependencyOptions>) -> R) -> R {
-    withBytes(specifier) { pointer, count in
+    withCallMemory { memory in
       withSized(CParcelABI.DependencyOptions.self) { raw in
-        raw.pointee.specifier = pointer
-        raw.pointee.specifier_len = UInt(count)
+        (raw.pointee.specifier, raw.pointee.specifier_len) = memory.bytes(specifier)
         raw.pointee.specifier_type = specifierType.rawValue
         raw.pointee.priority = priority.rawValue
         raw.pointee.bundle_behavior = bundleBehavior.rawValue
@@ -50,10 +54,30 @@ public struct DependencyOptions: Hashable, Sendable {
           raw.pointee.has_environment = true
           raw.pointee.environment = environment.rawValue
         }
+        (raw.pointee.custom_conditions, raw.pointee.custom_conditions_len) =
+          memory.customConditions(customConditions)
         return body(raw)
       }
     }
   }
+}
+
+extension CallMemory {
+  /// `names` as Parcel reads them: an array of `CustomCondition`, or nil when there are none.
+  func customConditions(_ names: [String]) -> (UnsafePointer<CustomCondition>?, UInt) {
+    array(
+      names.map { name in
+        let (pointer, count) = bytes(name)
+        return CustomCondition(name: pointer, name_len: count)
+      })
+  }
+}
+
+/// The `count` names `get` returns into buffers.
+func readCustomConditions(
+  count: UInt, _ get: (UnsafeMutablePointer<CParcelABI.Buffer>, UInt) -> Void
+) -> [String] {
+  (0..<count).compactMap { index in hostString { get($0, index) } }
 }
 
 /// The outcome of resolving a dependency.
@@ -175,6 +199,16 @@ public struct Dependency: Sendable {
     host { ExportsConditions(rawValue: parcel_dep_get_conditions(raw)) }
   }
 
+  /// The names of the dependency's package `exports` conditions without a flag, e.g. a
+  /// framework's. Empty when Parcel is too old to report them.
+  public var customConditions: [String] {
+    host {
+      readCustomConditions(count: parcel_dep_get_custom_condition_count(raw)) {
+        parcel_dep_get_custom_condition($0, raw, $1)
+      }
+    }
+  }
+
   /// How the importing asset uses the resolved one.
   public var importType: ImportType {
     host { ImportType(rawValue: parcel_dep_get_import_type(raw)) }
@@ -209,6 +243,21 @@ public struct Target: Sendable {
 
   public var environment: Environment {
     host { Environment(rawValue: parcel_target_get_environment(raw)) }
+  }
+
+  /// The package `exports` conditions the target's code is resolved with, besides its
+  /// environment's, that have a flag.
+  public var conditions: ExportsConditions {
+    host { ExportsConditions(rawValue: parcel_target_get_conditions(raw)) }
+  }
+
+  /// The names of the target's package `exports` conditions without a flag, e.g. a framework's.
+  public var customConditions: [String] {
+    host {
+      readCustomConditions(count: parcel_target_get_custom_condition_count(raw)) {
+        parcel_target_get_custom_condition($0, raw, $1)
+      }
+    }
   }
 
   public var outputFormat: OutputFormat {
