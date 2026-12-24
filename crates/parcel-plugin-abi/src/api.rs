@@ -318,6 +318,13 @@ pub struct ParcelApi {
   pub options_get_dist_dir: unsafe extern "C" fn(buf: *mut Buffer, options: Options),
   pub options_get_public_url: unsafe extern "C" fn(buf: *mut Buffer, options: Options),
   pub options_get_should_optimize: unsafe extern "C" fn(options: Options) -> bool,
+  pub target_get_conditions: unsafe extern "C" fn(target: Target) -> ExportsConditionsFFI,
+  pub target_get_custom_condition_count: unsafe extern "C" fn(target: Target) -> usize,
+  pub target_get_custom_condition:
+    unsafe extern "C" fn(buf: *mut Buffer, target: Target, index: usize),
+  pub dep_get_custom_condition_count: unsafe extern "C" fn(dep: Dependency) -> usize,
+  pub dep_get_custom_condition:
+    unsafe extern "C" fn(buf: *mut Buffer, dep: Dependency, index: usize),
 }
 
 /// The instance passed to every plugin. Const-initialized, so it is in the
@@ -432,6 +439,11 @@ pub static PARCEL_API: ParcelApi = ParcelApi {
   options_get_dist_dir: parcel_options_get_dist_dir,
   options_get_public_url: parcel_options_get_public_url,
   options_get_should_optimize: parcel_options_get_should_optimize,
+  target_get_conditions: parcel_target_get_conditions,
+  target_get_custom_condition_count: parcel_target_get_custom_condition_count,
+  target_get_custom_condition: parcel_target_get_custom_condition,
+  dep_get_custom_condition_count: parcel_dep_get_custom_condition_count,
+  dep_get_custom_condition: parcel_dep_get_custom_condition,
 };
 
 #[cfg(test)]

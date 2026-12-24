@@ -91,6 +91,10 @@ impl Environment {
   pub const ElectronRenderer: Environment = Environment(6);
   pub const ReactClient: Environment = Environment(7);
   pub const ReactServer: Environment = Environment(8);
+  pub const Bun: Environment = Environment(9);
+  pub const Deno: Environment = Environment(10);
+  #[doc = " Cloudflare Workers."]
+  pub const Workerd: Environment = Environment(11);
 }
 #[repr(transparent)]
 #[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]
@@ -407,6 +411,8 @@ impl TargetOptionFlags {
   pub const INCLUDE_NODE_MODULES: TargetOptionFlags = TargetOptionFlags(8);
   #[doc = " `defines` is set, even when it's empty."]
   pub const DEFINES: TargetOptionFlags = TargetOptionFlags(16);
+  #[doc = " `conditions` is set, even when it's empty."]
+  pub const CONDITIONS: TargetOptionFlags = TargetOptionFlags(32);
 }
 impl ::std::ops::BitOr<TargetOptionFlags> for TargetOptionFlags {
   type Output = Self;
@@ -579,6 +585,22 @@ const _: () = {
 #[doc = " Opaque, read-only handle to a Parcel dependency. Passed to\n `parcel_plugin_resolve()`, and returned by `parcel_asset_get_dependency()`,\n in which case it is valid until the next `parcel_asset_add_dependency()` on\n the same asset, or until the call that obtained it returns."]
 pub type Dependency = u64;
 pub type EnvironmentFFI = u8;
+#[doc = " The name of a package `exports` condition without a `PARCEL_EXPORTS_CONDITION_*` flag, e.g. a\n runtime's (`workerd`) or a framework's. Not NUL-terminated."]
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct CustomCondition {
+  pub name: *const u8,
+  pub name_len: usize,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+  ["Size of CustomCondition"][::std::mem::size_of::<CustomCondition>() - 16usize];
+  ["Alignment of CustomCondition"][::std::mem::align_of::<CustomCondition>() - 8usize];
+  ["Offset of field: CustomCondition::name"]
+    [::std::mem::offset_of!(CustomCondition, name) - 0usize];
+  ["Offset of field: CustomCondition::name_len"]
+    [::std::mem::offset_of!(CustomCondition, name_len) - 8usize];
+};
 #[doc = " Dependency descriptor passed to `parcel_asset_add_dependency()` and `parcel_asset_resolve()`.\n\n Initialize it as `DependencyOptions dep = {.size = sizeof(DependencyOptions)};`, which zeroes the rest:\n `PARCEL_SPECIFIER_ESM` / `PARCEL_PRIORITY_SYNC` / `PARCEL_BUNDLE_BEHAVIOR_NONE` /\n `PARCEL_IMPORT_TYPE_JAVASCRIPT` and no flags are the defaults. Zero any padding too, e.g. with\n `memset`, if you fill it in some other way: a field a newer header adds lands where an older\n Parcel sees only bytes it expects to be zero, and it rejects a dependency that sets anything it\n does not understand rather than silently ignoring it."]
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -605,10 +627,13 @@ pub struct DependencyOptions {
   pub has_environment: bool,
   #[doc = " `PARCEL_ENV_*`: the environment the dependency is resolved and built in, as with the\n `with {env: '...'}` import attribute, e.g. to include server code from a browser module."]
   pub environment: EnvironmentFFI,
+  #[doc = " Conditions without a `PARCEL_EXPORTS_CONDITION_*` flag to resolve the dependency with, besides\n `conditions`: an array of `custom_conditions_len`. Check\n `PARCEL_HAS_FIELD(dep, custom_conditions_len)` before setting them."]
+  pub custom_conditions: *const CustomCondition,
+  pub custom_conditions_len: usize,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-  ["Size of DependencyOptions"][::std::mem::size_of::<DependencyOptions>() - 40usize];
+  ["Size of DependencyOptions"][::std::mem::size_of::<DependencyOptions>() - 56usize];
   ["Alignment of DependencyOptions"][::std::mem::align_of::<DependencyOptions>() - 8usize];
   ["Offset of field: DependencyOptions::size"]
     [::std::mem::offset_of!(DependencyOptions, size) - 0usize];
@@ -632,6 +657,10 @@ const _: () = {
     [::std::mem::offset_of!(DependencyOptions, has_environment) - 37usize];
   ["Offset of field: DependencyOptions::environment"]
     [::std::mem::offset_of!(DependencyOptions, environment) - 38usize];
+  ["Offset of field: DependencyOptions::custom_conditions"]
+    [::std::mem::offset_of!(DependencyOptions, custom_conditions) - 40usize];
+  ["Offset of field: DependencyOptions::custom_conditions_len"]
+    [::std::mem::offset_of!(DependencyOptions, custom_conditions_len) - 48usize];
 };
 #[doc = " The minimum engine versions a target supports, written by\n `parcel_target_get_engines()`.\n\n Each version is `major << 8 | minor`, so versions compare as integers, and\n zero means the target does not specify that engine.\n\n Initialize it as `Engines engines = {.size = sizeof(engines)};`."]
 #[repr(C)]
@@ -954,10 +983,14 @@ pub struct TargetOptions {
   #[doc = " Global names and member paths (`__DEV__`, `process.env.API_URL`, `import.meta.env.API_URL`)\n the target's code has replaced by JavaScript expressions, given as source code (`true`,\n `\"1.2.3\"` with its quotes), like esbuild's `define`, when `PARCEL_TARGET_HAS_DEFINES` is set:\n an array of `defines_len`. Otherwise, none, or for the target of another environment, the\n entry's. Check `PARCEL_HAS_FIELD(target, defines_len)` before setting it."]
   pub defines: *const TargetDefine,
   pub defines_len: usize,
+  #[doc = " `PARCEL_EXPORTS_CONDITION_*` bits, and `custom_conditions`, an array of\n `custom_conditions_len` for those without a flag: conditions to resolve packages' `exports`\n with, besides the environment's (e.g. `react-server`), when\n `PARCEL_TARGET_HAS_CONDITIONS` is set. Otherwise, none, or for the target of another\n environment of the same kind (server or browser), the entry's. Check\n `PARCEL_HAS_FIELD(target, custom_conditions_len)` before setting them."]
+  pub conditions: ExportsConditions,
+  pub custom_conditions: *const CustomCondition,
+  pub custom_conditions_len: usize,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-  ["Size of TargetOptions"][::std::mem::size_of::<TargetOptions>() - 88usize];
+  ["Size of TargetOptions"][::std::mem::size_of::<TargetOptions>() - 112usize];
   ["Alignment of TargetOptions"][::std::mem::align_of::<TargetOptions>() - 8usize];
   ["Offset of field: TargetOptions::size"][::std::mem::offset_of!(TargetOptions, size) - 0usize];
   ["Offset of field: TargetOptions::environment"]
@@ -991,6 +1024,12 @@ const _: () = {
     [::std::mem::offset_of!(TargetOptions, defines) - 72usize];
   ["Offset of field: TargetOptions::defines_len"]
     [::std::mem::offset_of!(TargetOptions, defines_len) - 80usize];
+  ["Offset of field: TargetOptions::conditions"]
+    [::std::mem::offset_of!(TargetOptions, conditions) - 88usize];
+  ["Offset of field: TargetOptions::custom_conditions"]
+    [::std::mem::offset_of!(TargetOptions, custom_conditions) - 96usize];
+  ["Offset of field: TargetOptions::custom_conditions_len"]
+    [::std::mem::offset_of!(TargetOptions, custom_conditions_len) - 104usize];
 };
 #[doc = " An entry passed to `parcel_entries_add()`.\n\n Initialize it as `EntryOptions entry = {.size = sizeof(EntryOptions)};`, and zero any padding\n if you fill it in some other way: Parcel rejects an entry that sets a field it doesn't know."]
 #[repr(C)]
@@ -1359,10 +1398,20 @@ pub struct ParcelApi {
     ::std::option::Option<unsafe extern "C" fn(buf: *mut Buffer, options: Options)>,
   pub options_get_should_optimize:
     ::std::option::Option<unsafe extern "C" fn(options: Options) -> bool>,
+  pub target_get_conditions:
+    ::std::option::Option<unsafe extern "C" fn(target: Target) -> ExportsConditions>,
+  pub target_get_custom_condition_count:
+    ::std::option::Option<unsafe extern "C" fn(target: Target) -> usize>,
+  pub target_get_custom_condition:
+    ::std::option::Option<unsafe extern "C" fn(buf: *mut Buffer, target: Target, index: usize)>,
+  pub dep_get_custom_condition_count:
+    ::std::option::Option<unsafe extern "C" fn(dep: Dependency) -> usize>,
+  pub dep_get_custom_condition:
+    ::std::option::Option<unsafe extern "C" fn(buf: *mut Buffer, dep: Dependency, index: usize)>,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-  ["Size of ParcelApi"][::std::mem::size_of::<ParcelApi>() - 848usize];
+  ["Size of ParcelApi"][::std::mem::size_of::<ParcelApi>() - 888usize];
   ["Alignment of ParcelApi"][::std::mem::align_of::<ParcelApi>() - 8usize];
   ["Offset of field: ParcelApi::header"][::std::mem::offset_of!(ParcelApi, header) - 0usize];
   ["Offset of field: ParcelApi::asset_get_content"]
@@ -1572,6 +1621,16 @@ const _: () = {
     [::std::mem::offset_of!(ParcelApi, options_get_public_url) - 832usize];
   ["Offset of field: ParcelApi::options_get_should_optimize"]
     [::std::mem::offset_of!(ParcelApi, options_get_should_optimize) - 840usize];
+  ["Offset of field: ParcelApi::target_get_conditions"]
+    [::std::mem::offset_of!(ParcelApi, target_get_conditions) - 848usize];
+  ["Offset of field: ParcelApi::target_get_custom_condition_count"]
+    [::std::mem::offset_of!(ParcelApi, target_get_custom_condition_count) - 856usize];
+  ["Offset of field: ParcelApi::target_get_custom_condition"]
+    [::std::mem::offset_of!(ParcelApi, target_get_custom_condition) - 864usize];
+  ["Offset of field: ParcelApi::dep_get_custom_condition_count"]
+    [::std::mem::offset_of!(ParcelApi, dep_get_custom_condition_count) - 872usize];
+  ["Offset of field: ParcelApi::dep_get_custom_condition"]
+    [::std::mem::offset_of!(ParcelApi, dep_get_custom_condition) - 880usize];
 };
 #[doc = " Result filled by an optimizer plugin's `parcel_plugin_optimize()`.\n The struct is zero-initialised by the host before the call, apart from `size`.\n Fill `contents` and optionally `source_map` using `parcel_buffer_write()` or\n `parcel_buffer_write_utf8()`, and only write fields that fit within `size`\n (`PARCEL_HAS_FIELD()` checks)."]
 #[repr(C)]
