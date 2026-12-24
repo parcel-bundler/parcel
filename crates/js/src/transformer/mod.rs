@@ -6,7 +6,7 @@ mod env_replacer;
 mod fs;
 mod global_replacer;
 mod mdx;
-mod modules;
+pub(crate) mod modules;
 pub(crate) mod node_replacer;
 mod plugin;
 mod react_compiler;
@@ -50,7 +50,7 @@ use react_lazy::ReactLazy;
 pub use swc_core::ecma::preset_env::{Version, Versions};
 use swc_core::{
   common::{
-    BytePos, FileName, Globals, Mark, SourceMap,
+    BytePos, DUMMY_SP, FileName, Globals, Mark, SourceMap, SyntaxContext,
     comments::{Comment, Comments, SingleThreadedComments},
     errors::Handler,
     pass::Optional,
@@ -369,6 +369,27 @@ impl Ast {
         .program
         .visit_mut_with(&mut (reserved_words(), hygiene(), fixer(Some(&self.comments))));
     });
+  }
+
+  /// Finalizes an ES module converted to CommonJS, whose code the packager will write in a function
+  /// with the parameters `module`, `exports` and `require`. ES modules may declare variables with
+  /// those names, so it's finalized within that function, which hygiene renames them to avoid, as
+  /// it does in minified output.
+  fn finalize_wrapped(&mut self) {
+    let ctxt = swc_core::common::GLOBALS.set(&*self.globals, || {
+      SyntaxContext::empty().apply_mark(self.unresolved_mark)
+    });
+    let wrapper = modules::wrap(
+      std::mem::take(&mut self.program.body),
+      &["module", "exports", "require"],
+      ctxt,
+    );
+    self.program.body = vec![ModuleItem::Stmt(Stmt::Expr(ExprStmt {
+      span: DUMMY_SP,
+      expr: Box::new(Expr::Fn(wrapper)),
+    }))];
+    self.finalize();
+    self.program.body = modules::unwrap(self.program.body.pop());
   }
 
   /// Generates code, and a source map if `source_maps` is set, whose `sources` are relative to
@@ -854,11 +875,13 @@ pub fn transform_to_ast(
           }
 
           let mut used_esm_helpers = EsmHelpers::empty();
+          let mut converted_esm = false;
           let mut module = module;
           if !config.is_library() || !config.is_esm_output() {
-            let (helpers, prologue_len) = esm2cjs(&mut module, unresolved_mark, versions);
+            let (helpers, prologue_len, is_esm) = esm2cjs(&mut module, unresolved_mark, versions);
             used_esm_helpers = helpers;
             result.esm_prologue_len = prologue_len;
+            converted_esm = is_esm;
           }
 
           result.dependencies.extend(global_deps);
@@ -933,7 +956,11 @@ pub fn transform_to_ast(
           result.ast.program = module;
           result.ast.comments = comments;
           if !config.minify() && !config.is_library() {
-            result.ast.finalize();
+            if converted_esm {
+              result.ast.finalize_wrapped();
+            } else {
+              result.ast.finalize();
+            }
           }
           Ok(result)
         },

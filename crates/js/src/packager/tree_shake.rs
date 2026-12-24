@@ -20,6 +20,7 @@ use crate::{
   runtime_modules::EsmHelpers,
   transformer::{
     Ast,
+    modules::wrap,
     utils::{is_unresolved, match_member_expr, match_property_name},
   },
 };
@@ -212,27 +213,7 @@ pub fn tree_shake<'a>(
     }
 
     let module = std::mem::take(&mut ast.program);
-    let mut wrapper = FnExpr {
-      ident: None,
-      function: Box::new(Function {
-        params: vec![
-          Ident::new("module".into(), DUMMY_SP, wrapper_ctxt).into(),
-          Ident::new("exports".into(), DUMMY_SP, wrapper_ctxt).into(),
-        ],
-        body: Some(FunctionBody {
-          stmts: module
-            .body
-            .into_iter()
-            .map(|item| match item {
-              ModuleItem::Stmt(stmt) => stmt,
-              ModuleItem::ModuleDecl(_) => item.expect_stmt(),
-            })
-            .collect(),
-          ..Default::default()
-        }),
-        ..Default::default()
-      }),
-    };
+    let mut wrapper = wrap(module.body, &["module", "exports"], wrapper_ctxt);
 
     // Visit the wrapper's children so its body is still treated as the module's top level.
     wrapper.function.visit_mut_children_with(&mut shake);

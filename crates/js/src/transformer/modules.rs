@@ -20,14 +20,14 @@ use crate::{
   },
 };
 
-/// Converts `module` from ESM to CommonJS in place, returning the ESM helpers it calls and the
-/// length of its prologue (see `Esm2Cjs::prologue_len`). The helpers are functions the packager
-/// defines alongside the module (see `EsmHelpers`), which it calls directly.
+/// Converts `module` from ESM to CommonJS in place, returning the ESM helpers it calls, the length
+/// of its prologue (see `Esm2Cjs::prologue_len`), and whether it was an ES module. The helpers are
+/// functions the packager defines alongside the module (see `EsmHelpers`), which it calls directly.
 pub fn esm2cjs(
   module: &mut Module,
   unresolved_mark: Mark,
   versions: Option<Versions>,
-) -> (EsmHelpers, usize) {
+) -> (EsmHelpers, usize, bool) {
   let mut visitor = Esm2Cjs {
     imports: HashMap::new(),
     require_names: HashMap::new(),
@@ -45,7 +45,39 @@ pub fn esm2cjs(
   };
 
   module.visit_mut_with(&mut visitor);
-  (visitor.helpers, visitor.prologue_len)
+  (visitor.helpers, visitor.prologue_len, visitor.is_esm)
+}
+
+/// The function the packager runs a CommonJS module in, with `params` in `ctxt`.
+pub(crate) fn wrap(body: Vec<ModuleItem>, params: &[&str], ctxt: SyntaxContext) -> FnExpr {
+  FnExpr {
+    ident: None,
+    function: Box::new(Function {
+      params: params
+        .iter()
+        .map(|&name| Ident::new(name.into(), DUMMY_SP, ctxt).into())
+        .collect(),
+      body: Some(FunctionBody {
+        stmts: body.into_iter().map(ModuleItem::expect_stmt).collect(),
+        ..Default::default()
+      }),
+      ..Default::default()
+    }),
+  }
+}
+
+/// The body of the module `item`, a statement of the function [`wrap`] returned, has.
+pub(crate) fn unwrap(item: Option<ModuleItem>) -> Vec<ModuleItem> {
+  let Some(ModuleItem::Stmt(Stmt::Expr(mut stmt))) = item else {
+    unreachable!("a wrapped module is a function")
+  };
+  // The fixer adds parentheses, since a statement can't start with a function expression.
+  while let Expr::Paren(paren) = *stmt.expr {
+    stmt.expr = paren.expr;
+  }
+  let body = stmt.expr.expect_fn_expr().function.body;
+  let stmts = body.map(|body| body.stmts).unwrap_or_default();
+  stmts.into_iter().map(ModuleItem::Stmt).collect()
 }
 
 struct Esm2Cjs {
@@ -666,7 +698,15 @@ impl VisitMut for Esm2Cjs {
           *node = Expr::Ident(get_undefined_ident(self.unresolved_mark));
         }
       }
-      Expr::Call(call) if call.callee.is_import() => {
+      // A specifier that isn't a string literal can't be resolved at build time, so it stays a
+      // native import() of a runtime URL.
+      Expr::Call(call)
+        if call.callee.is_import()
+          && matches!(
+            call.args.first().map(|arg| &*arg.expr),
+            Some(Expr::Lit(Lit::Str(_)))
+          ) =>
+      {
         *node = quote!(
           "Promise.resolve($require($specifier))" as Expr,
           require: Ident = Ident::new("require".into(), DUMMY_SP, SyntaxContext::empty().apply_mark(self.unresolved_mark)),
@@ -710,7 +750,7 @@ mod tests {
 
   #[test]
   fn calls_esm_helpers() {
-    let (output, (helpers, prologue_len)) = run_with_transformation(
+    let (output, (helpers, prologue_len, _)) = run_with_transformation(
       "export const foo = 42; export default function bar() {} export {foo as 'foo-bar'};",
       |context, module| esm2cjs(module, context.unresolved_mark, None),
     );
@@ -746,5 +786,16 @@ mod tests {
     ));
     assert!(output.contains(r#"$parcel$export(exports, "__proto__", ()=>b)"#));
     assert_eq!(prologue_len, 3);
+  }
+
+  #[test]
+  fn keeps_runtime_dynamic_imports_native() {
+    let (output, _) = run_with_transformation(
+      "export const a = import('./a'); export const b = import(url);",
+      |context, module| esm2cjs(module, context.unresolved_mark, None),
+    );
+
+    assert!(output.contains("Promise.resolve(require('./a'))"));
+    assert!(output.contains("import(url)"));
   }
 }
