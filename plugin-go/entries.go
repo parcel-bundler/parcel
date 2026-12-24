@@ -77,7 +77,14 @@ type TargetOptions struct {
 	// than leave them to be imported at runtime.
 	IncludeNodeModules *bool
 	ShouldOptimize     *bool
-	IsLibrary          bool
+	// Defines replaces global names and member paths, such as __DEV__,
+	// process.env.API_URL or import.meta.env.API_URL, in the target's code with
+	// JavaScript expressions, given as source code, like esbuild's define:
+	// {"__DEV__": "false", "VERSION": `"1.2.3"`}. Code for other environments
+	// derived from this target has them too, unless their own targets set theirs,
+	// which may be empty but not nil for none.
+	Defines   map[string]string
+	IsLibrary bool
 	// Environments configures the targets of code the entry's code switches to
 	// another environment, each named by its Environment, e.g. the browser target
 	// of a server entry's client components. What they leave unset is that of the
@@ -186,6 +193,21 @@ func (t *TargetOptions) writeRaw(raw *C.TargetOptions, pinner *runtime.Pinner) {
 	raw.dist_dir, raw.dist_dir_len = borrowString(pinner, t.DistDir)
 	if t.PublicURL != nil {
 		raw.public_url, raw.public_url_len = borrowSetString(pinner, *t.PublicURL)
+	}
+	if t.Defines != nil {
+		raw.flags |= C.PARCEL_TARGET_HAS_DEFINES
+	}
+	if len(t.Defines) > 0 {
+		defines := make([]C.TargetDefine, 0, len(t.Defines))
+		for name, value := range t.Defines {
+			var define C.TargetDefine
+			define.name, define.name_len = borrowString(pinner, name)
+			define.value, define.value_len = borrowString(pinner, value)
+			defines = append(defines, define)
+		}
+		pinner.Pin(&defines[0])
+		raw.defines = &defines[0]
+		raw.defines_len = C.uintptr_t(len(defines))
 	}
 }
 
