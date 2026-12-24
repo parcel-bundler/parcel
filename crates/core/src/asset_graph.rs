@@ -12,9 +12,8 @@ use serde::Serialize;
 use crate::{
   Asset, AssetFlags, AssetIds, AssetKey, AssetRequest, AssetRequestKey, AssetType, BuildMode,
   BundleBehavior, CodeFrame, Dependency, DependencyFlags, DependencyResolution, Diagnostic,
-  DiagnosticList, DiagnosticSeverity, Entry, Environment, EnvironmentFlags, ImportType,
-  InvalidationMap, LogLevel, ParcelOptions, PathId, Priority, SpecifierType, SymbolName,
-  SymbolResolution,
+  DiagnosticList, DiagnosticSeverity, Entry, Environment, ImportType, InvalidationMap, LogLevel,
+  ParcelOptions, PathId, Priority, SpecifierType, SymbolName, SymbolResolution,
   config::ParcelConfig,
   request::{RequestResult, TransformQueue},
 };
@@ -264,7 +263,7 @@ impl AssetGraphBuilder {
         let node_index = AssetNodeIndex::from_index(self.asset_nodes.len());
         self.asset_nodes.push(AssetNode::deferred(
           req.clone(),
-          if entry.target.flags.contains(EnvironmentFlags::IS_LIBRARY) {
+          if entry.target.exports_entry() {
             vec![SymbolName::Namespace]
           } else {
             Vec::new()
@@ -480,11 +479,12 @@ impl AssetGraphBuilder {
         }
       }
 
-      // Library entries request their entire namespace (originally requested via the entry
-      // node's pending symbols on the first build).
+      // Entries whose bundles export their exports, e.g. libraries and servers, request their
+      // entire namespace (originally requested via the entry node's pending symbols on the first
+      // build): code outside the build uses them, and what they use, even through re-exports.
       for entry_index in 0..self.entries.len() {
         let entry = &self.entries[entry_index];
-        if !entry.target.flags.contains(EnvironmentFlags::IS_LIBRARY) {
+        if !entry.target.exports_entry() {
           continue;
         }
         let Some(node_index) = entry.asset else {

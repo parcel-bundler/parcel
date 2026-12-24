@@ -12,8 +12,8 @@ use std::{
 
 use parcel_core::{
   AssetIndex, AssetType, BuildOptions, BundleBehavior, BundleFlags, BundleGraph, CodeFrame,
-  CodeHighlight, Diagnostic, DiagnosticList, DiagnosticSeverity, Environment, EnvironmentFlags,
-  FileSystem, MemoryFileSystem, OsFileSystem, OutputFormat, OverlayFileSystem, PathId, SourceType,
+  CodeHighlight, Diagnostic, DiagnosticList, DiagnosticSeverity, Environment, FileSystem,
+  MemoryFileSystem, OsFileSystem, OutputFormat, OverlayFileSystem, PathId, SourceType,
   SymbolResolution,
 };
 use parcel_plugin_js::{create_runtime, require_module};
@@ -348,7 +348,7 @@ fn run_test_with_options(fixture_dir: &Path, entries: Vec<String>, test: TestJso
         continue;
       }
 
-      let is_library = bundle.target.flags.contains(EnvironmentFlags::IS_LIBRARY);
+      let is_library = bundle.target.exports_entry();
       let path = bundle.dist_path();
       match &bundle.ty {
         AssetType::Js => {

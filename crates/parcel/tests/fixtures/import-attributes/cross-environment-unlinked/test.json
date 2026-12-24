@@ -17,7 +17,7 @@
         }
       ],
       "hints": [
-        "Import it with `type: 'url'` for its URL. If a framework handles this import, check that its linker is in .parcelrc."
+        "Import it with `type: 'assets'` for the files that load it in a page, or `type: 'url'` for its URL. If a framework handles this import, check that its linker is in .parcelrc."
       ]
     }
   ]
