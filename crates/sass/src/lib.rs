@@ -161,7 +161,7 @@ fn candidate_urls(url: &str) -> Vec<String> {
   };
 
   // The importer should look for stylesheets by adding the prefix _ to the URL's basename,
-  // and by adding the extensions .sass and .scss if the URL doesn't already have one of those extensions.
+  // and by adding stylesheet extensions if the URL doesn't already have one.
   let mut urls = vec![url.to_owned()];
   if !filename.starts_with('_') {
     urls.push(format!("{dir}_{filename}"));
@@ -169,15 +169,26 @@ fn candidate_urls(url: &str) -> Vec<String> {
 
   let ext = filename.rsplit_once('.').map_or("", |(_, ext)| ext);
   if ext != "sass" && ext != "scss" && ext != "css" {
-    for i in 0..urls.len() {
+    let basenames = urls.len();
+    for i in 0..basenames {
       urls.push(format!("{}.sass", urls[i]));
       urls.push(format!("{}.scss", urls[i]));
+    }
+    for i in 0..basenames {
+      urls.push(format!("{}.css", urls[i]));
     }
   }
 
   // If none of the possible paths is valid, the importer should perform the same resolution on the URL followed by /index.
   let base = url.trim_end_matches('/');
-  for index in ["index.sass", "index.scss", "_index.sass", "_index.scss"] {
+  for index in [
+    "index.sass",
+    "index.scss",
+    "_index.sass",
+    "_index.scss",
+    "index.css",
+    "_index.css",
+  ] {
     urls.push(format!("{base}/{index}"));
   }
 
@@ -207,10 +218,14 @@ mod tests {
         "foo/bar.scss",
         "foo/_bar.sass",
         "foo/_bar.scss",
+        "foo/bar.css",
+        "foo/_bar.css",
         "foo/bar/index.sass",
         "foo/bar/index.scss",
         "foo/bar/_index.sass",
         "foo/bar/_index.scss",
+        "foo/bar/index.css",
+        "foo/bar/_index.css",
       ]
     );
   }
@@ -225,6 +240,8 @@ mod tests {
         "_vars.scss/index.scss",
         "_vars.scss/_index.sass",
         "_vars.scss/_index.scss",
+        "_vars.scss/index.css",
+        "_vars.scss/_index.css",
       ]
     );
   }
