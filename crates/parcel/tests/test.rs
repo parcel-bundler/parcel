@@ -188,6 +188,30 @@ fn bundle_with_options(
   parcel::build(&entries, options)
 }
 
+fn assert_lossless_png(source: &[u8], output: &[u8], min_savings_percent: u8) {
+  let decode = |bytes: &[u8]| {
+    image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
+      .unwrap()
+      .into_rgba16()
+  };
+  let original = decode(source);
+  let optimized = decode(output);
+  assert_eq!(optimized.dimensions(), original.dimensions());
+  for (x, y, expected) in original.enumerate_pixels() {
+    let actual = optimized.get_pixel(x, y);
+    // RGB values are invisible only when both pixels are fully transparent.
+    if expected[3] != 0 || actual[3] != 0 {
+      assert_eq!(actual, expected, "PNG pixel at ({x}, {y})");
+    }
+  }
+  assert!(
+    output.len() * 100 <= source.len() * (100 - usize::from(min_savings_percent)),
+    "Expected at least {min_savings_percent}% PNG savings, got {} -> {} bytes",
+    source.len(),
+    output.len()
+  );
+}
+
 fn run_test_with_options(fixture_dir: &Path, entries: Vec<String>, test: TestJson) {
   // testing_macros canonicalizes fixture paths, which adds a verbatim prefix on
   // Windows. Compare them in the same form as paths returned by the bundle graph.
@@ -291,6 +315,11 @@ fn run_test_with_options(fixture_dir: &Path, entries: Vec<String>, test: TestJso
         bundle.dist_path
       );
       let found = found.unwrap();
+      if let Some(percent) = found.min_lossless_png_savings_percent {
+        let source = std::fs::read(fixture_dir.join(&names[0])).unwrap();
+        let output = output_fs.read(bundle.dist_path()).unwrap();
+        assert_lossless_png(&source, &output, percent);
+      }
       if let Some(expected) = &found.references {
         let mut actual: Vec<_> = bundle
           .referenced_bundles
@@ -822,6 +851,7 @@ struct TestBundle {
   #[serde(default)]
   not_contains: Vec<String>,
   starts_with: Option<String>,
+  min_lossless_png_savings_percent: Option<u8>,
   /// Asset lists of directly referenced bundles, independent of hashed filenames.
   references: Option<Vec<Vec<String>>>,
 }
