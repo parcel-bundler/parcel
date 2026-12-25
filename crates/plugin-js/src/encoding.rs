@@ -71,7 +71,14 @@ impl<'js> TextDecoder {
       };
 
       // TODO: other encodings
-      Ok(String::from_utf8_lossy(&bytes[start_pos..]).into_owned())
+      let bytes = &bytes[start_pos..];
+      if self.fatal {
+        std::str::from_utf8(bytes).map(str::to_owned).map_err(|_| {
+          rquickjs::Exception::throw_type(&ctx, "The encoded data was not valid UTF-8")
+        })
+      } else {
+        Ok(String::from_utf8_lossy(bytes).into_owned())
+      }
     } else {
       Err(rquickjs::Exception::throw_type(&ctx, "Invalid bytes"))
     }
