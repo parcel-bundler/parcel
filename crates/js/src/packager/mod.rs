@@ -224,6 +224,7 @@ impl JsContent {
       used_helpers |= content.used_esm_helpers;
     }
 
+    let setup_modules = bundle_graph.links().for_bundle(bundle.id);
     let script = match script {
       Some(asset_index) => {
         let asset = bundle_graph.asset_graph.asset(asset_index);
@@ -232,7 +233,7 @@ impl JsContent {
         };
         let script = package_script(content, asset, bundle, script_dependencies, options)?;
         // Without a module table, the script is the whole bundle.
-        if synthetic_assets.is_empty() {
+        if synthetic_assets.is_empty() && setup_modules.is_empty() {
           return Ok(match script.1 {
             Some(map) => Arc::new(ContentWithSourceMap::new(script.0, map.into_bytes())),
             None => Arc::new(BufferContent::new(script.0)),
@@ -259,13 +260,7 @@ impl JsContent {
     }
 
     // Linked modules that run before the bundle's entries (see `Linker::link_entry`).
-    let mut setup_modules = Vec::new();
-    for (index, module) in bundle_graph
-      .links()
-      .for_bundle(bundle.id)
-      .iter()
-      .enumerate()
-    {
+    for (index, module) in setup_modules.iter().enumerate() {
       if module.code.evaluates_async() {
         synthetic_assets.insert(SyntheticAsset::AsyncEvaluator);
       }
@@ -273,7 +268,6 @@ impl JsContent {
         bundle: bundle.id,
         index: index as u32,
       }));
-      setup_modules.push(module.id.as_str());
     }
 
     let mut printer = Printer::new(should_build_source_map, should_optimize);
@@ -368,7 +362,7 @@ impl JsContent {
       &mut printer,
       bundle_graph,
       bundle,
-      &setup_modules,
+      setup_modules,
       &externals,
       &sync_bundles,
       &options.project_root,
@@ -383,8 +377,18 @@ impl JsContent {
     } else {
       write!(
         printer,
-        "var {RUNTIME_REQUIRE};(globalThis[{RUNTIME_PARCEL_REQUIRE_NAME}]=globalThis[{RUNTIME_PARCEL_REQUIRE_NAME}]||[]).push(g=>{{{RUNTIME_REQUIRE}=g({RUNTIME_MODULES},{RUNTIME_LOCAL_MODULES},{RUNTIME_EXTERNALS},{RUNTIME_MANIFEST})}})"
+        "var {RUNTIME_REQUIRE};(globalThis[{RUNTIME_PARCEL_REQUIRE_NAME}]=globalThis[{RUNTIME_PARCEL_REQUIRE_NAME}]||[]).push(g=>{{{RUNTIME_REQUIRE}=g({RUNTIME_MODULES},{RUNTIME_LOCAL_MODULES},{RUNTIME_EXTERNALS},{RUNTIME_MANIFEST})"
       )?;
+      // Bundles without their own runtime register immediately or queue until a root loads.
+      // Run setup inside the callback, once this bundle's require is available.
+      for module in setup_modules {
+        write!(
+          printer,
+          ";{RUNTIME_REQUIRE}({})",
+          serde_json::to_string(&module.id)?
+        )?;
+      }
+      printer.write_str("})")?;
     }
     if is_global {
       printer.write_str("\n})();")?;
@@ -1149,7 +1153,7 @@ fn write_runtime_globals(
   printer: &mut Printer,
   bundle_graph: &BundleGraph,
   bundle: &Bundle,
-  setup_modules: &[&str],
+  setup_modules: &[Arc<GeneratedModule>],
   externals: &IndexSet<String>,
   sync_bundles: &IndexSet<u32>,
   project_root: &PathId,
@@ -1258,8 +1262,8 @@ fn write_runtime_globals(
       "[",
       false,
     )?;
-    for id in setup_modules {
-      write!(printer, "'{}',", id)?;
+    for module in setup_modules {
+      write!(printer, "{},", serde_json::to_string(&module.id)?)?;
     }
     // A classic script's entry runs after the module table rather than from it.
     let is_script = bundle.target.source_type == SourceType::Script;
