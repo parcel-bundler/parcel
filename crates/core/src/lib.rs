@@ -383,6 +383,10 @@ impl Parcel {
 
   /// The build itself, without the reporter events around it.
   fn build_uninstrumented(&mut self) -> Result<BuildResult<'_>, DiagnosticList> {
+    let retargeted = self.cached_fs.retargeted_symlinks();
+    if !retargeted.is_empty() {
+      self.invalidate(&retargeted, &[], &[])?;
+    }
     let result = self.asset_graph_builder.build_with_changes()?;
     let changed_assets = result.changed_assets;
     let (bundle_graph, output_paths_changed) = bundle_and_package(
