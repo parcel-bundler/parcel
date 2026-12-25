@@ -386,9 +386,11 @@ impl Linker for RscLinker {
       .map(|content| content.directives.as_slice())
       .unwrap_or_default();
     let has_directive = |name: &str| directives.iter().any(|directive| directive == name);
-    let is_server = importer.target.environment == Environment::ReactServer;
+    let from = importer.target.environment;
+    let to = target.target.environment;
+    let to_client = from == Environment::ReactServer && to == Environment::ReactClient;
     // Client entries don't run on the server.
-    if is_server && has_directive("use client-entry") {
+    if to_client && has_directive("use client-entry") {
       return Ok(Some(GeneratedModule {
         id: format!(
           "rsc_e_{}_{}",
@@ -398,16 +400,17 @@ impl Linker for RscLinker {
         ..Default::default()
       }));
     }
-    if is_server
-      && target.target.environment == Environment::ReactClient
-      && has_directive("use client")
-    {
+    if to_client && has_directive("use client") {
       return link_client_reference(dependency, bundle_graph, options).map(Some);
     }
-    if has_directive("use server") {
+    if to == Environment::ReactServer && has_directive("use server") {
       return link_server_reference(dependency, bundle_graph).map(Some);
     }
-    if let Some(bundle_index) = bundle_index {
+    // Resource proxies require the original module, and resource_plan only loads JS
+    // bundles in the importer's environment.
+    if from == to
+      && let Some(bundle_index) = bundle_index
+    {
       return link_resources(dependency, bundle_index, bundle_graph);
     }
     Ok(None)
