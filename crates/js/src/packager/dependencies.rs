@@ -334,6 +334,16 @@ pub fn asset_dependencies<'a>(
                   asset_index, name, ..
                 } => {
                   let sym = match name {
+                    name
+                      if bundle_graph
+                        .asset_graph
+                        .asset(*asset_index)
+                        .flags
+                        .contains(AssetFlags::SPLIT_PART)
+                        && !bundle_graph.is_async_asset(*asset_index) =>
+                    {
+                      ResolvedSymbol::Split(name.as_str())
+                    }
                     SymbolName::Default if flagged(*asset_index) => ResolvedSymbol::EsmDefault,
                     name => ResolvedSymbol::Symbol(name.as_str()),
                   };

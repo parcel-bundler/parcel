@@ -460,6 +460,7 @@ fn bundle_and_package<'a>(
   prev_inline_bundles: &mut HashMap<u64, Vec<AssetIndex>>,
 ) -> Result<(BundleGraph<'a>, bool), DiagnosticList> {
   // Group assets into bundles.
+  let source_count = asset_graph.assets.len();
   let bundle_graph = bundle(asset_graph, config, options)?;
   let bundles = &bundle_graph.bundles;
 
@@ -481,6 +482,23 @@ fn bundle_and_package<'a>(
   let mut sorted_assets = Vec::with_capacity(bundles.len());
 
   for (bundle_index, bundle) in bundles.iter().enumerate() {
+    // Synthetic indices and retargeted imports are local to this bundling pass. Until
+    // we track their identities across builds, don't reuse these bundles in either
+    // direction (including the rebuild that rejoins a previously split module).
+    if bundle_graph.asset_graph.assets.len() > source_count
+      && bundle.assets.iter().any(|&i| {
+        i.index() >= source_count
+          || bundle_graph
+            .asset_graph
+            .asset(i)
+            .flags
+            .contains(AssetFlags::HAS_SPLIT_IMPORTS)
+      })
+    {
+      dirty[bundle_index] = true;
+      sorted_assets.push(None);
+      continue;
+    }
     let mut assets = bundle.assets.clone();
     assets.sort_unstable();
 
@@ -489,7 +507,7 @@ fn bundle_and_package<'a>(
     } else {
       prev_bundles
         .get(&bundle.dist_path.unwrap())
-        .map(|prev| &prev.assets)
+        .and_then(|prev| prev.assets.as_ref())
     };
 
     dirty[bundle_index] = match prev_assets {
@@ -510,7 +528,7 @@ fn bundle_and_package<'a>(
     if bundle.bundle_behavior == BundleBehavior::Inline {
       new_prev_inline.insert(bundle.id, assets.clone());
     }
-    sorted_assets.push(assets);
+    sorted_assets.push(Some(assets));
   }
 
   // An inline bundle's content is embedded in the bundles referencing it rather than written

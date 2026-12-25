@@ -1,0 +1,10 @@
+{
+  "description": "Importing multiple parts evaluates the module before the next static import, even before any binding is read",
+  "input": "index.js",
+  "options": {"mode": "production"},
+  "bundles": [
+    {"assets": ["index.js", "shared.js", "shared.js", "after.js"]},
+    {"assets": ["page.js"]}
+  ],
+  "output": [["shared", "after"], "both", 1, "both"]
+}

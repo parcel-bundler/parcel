@@ -330,6 +330,11 @@ impl Transformer for JsTransformer {
     };
     asset.content = Arc::new(JsContent {
       source_size,
+      declaration_graph: if offset == 0 && export_offset == 0 {
+        res.declaration_graph
+      } else {
+        None
+      },
       output,
       shebang: res.shebang,
       directives,

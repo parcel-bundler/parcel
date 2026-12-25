@@ -3,6 +3,7 @@ use std::{borrow::Cow, sync::Arc};
 use crate::transformer::Ast;
 use parcel_core::*;
 
+pub mod bundling;
 pub mod hmr;
 mod library_packager;
 pub mod packager;
@@ -14,6 +15,7 @@ pub use transformer::JsTransformer;
 
 struct JsContent {
   source_size: usize,
+  declaration_graph: Option<Box<transformer::DeclarationGraph>>,
   output: JsOutput,
   shebang: Option<String>,
   directives: Vec<String>,

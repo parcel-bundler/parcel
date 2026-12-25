@@ -1,0 +1,18 @@
+{
+  "description": "A lazy function uses shared public bindings and private recursive declarations",
+  "input": "index.js",
+  "options": {"mode": "production", "config": ".parcelrc"},
+  "bundles": [
+    {
+      "assets": ["index.js", "values.js"],
+      "contains": ["shared state"],
+      "notContains": ["lazy label", "incorrect"]
+    },
+    {
+      "assets": ["page.js", "values.js"],
+      "contains": ["lazy label"],
+      "notContains": ["shared state"]
+    }
+  ],
+  "output": [true, true, "lazy label", 1]
+}
