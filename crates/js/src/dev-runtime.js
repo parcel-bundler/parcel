@@ -129,6 +129,14 @@ function parcelRequire(name, jumped) {
               },
             });
           });
+        } else if (exp === 'cjsNamespace') {
+          Object.defineProperty(m, key, {
+            enumerable: true,
+            configurable: true,
+            get: function () {
+              return $parcel$interopNamespace(x);
+            },
+          });
         } else if (exp === '*') {
           Object.defineProperty(m, key, {
             enumerable: true,

@@ -252,6 +252,19 @@ pub fn asset_dependencies<'a>(
   let module_id = |asset_index| local_modules.id(bundle_graph, asset_index);
   let flagged =
     |asset_index| skips_interop && has_interop_flag(bundle_graph.asset_graph.asset(asset_index));
+  let namespace_symbol = |asset_index: AssetIndex, import: &ImportedSymbol| {
+    let asset = bundle_graph.asset_graph.asset(asset_index);
+    // Non-static `require()` adds a namespace import with no owners so every export
+    // could be read; those still need the module's exports object, not a wrapped namespace.
+    let needs_namespace_object =
+      import.symbol != SymbolName::Namespace || !import.owners.is_empty();
+    if needs_namespace_object && !asset.flags.contains(AssetFlags::IS_ESM) && !flagged(asset_index)
+    {
+      ResolvedSymbol::CjsNamespace
+    } else {
+      ResolvedSymbol::Symbol("*")
+    }
+  };
 
   let used_deps: Vec<AssetIndex> = bundle_graph
     .asset_graph
@@ -362,7 +375,7 @@ pub fn asset_dependencies<'a>(
                   resolutions.push((
                     import.symbol.as_str(),
                     module_id(*asset_index),
-                    ResolvedSymbol::Symbol("*"),
+                    namespace_symbol(*asset_index, import),
                   ));
                   if first_asset.is_none() {
                     first_asset = Some(*asset_index);
@@ -380,7 +393,13 @@ pub fn asset_dependencies<'a>(
         // TODO: add indirect/star exports
 
         if !resolutions.is_empty() {
-          if all_assets_match && let Some(res) = first_asset {
+          let force_symbols = resolutions
+            .iter()
+            .any(|(_, _, symbol)| matches!(symbol, ResolvedSymbol::CjsNamespace));
+          if all_assets_match
+            && !force_symbols
+            && let Some(res) = first_asset
+          {
             let res = if flagged(res) {
               Resolution::EsmAsset(module_id(res))
             } else {

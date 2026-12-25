@@ -20,6 +20,7 @@ bitflags::bitflags! {
     const EXPORT_ALL = 1 << 1;
     const INTEROP_DEFAULT = 1 << 2;
     const DEFINE_INTEROP_FLAG = 1 << 3;
+    const INTEROP_NAMESPACE = 1 << 4;
   }
 }
 
@@ -36,6 +37,11 @@ pub(crate) const ESM_HELPER_FUNCTIONS: &[(EsmHelpers, &str, &str)] = &[
     EsmHelpers::DEFINE_INTEROP_FLAG,
     "$parcel$defineInteropFlag",
     "f",
+  ),
+  (
+    EsmHelpers::INTEROP_NAMESPACE,
+    "$parcel$interopNamespace",
+    "n",
   ),
 ];
 
