@@ -189,7 +189,7 @@ pub(super) fn awaited_bundles(bundle_graph: &BundleGraph, bundle: &Bundle) -> Ve
 }
 
 /// The other JS bundles in `bundle`'s static closure.
-fn js_closure(bundle_graph: &BundleGraph, bundle: &Bundle) -> Vec<usize> {
+pub(super) fn js_closure(bundle_graph: &BundleGraph, bundle: &Bundle) -> Vec<usize> {
   let mut closure: Vec<usize> = Vec::new();
   for &referenced in &bundle.referenced_bundles {
     for index in bundle_graph.referenced_bundles(referenced) {
@@ -248,6 +248,42 @@ pub fn asset_dependencies<'a>(
   skips_interop: bool,
   project_root: &PathId,
 ) -> Result<IndexMap<String, Resolution<'a>>, DiagnosticList> {
+  asset_dependencies_with_context(
+    asset_index,
+    asset,
+    bundle_graph,
+    bundle,
+    additional_assets,
+    get_inline_bundle_content,
+    &DependencyContext {
+      local_modules,
+      skips_interop,
+      project_root,
+      client_bundles: rsc::ClientBundles::new(bundle),
+    },
+  )
+}
+
+/// Shared by all modules packaged in one bundle.
+pub(super) struct DependencyContext<'a> {
+  pub local_modules: &'a LocalModules,
+  pub skips_interop: bool,
+  pub project_root: &'a PathId,
+  pub client_bundles: rsc::ClientBundles<'a>,
+}
+
+pub(super) fn asset_dependencies_with_context<'a>(
+  asset_index: AssetIndex,
+  asset: &'a Asset,
+  bundle_graph: &'a BundleGraph,
+  bundle: Option<&'a Bundle>,
+  additional_assets: &mut IndexSet<SyntheticAsset>,
+  get_inline_bundle_content: Option<&dyn Fn(usize) -> Result<Arc<dyn Content>, DiagnosticList>>,
+  context: &DependencyContext,
+) -> Result<IndexMap<String, Resolution<'a>>, DiagnosticList> {
+  let local_modules = context.local_modules;
+  let skips_interop = context.skips_interop;
+  let project_root = context.project_root;
   let mut dependencies = IndexMap::new();
   let module_id = |asset_index| local_modules.id(bundle_graph, asset_index);
   let flagged =
@@ -287,6 +323,7 @@ pub fn asset_dependencies<'a>(
         resolved_asset,
         bundle_index,
         bundle_graph,
+        &context.client_bundles,
       )?
     {
       dependencies.insert(

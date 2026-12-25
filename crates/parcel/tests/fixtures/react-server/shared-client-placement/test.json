@@ -1,0 +1,21 @@
+{
+  "description": "keep a shared layout and its client reference intact while allowing copies for other routes",
+  "input": "index.js",
+  "skipNodeModules": true,
+  "options": {"mode": "production", "contentHash": true},
+  "bundles": [
+    {"assets": ["index.js"], "context": "react-server"},
+    {"assets": ["home.js"], "context": "react-server"},
+    {"assets": ["about.js"], "context": "react-server"},
+    {"assets": ["other.js"], "context": "react-server"},
+    {
+      "assets": ["layout.js"],
+      "context": "react-server",
+      "contains": ["\"Header\",[\"{{bundleName:header.js}}\"]"]
+    },
+    {"assets": ["home-client.js"], "context": "react-client"},
+    {"assets": ["about-client.js"], "context": "react-client"},
+    {"assets": ["header.js", "title.js"], "context": "react-client"},
+    {"assets": ["other-client.js", "title.js"], "context": "react-client"}
+  ]
+}
