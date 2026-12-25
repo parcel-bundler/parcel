@@ -1,0 +1,6 @@
+{
+  "name": "linker-reexport",
+  "type": "module",
+  "sideEffects": false,
+  "targets": {"default": {"context": "node", "outputFormat": "esmodule"}}
+}
