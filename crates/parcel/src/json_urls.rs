@@ -46,6 +46,7 @@ impl JsonUrlContent {
         symbol,
         resolved: SymbolResolution::None,
         owners: Vec::new(),
+        members: None,
       });
     }
     asset.dependencies.push(dep);

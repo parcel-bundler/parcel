@@ -279,6 +279,7 @@ impl Transformer for CssTransformer {
                 symbol: SymbolName::from(name),
                 resolved: parcel_core::SymbolResolution::None,
                 owners,
+                members: None,
               });
             }
           }
@@ -319,6 +320,7 @@ impl Transformer for CssTransformer {
                 symbol: SymbolName::from(name),
                 resolved: parcel_core::SymbolResolution::None,
                 owners: Vec::new(),
+                members: None,
               });
             }
           }
@@ -619,6 +621,7 @@ impl<'i, 'a> lightningcss::visitor::Visitor<'i> for DependencyCollector<'a> {
         symbol,
         resolved: parcel_core::SymbolResolution::None,
         owners: Vec::new(),
+        members: None,
       });
     }
     self.dependencies.push(dep);

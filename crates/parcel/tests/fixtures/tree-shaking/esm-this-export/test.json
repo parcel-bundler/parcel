@@ -1,0 +1,15 @@
+[
+  {
+    "description": "tree shaking: exports read through `this` in a function called through the namespace are kept",
+    "input": "index.js",
+    "options": {"mode": "production"},
+    "output": "bar",
+    "bundles": [
+      {
+        "type": "js",
+        "assets": ["dep.js", "index.js"],
+        "notContains": ["unused-sentinel"]
+      }
+    ]
+  }
+]
