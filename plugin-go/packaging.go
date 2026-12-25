@@ -8,6 +8,7 @@ import "C"
 
 import (
 	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"reflect"
@@ -329,11 +330,14 @@ func (g *BundleGraph) Bundles() []*Bundle {
 // keep their reference order, which is cascade order for CSS. Empty for an index
 // out of range, and on a Parcel too old to provide it.
 func (g *BundleGraph) ReferencedBundles(bundle BundleIndex) []BundleIndex {
-	var bundles []BundleIndex
-	var referenced C.BundleIndex
-	var cursor C.uint64_t
-	for C.parcel_bundle_graph_get_next_referenced_bundle(&referenced, g.ptr, C.BundleIndex(bundle), &cursor) {
-		bundles = append(bundles, BundleIndex(referenced))
+	var buf C.Buffer
+	if !C.parcel_bundle_graph_get_referenced_bundles(&buf, g.ptr, C.BundleIndex(bundle)) {
+		return nil
+	}
+	indices := bufferBytes(&buf)
+	bundles := make([]BundleIndex, 0, len(indices)/8)
+	for ; len(indices) >= 8; indices = indices[8:] {
+		bundles = append(bundles, BundleIndex(binary.LittleEndian.Uint64(indices)))
 	}
 	return bundles
 }
@@ -342,15 +346,22 @@ func (g *BundleGraph) ReferencedBundles(bundle BundleIndex) []BundleIndex {
 // uses, including those it re-exports. Empty for an index out of range, and on a
 // Parcel too old to provide it.
 func (g *BundleGraph) UsedExports(asset AssetIndex) []string {
-	var exports []string
-	var cursor C.uint64_t
-	for {
-		var buf C.Buffer
-		if !C.parcel_bundle_graph_get_next_used_export(&buf, g.ptr, C.AssetIndex(asset), &cursor) {
-			return exports
-		}
-		exports = append(exports, takeBufferString(&buf))
+	var buf C.Buffer
+	if !C.parcel_bundle_graph_get_used_exports(&buf, g.ptr, C.AssetIndex(asset)) {
+		return nil
 	}
+	// Each is its length, then its bytes.
+	var exports []string
+	for names := bufferBytes(&buf); len(names) >= 4; {
+		length := uint64(binary.LittleEndian.Uint32(names))
+		names = names[4:]
+		if length > uint64(len(names)) {
+			break
+		}
+		exports = append(exports, string(names[:length]))
+		names = names[length:]
+	}
+	return exports
 }
 
 // BundleGraphResolutionType describes a dependency's bundle-graph resolution.
@@ -365,9 +376,9 @@ const (
 	BundleGraphResolutionAsset
 	BundleGraphResolutionBundle
 	BundleGraphResolutionInternalized
-	// BundleGraphResolutionLinked is a module a linker generates, with
+	// BundleGraphResolutionGenerated is a module its resolver generates, with
 	// [ModuleGenerator]. There's no asset.
-	BundleGraphResolutionLinked
+	BundleGraphResolutionGenerated
 )
 
 // BundleGraphDependencyResolution is the resolved graph target of a dependency.
@@ -402,7 +413,7 @@ func (g *BundleGraph) DependencyResolution(asset AssetIndex, dependencyIndex int
 		BundleGraphResolutionAsset,
 		BundleGraphResolutionBundle,
 		BundleGraphResolutionInternalized,
-		BundleGraphResolutionLinked:
+		BundleGraphResolutionGenerated:
 		return BundleGraphDependencyResolution{
 			Type:   ty,
 			Asset:  AssetIndex(resolution.asset),

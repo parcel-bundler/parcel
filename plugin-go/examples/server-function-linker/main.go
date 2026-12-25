@@ -7,8 +7,8 @@
 //     module that the importer uses becomes a reference that knows the module's
 //     ID, and calls the original. And a lazy import of a page resolves to its
 //     bundle's URL, and a tag that preloads it.
-//   - As a resolver, it resolves virtual:pages as linked, and generates it as a
-//     linker: the URLs of the bundles of every page, and the names of the server
+//   - As a resolver, it resolves virtual:pages as generated, and generates it:
+//     the URLs of the bundles of every page, and the names of the server
 //     modules.
 //
 // Build with:
@@ -53,21 +53,13 @@ func (*ServerFunctionLinker) Transform(asset *parcel.Asset, _ *parcel.Options) e
 
 func (*ServerFunctionLinker) Resolve(_ *parcel.Dependency, specifier, _ string, _ *parcel.Options) (parcel.ResolveResult, error) {
 	if specifier == pagesSpecifier {
-		return parcel.Linked(), nil
+		return parcel.Generated(), nil
 	}
 	return parcel.ResolveResult{}, nil
 }
 
-func (*ServerFunctionLinker) Generate(graph *parcel.BundleGraph, dependency *parcel.GenerateDependency, _ *parcel.Options) (*parcel.LinkResult, error) {
-	importer, ok := graph.Asset(dependency.Importer)
-	if !ok {
-		return nil, nil
-	}
-	// Another resolver may have resolved it as linked, for its own linker.
-	if dep, ok := importer.Dependency(dependency.DependencyIndex); !ok || dep.Specifier() != pagesSpecifier {
-		return nil, nil
-	}
-
+// Generate generates virtual:pages, the only module Resolve resolves as generated.
+func (*ServerFunctionLinker) Generate(graph *parcel.BundleGraph, _ *parcel.GenerateDependency, _ *parcel.Options) (*parcel.GeneratedModule, error) {
 	type page struct {
 		path   string
 		bundle parcel.BundleIndex
@@ -84,7 +76,7 @@ func (*ServerFunctionLinker) Generate(graph *parcel.BundleGraph, dependency *par
 	}
 	sort.Slice(pages, func(i, j int) bool { return pages[i].path < pages[j].path })
 
-	var code parcel.LinkedCode
+	var code parcel.GeneratedCode
 	code.WriteString("exports.pages = [")
 	for i, page := range pages {
 		if i > 0 {
@@ -101,17 +93,17 @@ func (*ServerFunctionLinker) Generate(graph *parcel.BundleGraph, dependency *par
 	}
 	sort.Strings(serverModules)
 	fmt.Fprintf(&code, "exports.serverModules = [%s];\n", strings.Join(serverModules, ", "))
-	return &parcel.LinkResult{Code: &code}, nil
+	return &parcel.GeneratedModule{Code: &code}, nil
 }
 
-func (*ServerFunctionLinker) Link(graph *parcel.BundleGraph, dependency *parcel.LinkDependency, _ *parcel.Options) (*parcel.LinkResult, error) {
+func (*ServerFunctionLinker) Link(graph *parcel.BundleGraph, dependency *parcel.LinkDependency, _ *parcel.Options) (*parcel.GeneratedModule, error) {
 	target, ok := graph.Asset(dependency.Target)
 	if !ok {
 		return nil, nil
 	}
 
 	if target.HasTag(serverModule) {
-		var code parcel.LinkedCode
+		var code parcel.GeneratedCode
 		for _, name := range graph.UsedExports(dependency.Target) {
 			fmt.Fprintf(&code, "exports[%q] = {id: ", name)
 			code.WriteAssetID(dependency.Target)
@@ -119,22 +111,22 @@ func (*ServerFunctionLinker) Link(graph *parcel.BundleGraph, dependency *parcel.
 			code.WriteRequire(dependency.Target)
 			fmt.Fprintf(&code, "[%q](...args)};\n", name)
 		}
-		return &parcel.LinkResult{Code: &code}, nil
+		return &parcel.GeneratedModule{Code: &code}, nil
 	}
 
 	if dependency.Bundle != parcel.InvalidBundleIndex && isPage(target.FilePath()) {
-		var preload parcel.LinkedCode
+		var preload parcel.GeneratedCode
 		preload.WriteString(`<link rel="modulepreload" href=`)
 		preload.WriteBundleURL(dependency.Bundle)
 		preload.WriteString(">")
 
-		var code parcel.LinkedCode
+		var code parcel.GeneratedCode
 		code.WriteString("module.exports = Promise.resolve({\n  __esModule: true,\n  url: ")
 		code.WriteBundleURL(dependency.Bundle)
 		code.WriteString(",\n  preload: ")
 		code.WriteQuoted(&preload)
 		code.WriteString(",\n});\n")
-		return &parcel.LinkResult{Code: &code}, nil
+		return &parcel.GeneratedModule{Code: &code}, nil
 	}
 	return nil, nil
 }

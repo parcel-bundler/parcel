@@ -13,7 +13,7 @@
 //! bundling runs once.
 
 use std::{
-  collections::HashMap,
+  collections::{HashMap, HashSet},
   hash::{Hash, Hasher},
   sync::Arc,
 };
@@ -21,8 +21,9 @@ use std::{
 use rayon::prelude::*;
 
 use crate::{
-  Asset, AssetIndex, AssetType, BundleGraph, BundleGraphDependencyResolution, CodeFrame,
-  Dependency, Diagnostic, DiagnosticList, EnvironmentFlags, ImportType, ParcelOptions,
+  Asset, AssetIndex, AssetType, BundleBehavior, BundleGraph, BundleGraphDependencyResolution,
+  CodeFrame, Dependency, DependencyResolution, Diagnostic, DiagnosticList, EnvironmentFlags,
+  ImportType, ParcelOptions,
 };
 
 /// Decides what importers see for the dependencies it links, and what runs before bundles' entries.
@@ -37,22 +38,7 @@ pub trait Linker: Send + Sync {
     dependency: &LinkDependency,
     bundle_graph: &BundleGraph,
     options: &ParcelOptions,
-  ) -> Result<Option<LinkedModule>, DiagnosticList>;
-
-  /// The module for a dependency a resolver resolved as linked (`DependencyResolution::Linked`),
-  /// which has no target: the linker generates it from the bundle graph, e.g. a list of the
-  /// assets a framework found in it. Called once for each such dependency of each bundled asset.
-  /// Linkers are tried in order, and the first to return a module generates it. It's an error if
-  /// none does.
-  #[allow(unused_variables)]
-  fn generate(
-    &self,
-    dependency: &GenerateDependency,
-    bundle_graph: &BundleGraph,
-    options: &ParcelOptions,
-  ) -> Result<Option<LinkedModule>, DiagnosticList> {
-    Ok(None)
-  }
+  ) -> Result<Option<GeneratedModule>, DiagnosticList>;
 
   /// A module that runs when the bundle starts, before its entries, e.g. to set up globals or
   /// register modules others load by id. Called once for each bundle. Every linker's module runs,
@@ -63,7 +49,7 @@ pub trait Linker: Send + Sync {
     bundle_index: usize,
     bundle_graph: &BundleGraph,
     options: &ParcelOptions,
-  ) -> Result<Option<LinkedModule>, DiagnosticList> {
+  ) -> Result<Option<GeneratedModule>, DiagnosticList> {
     Ok(None)
   }
 }
@@ -93,7 +79,7 @@ pub struct LinkDependency<'a> {
   pub bundle_index: Option<u32>,
 }
 
-/// A dependency resolved as linked, for a linker to generate (see `Linker::generate`).
+/// A dependency whose resolver generates the module for it (see `Resolver::generate`).
 pub struct GenerateDependency<'a> {
   pub importer_index: AssetIndex,
   pub importer: &'a Asset,
@@ -101,116 +87,125 @@ pub struct GenerateDependency<'a> {
   pub dependency: &'a Dependency,
 }
 
-/// A generated module that importers see in place of a dependency's resolution.
+/// A module generated from the bundle graph, by a linker or a resolver (see `Resolver::generate`),
+/// that importers see in place of a dependency's resolution.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
-pub struct LinkedModule {
+pub struct GeneratedModule {
   /// The module's id in packaged output. It must be unique, and stable between builds, e.g.
   /// derived from the importer's asset id and the dependency's index.
   pub id: String,
-  /// Assets the code imports, each bound to a local name before the code runs.
-  pub imports: Vec<LinkImport>,
   /// The module's code, in CommonJS form: it defines its exports on `exports` or `module.exports`,
-  /// and refers to the assets it imports by their local names, or requires them through
-  /// `LinkCode::Require` and `LinkCode::EvaluateAsync`.
-  pub code: LinkedCode,
+  /// and requires assets through `CodePart::Require` and `CodePart::EvaluateAsync`.
+  pub code: GeneratedCode,
   /// Bundles holding modules the code requires synchronously, which the importer's bundle doesn't
-  /// otherwise load before it runs. It loads these too.
+  /// otherwise load before it runs, in the order to load them. It loads these too.
   pub requires_bundles: Vec<usize>,
-  /// For a module that synchronously requires async modules (see `BundleGraph::is_async_asset`),
-  /// code that makes them available, e.g. by loading their bundle. The packager runs it, then enters
-  /// them through the async module evaluator, before the module's code runs.
-  pub async_link: LinkedCode,
 }
 
-impl LinkedModule {
+/// Where a generated module runs.
+#[derive(Clone, Copy, Debug)]
+pub enum GeneratedFor {
+  /// It's what a dependency of the asset resolves to.
+  Importer(AssetIndex),
+  /// It runs before the entries of the bundle at this index.
+  Bundle(usize),
+}
+
+impl GeneratedModule {
   /// A module whose code is `code`, which loads what it requires (see [`Self::load_required`]).
-  /// For linkers that only produce code, such as plugins.
-  pub fn from_code(id: String, code: LinkedCode, bundle_graph: &BundleGraph) -> Self {
-    let mut module = LinkedModule {
+  /// For plugins, which only produce code.
+  pub fn from_code(
+    id: String,
+    code: GeneratedCode,
+    generated_for: GeneratedFor,
+    bundle_graph: &BundleGraph,
+  ) -> Self {
+    let mut module = GeneratedModule {
       id,
       code,
       ..Default::default()
     };
-    module.load_required(bundle_graph);
+    module.load_required(generated_for, bundle_graph);
     module
   }
 
-  /// Adds the bundles holding the assets the code requires to [`Self::requires_bundles`], so
-  /// importers load them before the module runs, wherever they are in the graph. Bundles in
-  /// CommonJS output can't be imported this way, and async assets must be entered by the module
-  /// itself (see [`Self::async_link`]), so neither is loaded.
-  pub fn load_required(&mut self, bundle_graph: &BundleGraph) {
-    for part in self.code.parts_deep() {
-      let LinkCode::Require(asset) = part else {
+  /// Adds the bundles holding the assets the code requires to [`Self::requires_bundles`], with
+  /// those they need loaded first, so they're loaded before the module runs, wherever they are in
+  /// the graph. Assets that are in every bundle the module runs in need nothing.
+  fn load_required(&mut self, generated_for: GeneratedFor, bundle_graph: &BundleGraph) {
+    let mut loaded = HashSet::new();
+    let mut requires_bundles = std::mem::take(&mut self.requires_bundles);
+    for asset in self.sync_required_assets() {
+      let bundles = bundle_graph.bundles_containing(asset);
+      let Some(&bundle) = bundles.first() else {
         continue;
       };
-      if bundle_graph.is_async_asset(*asset) {
+      let bundle = bundle as usize;
+      if loaded.contains(&bundle) || generated_for.runs_only_in(bundles, bundle_graph) {
         continue;
       }
-      let Some(bundle) = bundle_graph.first_bundle_containing(*asset) else {
-        continue;
-      };
-      if bundle_graph.bundles[bundle].target.output_format != crate::OutputFormat::Commonjs
-        && !self.requires_bundles.contains(&bundle)
-      {
-        self.requires_bundles.push(bundle);
+      // Bundles don't load the bundles they reference themselves. The bundle comes first here, so
+      // load them in reverse.
+      let environment = bundle_graph.bundles[bundle].target.environment;
+      let bundles: Vec<usize> = bundle_graph.referenced_bundles(bundle).collect();
+      for index in bundles.into_iter().rev() {
+        let referenced = &bundle_graph.bundles[index];
+        if referenced.ty == AssetType::Js
+          && referenced.bundle_behavior != BundleBehavior::Inline
+          && referenced.target.environment.runs_in(environment)
+          && loaded.insert(index)
+        {
+          requires_bundles.push(index);
+        }
       }
     }
+    self.requires_bundles = requires_bundles;
   }
 
-  /// Assets the module requires by id: its imports, and those its code requires.
-  pub fn required_assets(&self) -> impl Iterator<Item = AssetIndex> + '_ {
-    self
-      .imports
-      .iter()
-      .map(|import| import.asset)
-      .chain(self.code.required_assets())
-      .chain(self.async_link.required_assets())
-  }
-
-  /// Assets the module requires synchronously: its imports, and those its code requires with
-  /// `LinkCode::Require`. Async ones must be entered before the module runs (see `async_link`).
+  /// Assets the module's code requires with `CodePart::Require`. Async ones must be entered before
+  /// the module runs.
   pub fn sync_required_assets(&self) -> impl Iterator<Item = AssetIndex> + '_ {
-    self
-      .imports
-      .iter()
-      .map(|import| import.asset)
-      .chain(self.code.parts_deep().filter_map(|part| match part {
-        LinkCode::Require(asset) => Some(*asset),
-        _ => None,
-      }))
+    self.code.parts_deep().filter_map(|part| match part {
+      CodePart::Require(asset) => Some(*asset),
+      _ => None,
+    })
   }
 
-  /// Bundles whose names the module's code embeds.
-  pub fn bundle_refs(&self) -> impl Iterator<Item = usize> + '_ {
-    self.code.bundle_refs().chain(self.async_link.bundle_refs())
-  }
-
-  /// Assets the module refers to by id: those it requires, and those whose ids its code embeds.
+  /// Assets the module's code refers to by id: those it requires, and those whose ids it embeds.
   pub fn referenced_assets(&self) -> impl Iterator<Item = AssetIndex> + '_ {
-    self.required_assets().chain(
-      self
-        .code
-        .parts_deep()
-        .chain(self.async_link.parts_deep())
-        .filter_map(|part| match part {
-          LinkCode::AssetId(asset) => Some(*asset),
-          _ => None,
-        }),
-    )
+    self.code.parts_deep().filter_map(|part| match part {
+      CodePart::Require(asset) | CodePart::EvaluateAsync(asset) | CodePart::AssetId(asset) => {
+        Some(*asset)
+      }
+      _ => None,
+    })
+  }
+}
+
+impl GeneratedFor {
+  /// Whether every bundle the module runs in is one of `bundles`, which are in order.
+  fn runs_only_in(self, bundles: &[u32], bundle_graph: &BundleGraph) -> bool {
+    let contains = |index: &u32| bundles.binary_search(index).is_ok();
+    match self {
+      GeneratedFor::Importer(importer) => bundle_graph
+        .bundles_containing(importer)
+        .iter()
+        .all(contains),
+      GeneratedFor::Bundle(index) => contains(&(index as u32)),
+    }
   }
 }
 
 /// A generated module's code. Content hashed bundles' final names aren't known until packaging,
 /// after linking, so code that embeds names refers to the bundles, and packagers write their names
 /// in when they emit it. Packaging the importer's bundle waits for those names (see
-/// `Content::bundle_dependencies` and `LinkedModule::bundle_refs`).
+/// `Content::bundle_dependencies` and `GeneratedCode::bundle_refs`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
-pub struct LinkedCode(Vec<LinkCode>);
+pub struct GeneratedCode(Vec<CodePart>);
 
 /// A part of a generated module's code.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum LinkCode {
+pub enum CodePart {
   Text(String),
   /// A string literal of the bundle's final name, relative to its dist dir (see `Bundle::name`).
   BundleName(usize),
@@ -225,40 +220,41 @@ pub enum LinkCode {
     omit_empty_after: Option<String>,
   },
   /// An expression requiring the asset by id, evaluating to its exports. The asset must already be
-  /// loaded when it runs, and entered if it's async (see `LinkedModule::async_link`).
+  /// loaded when it runs (see `GeneratedModule::requires_bundles`). If it's async, the packager
+  /// evaluates it before the module's code runs.
   Require(AssetIndex),
   /// An expression evaluating the async asset through the async module evaluator, resolving to its
   /// exports. Its bundle must already be loaded when it runs.
   EvaluateAsync(AssetIndex),
   /// A string literal of the code.
-  Quoted(LinkedCode),
+  Quoted(GeneratedCode),
   /// A string literal of the asset's id, e.g. for code that registers it to be loaded by id later.
   /// The asset keeps its id in packaged output, wherever it is.
   AssetId(AssetIndex),
 }
 
-impl LinkedCode {
+impl GeneratedCode {
   pub fn push_str(&mut self, text: &str) {
     match self.0.last_mut() {
-      Some(LinkCode::Text(last)) => last.push_str(text),
-      _ => self.0.push(LinkCode::Text(text.to_owned())),
+      Some(CodePart::Text(last)) => last.push_str(text),
+      _ => self.0.push(CodePart::Text(text.to_owned())),
     }
   }
 
-  pub fn push(&mut self, part: LinkCode) {
+  pub fn push(&mut self, part: CodePart) {
     match part {
-      LinkCode::Text(text) => self.push_str(&text),
+      CodePart::Text(text) => self.push_str(&text),
       part => self.0.push(part),
     }
   }
 
-  pub fn extend(&mut self, code: &LinkedCode) {
+  pub fn extend(&mut self, code: &GeneratedCode) {
     for part in &code.0 {
       self.push(part.clone());
     }
   }
 
-  pub fn parts(&self) -> &[LinkCode] {
+  pub fn parts(&self) -> &[CodePart] {
     &self.0
   }
 
@@ -267,9 +263,9 @@ impl LinkedCode {
   }
 
   /// The code's parts, and those of the code it quotes, in order.
-  fn parts_deep(&self) -> Box<dyn Iterator<Item = &LinkCode> + '_> {
+  fn parts_deep(&self) -> Box<dyn Iterator<Item = &CodePart> + '_> {
     Box::new(self.0.iter().flat_map(|part| match part {
-      LinkCode::Quoted(code) => code.parts_deep(),
+      CodePart::Quoted(code) => code.parts_deep(),
       part => Box::new(std::iter::once(part)),
     }))
   }
@@ -279,8 +275,8 @@ impl LinkedCode {
     self
       .parts_deep()
       .flat_map(|part| match part {
-        LinkCode::BundleName(bundle) | LinkCode::BundleUrl(bundle) => std::slice::from_ref(bundle),
-        LinkCode::ImportMap { bundles, .. } => bundles,
+        CodePart::BundleName(bundle) | CodePart::BundleUrl(bundle) => std::slice::from_ref(bundle),
+        CodePart::ImportMap { bundles, .. } => bundles,
         _ => &[][..],
       })
       .copied()
@@ -289,7 +285,7 @@ impl LinkedCode {
   /// Assets the code requires by id.
   pub fn required_assets(&self) -> impl Iterator<Item = AssetIndex> + '_ {
     self.parts_deep().filter_map(|part| match part {
-      LinkCode::Require(asset) | LinkCode::EvaluateAsync(asset) => Some(*asset),
+      CodePart::Require(asset) | CodePart::EvaluateAsync(asset) => Some(*asset),
       _ => None,
     })
   }
@@ -298,31 +294,23 @@ impl LinkedCode {
   pub fn evaluates_async(&self) -> bool {
     self
       .parts_deep()
-      .any(|part| matches!(part, LinkCode::EvaluateAsync(_)))
+      .any(|part| matches!(part, CodePart::EvaluateAsync(_)))
   }
 }
 
-impl From<String> for LinkedCode {
+impl From<String> for GeneratedCode {
   fn from(text: String) -> Self {
-    let mut code = LinkedCode::default();
+    let mut code = GeneratedCode::default();
     code.push_str(&text);
     code
   }
 }
 
-impl std::fmt::Write for LinkedCode {
+impl std::fmt::Write for GeneratedCode {
   fn write_str(&mut self, text: &str) -> std::fmt::Result {
     self.push_str(text);
     Ok(())
   }
-}
-
-/// An asset a generated module imports.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct LinkImport {
-  /// The name the module's code refers to the asset's exports by.
-  pub local: String,
-  pub asset: AssetIndex,
 }
 
 /// The generated modules linked dependencies resolve to.
@@ -331,19 +319,19 @@ pub struct LinkTable {
   /// By importer, then by dependency index.
   links: HashMap<AssetIndex, Links>,
   /// The modules that run before each bundle's entries, by bundle id.
-  entries: HashMap<u64, Box<[Arc<LinkedModule>]>>,
+  entries: HashMap<u64, Box<[Arc<GeneratedModule>]>>,
 }
 
 /// The modules an asset's dependencies are linked to, by dependency index.
 #[derive(Debug)]
 struct Links {
-  modules: Box<[(u32, Arc<LinkedModule>)]>,
+  modules: Box<[(u32, Arc<GeneratedModule>)]>,
   /// A hash of `modules`, computed once as they're linked, in parallel.
   hash: u64,
 }
 
 impl Links {
-  fn new(modules: Vec<(u32, Arc<LinkedModule>)>) -> Self {
+  fn new(modules: Vec<(u32, Arc<GeneratedModule>)>) -> Self {
     let mut hasher = xxhash_rust::xxh3::Xxh3::new();
     modules.hash(&mut hasher);
     Links {
@@ -355,7 +343,7 @@ impl Links {
 
 impl LinkTable {
   /// The module `key` identifies, if any.
-  pub fn module(&self, key: LinkKey) -> Option<&Arc<LinkedModule>> {
+  pub fn module(&self, key: LinkKey) -> Option<&Arc<GeneratedModule>> {
     match key {
       LinkKey::Dependency {
         importer,
@@ -366,12 +354,16 @@ impl LinkTable {
   }
 
   /// The modules that run before the entries of the bundle with id `bundle`, in order.
-  pub fn for_bundle(&self, bundle: u64) -> &[Arc<LinkedModule>] {
+  pub fn for_bundle(&self, bundle: u64) -> &[Arc<GeneratedModule>] {
     self.entries.get(&bundle).map_or(&[], |modules| modules)
   }
 
   /// The module the dependency `dependency_index` of `importer` is linked to, if any.
-  pub fn get(&self, importer: AssetIndex, dependency_index: usize) -> Option<&Arc<LinkedModule>> {
+  pub fn get(
+    &self,
+    importer: AssetIndex,
+    dependency_index: usize,
+  ) -> Option<&Arc<GeneratedModule>> {
     self
       .links
       .get(&importer)?
@@ -382,7 +374,7 @@ impl LinkTable {
   }
 
   /// The modules the dependencies of `importer` are linked to, in dependency order.
-  pub fn for_asset(&self, importer: AssetIndex) -> &[(u32, Arc<LinkedModule>)] {
+  pub fn for_asset(&self, importer: AssetIndex) -> &[(u32, Arc<GeneratedModule>)] {
     self
       .links
       .get(&importer)
@@ -390,7 +382,7 @@ impl LinkTable {
   }
 
   /// Every linked module, in no particular order.
-  pub fn modules(&self) -> impl Iterator<Item = &Arc<LinkedModule>> {
+  pub fn modules(&self) -> impl Iterator<Item = &Arc<GeneratedModule>> {
     self
       .links
       .values()
@@ -440,21 +432,14 @@ pub(crate) fn link(
             continue;
           }
           let resolution = bundle_graph.dependency_resolution(importer_index, dependency_index);
-          if resolution == BundleGraphDependencyResolution::Linked {
+          if let DependencyResolution::Generate(generator) = &dependency.resolution {
             let dependency = GenerateDependency {
               importer_index,
               importer,
               dependency_index,
               dependency,
             };
-            let mut generated = None;
-            for linker in linkers {
-              generated = linker.generate(&dependency, bundle_graph, options)?;
-              if generated.is_some() {
-                break;
-              }
-            }
-            let Some(module) = generated else {
+            let Some(module) = generator.generate(&dependency, bundle_graph, options)? else {
               return Err(not_generated(&dependency).into());
             };
             links.push((dependency_index as u32, Arc::new(module)));
@@ -509,7 +494,7 @@ pub(crate) fn link(
       })
       .collect();
 
-  let entry_results: Vec<Result<Option<(u64, Box<[Arc<LinkedModule>]>)>, DiagnosticList>> = (0
+  let entry_results: Vec<Result<Option<(u64, Box<[Arc<GeneratedModule>]>)>, DiagnosticList>> = (0
     ..bundle_graph.bundles.len())
     .into_par_iter()
     .map(|bundle_index| {
@@ -589,7 +574,7 @@ fn not_linked(dependency: &LinkDependency) -> Diagnostic {
   }
 }
 
-/// The error for a dependency resolved as linked that no linker generated.
+/// The error for a dependency whose resolver didn't generate a module for it.
 fn not_generated(dependency: &GenerateDependency) -> Diagnostic {
   Diagnostic {
     code_frames: dependency
@@ -599,10 +584,10 @@ fn not_generated(dependency: &GenerateDependency) -> Diagnostic {
       .map(|loc| CodeFrame::from_loc(loc, None))
       .collect(),
     hints: vec![
-      "A resolver resolved it as linked, for a linker to generate. Add that linker to .parcelrc, or check that it handles this dependency.".into(),
+      "A resolver resolved it with `generate`. Return a module for it from that resolver's `generate` method.".into(),
     ],
     ..Diagnostic::from_message(format!(
-      "No linker generated '{}', imported from {}",
+      "The resolver of '{}', imported from {}, didn't generate a module for it",
       dependency.dependency.specifier, dependency.importer.loc.url
     ))
   }

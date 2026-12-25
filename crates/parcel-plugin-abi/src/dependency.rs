@@ -395,8 +395,8 @@ pub extern "C" fn parcel_asset_resolve(
     DependencyResolution::Excluded => {
       resolved.resolution_type = ResolutionType::PARCEL_RESOLUTION_EXCLUDED as u8;
     }
-    DependencyResolution::Linked => {
-      resolved.resolution_type = ResolutionType::PARCEL_RESOLUTION_LINKED as u8;
+    DependencyResolution::Generate(_) => {
+      resolved.resolution_type = ResolutionType::PARCEL_RESOLUTION_GENERATED as u8;
     }
     DependencyResolution::None | DependencyResolution::Asset(_) => {}
   }

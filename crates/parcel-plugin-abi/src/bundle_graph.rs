@@ -24,8 +24,8 @@ pub enum BundleGraphResolutionType {
   PARCEL_BUNDLE_GRAPH_RESOLUTION_ASSET = 5,
   PARCEL_BUNDLE_GRAPH_RESOLUTION_BUNDLE = 6,
   PARCEL_BUNDLE_GRAPH_RESOLUTION_INTERNALIZED = 7,
-  /// A module a linker generates (`parcel_plugin_generate()`). There's no asset.
-  PARCEL_BUNDLE_GRAPH_RESOLUTION_LINKED = 8,
+  /// A module its resolver generates (`parcel_plugin_generate()`). There's no asset.
+  PARCEL_BUNDLE_GRAPH_RESOLUTION_GENERATED = 8,
 }
 
 /// The resolution of a dependency in the bundle graph, written by
@@ -195,8 +195,8 @@ fn dependency_resolution(
     CoreBundleGraphDependencyResolution::Excluded => {
       result.resolution_type = BundleGraphResolutionType::PARCEL_BUNDLE_GRAPH_RESOLUTION_EXCLUDED;
     }
-    CoreBundleGraphDependencyResolution::Linked => {
-      result.resolution_type = BundleGraphResolutionType::PARCEL_BUNDLE_GRAPH_RESOLUTION_LINKED;
+    CoreBundleGraphDependencyResolution::Generated => {
+      result.resolution_type = BundleGraphResolutionType::PARCEL_BUNDLE_GRAPH_RESOLUTION_GENERATED;
     }
     CoreBundleGraphDependencyResolution::Asset(asset) => {
       result.resolution_type = BundleGraphResolutionType::PARCEL_BUNDLE_GRAPH_RESOLUTION_ASSET;
@@ -262,18 +262,17 @@ pub extern "C" fn parcel_bundle_graph_get_next_resolved_dependency(
   true
 }
 
-/// Writes the name of the next of `asset`'s exports that something in the graph uses into `buf`,
-/// advancing `*cursor`, which starts at zero. Exports the asset re-exports from other assets are
-/// included.
+/// Writes the names of `asset`'s exports that something in the graph uses into `buf`, including
+/// those it re-exports from other assets: for each, a `uint32_t` byte length in little-endian byte
+/// order, then the name in UTF-8.
 ///
-/// Returns false, writing nothing, at the end, and for invalid handles or indices.
-pub extern "C" fn parcel_bundle_graph_get_next_used_export(
+/// Returns false, writing nothing, for invalid handles or indices.
+pub extern "C" fn parcel_bundle_graph_get_used_exports(
   buf: *mut Buffer,
   bundle_graph: BundleGraph,
   asset: AssetIndex,
-  cursor: *mut u64,
 ) -> bool {
-  if buf.is_null() || cursor.is_null() || bundle_graph == 0 {
+  if buf.is_null() || bundle_graph == 0 {
     return false;
   }
   let bundle_graph: &parcel_core::BundleGraph =
@@ -286,36 +285,29 @@ pub extern "C" fn parcel_bundle_graph_get_next_used_export(
   else {
     return false;
   };
-  let position = unsafe { cursor.read() } as usize;
-  let Some(name) = asset_graph
-    .get_exports(CoreAssetIndex(asset), environment)
-    .into_iter()
-    .filter(|(_, resolution)| resolution.is_used(asset_graph))
-    .map(|(name, _)| name)
-    .nth(position)
-  else {
-    return false;
-  };
-  unsafe {
-    write_buffer(buf, name.as_str().as_bytes().to_vec(), true);
-    cursor.write(position as u64 + 1);
+  let mut names = Vec::new();
+  for (name, resolution) in asset_graph.get_exports(CoreAssetIndex(asset), environment) {
+    if resolution.is_used(asset_graph) {
+      let name = name.as_str().as_bytes();
+      names.extend_from_slice(&(name.len() as u32).to_le_bytes());
+      names.extend_from_slice(name);
+    }
   }
+  unsafe { write_buffer(buf, names, false) };
   true
 }
 
-/// Writes the index of the next bundle that loading the bundle at index `bundle` loads into
-/// `*referenced`, advancing `*cursor`, which starts at zero: `bundle` itself first, then the
-/// bundles it references, transitively, in pre-order. Siblings keep their reference order, which
-/// is cascade order for CSS.
+/// Writes the indices of the bundles that loading the bundle at index `bundle` loads into `buf`, as
+/// `uint64_t`s in little-endian byte order: `bundle` itself first, then the bundles it references,
+/// transitively, in pre-order. Siblings keep their reference order, which is cascade order for CSS.
 ///
-/// Returns false, writing nothing, at the end, and for invalid handles or indices.
-pub extern "C" fn parcel_bundle_graph_get_next_referenced_bundle(
-  referenced: *mut BundleIndex,
+/// Returns false, writing nothing, for invalid handles or indices.
+pub extern "C" fn parcel_bundle_graph_get_referenced_bundles(
+  buf: *mut Buffer,
   bundle_graph: BundleGraph,
   bundle: BundleIndex,
-  cursor: *mut u64,
 ) -> bool {
-  if referenced.is_null() || cursor.is_null() || bundle_graph == 0 {
+  if buf.is_null() || bundle_graph == 0 {
     return false;
   }
   let bundle_graph: &parcel_core::BundleGraph =
@@ -323,13 +315,10 @@ pub extern "C" fn parcel_bundle_graph_get_next_referenced_bundle(
   if bundle >= bundle_graph.bundles.len() {
     return false;
   }
-  let position = unsafe { cursor.read() } as usize;
-  let Some(index) = bundle_graph.referenced_bundles(bundle).nth(position) else {
-    return false;
-  };
-  unsafe {
-    referenced.write(index);
-    cursor.write(position as u64 + 1);
-  }
+  let indices = bundle_graph
+    .referenced_bundles(bundle)
+    .flat_map(|index| (index as u64).to_le_bytes())
+    .collect();
+  unsafe { write_buffer(buf, indices, false) };
   true
 }

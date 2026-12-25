@@ -5,8 +5,8 @@ use std::{
 };
 
 use crate::{
-  AssetNodeIndex, AssetTags, AssetType, BundleBehavior, Content, Environment, SourceUrl,
-  SymbolName, Target,
+  AssetNodeIndex, AssetTags, AssetType, BundleBehavior, Content, Environment, ModuleGenerator,
+  SourceUrl, SymbolName, Target,
 };
 use crate::{SourceLocation, impl_bitflags_serde};
 use bitflags::bitflags;
@@ -322,9 +322,9 @@ pub enum DependencyResolution {
   External,
   Excluded,
   Asset(AssetNodeIndex),
-  /// A module a linker generates once the bundle graph is complete (see `Linker::generate`), e.g.
-  /// one listing the assets a framework found in it. There is no asset until then.
-  Linked,
+  /// A module the resolver generates once the bundle graph is complete (see `Resolver::generate`),
+  /// e.g. one listing the assets a framework found in it. It has no asset.
+  Generate(ModuleGenerator),
 }
 
 #[derive(Debug, Clone, Serialize)]

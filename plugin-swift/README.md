@@ -85,21 +85,22 @@ optional, and return `nil` to leave a dependency to the next linker. Name it und
 `linkers` in the `.parcelrc`.
 
 - `link(_:in:options:)` replaces what an importer sees for a dependency.
-- `generate(_:in:options:)` generates the module for a dependency that a resolver
-  resolved as `.linked`, such as a list of every route.
 - `linkEntry(_:in:options:)` returns a module that runs when a bundle starts.
 
-The code is `LinkedCode`, a string literal that can refer to assets and bundles, whose
+A `Resolver` can generate modules from the bundle graph too, such as a list of every
+route: resolve the dependency as `.generated`, and implement `generate(_:in:options:)`.
+
+The code is `GeneratedCode`, a string literal that can refer to assets and bundles, whose
 final ids and names Parcel fills in later:
 
 ```swift
 func link(_ dependency: LinkDependency, in bundleGraph: BundleGraph, options: Options)
-  async throws -> LinkedModule?
+  async throws -> GeneratedModule?
 {
   guard bundleGraph.asset(at: dependency.target)?.hasTag(Self.serverModule) == true else {
     return nil
   }
-  return LinkedModule(
+  return GeneratedModule(
     """
     exports.id = \(assetID: dependency.target);
     exports.call = (...args) => \(require: dependency.target).default(...args);
@@ -108,7 +109,7 @@ func link(_ dependency: LinkDependency, in bundleGraph: BundleGraph, options: Op
 ```
 
 There are also `\(bundleName:)`, `\(bundleURL:)`, `\(importMap:)`, and `\(quote:)`,
-which makes a string literal of other `LinkedCode`. Anything without a label is
+which makes a string literal of other `GeneratedCode`. Anything without a label is
 inserted as code, unescaped, so make a value a JavaScript string literal first.
 
 ### Tags

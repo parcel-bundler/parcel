@@ -1,5 +1,5 @@
 {
-  "description": "a dependency a resolver resolves as linked gets the module a linker generates from the complete bundle graph",
+  "description": "a resolver generates the module for a dependency from the complete bundle graph",
   "options": {"config": ".parcelrc"},
   "input": "index.js",
   "bundles": [

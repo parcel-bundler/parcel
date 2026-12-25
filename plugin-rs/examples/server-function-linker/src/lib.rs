@@ -1,8 +1,8 @@
 use std::{fmt::Write, path::Path};
 
 use parcel_plugin::{
-  Asset, BundleGraph, Dependency, Diagnostic, GenerateDependency, LinkDependency, Linked,
-  LinkedCode, Options, Plugin, ResolveResult, Tag, register_plugin, tag,
+  Asset, BundleGraph, Dependency, Diagnostic, GenerateDependency, GeneratedCode, GeneratedModule,
+  LinkDependency, Options, Plugin, ResolveResult, Tag, register_plugin, tag,
 };
 
 /// The module listing every page's URL and every server module, which only the complete bundle
@@ -20,7 +20,7 @@ static SERVER_MODULE: Tag = tag!("server-module");
 ///   module's id, and calls the original.
 /// - A lazy import of a page resolves to its bundle's URL, and a tag that preloads it.
 ///
-/// As a resolver, it resolves `virtual:pages` as linked, and generates it as a linker: the URLs
+/// As a resolver, it resolves `virtual:pages` as generated, and generates it: the URLs
 /// of the bundles of every page, and the names of the server modules.
 struct ServerFunctionLinker;
 
@@ -53,28 +53,19 @@ impl Plugin for ServerFunctionLinker {
     _options: &Options,
   ) -> Result<ResolveResult, Diagnostic> {
     Ok(if specifier == PAGES_SPECIFIER {
-      ResolveResult::Linked
+      ResolveResult::Generated
     } else {
       ResolveResult::None
     })
   }
 
+  /// Generates `virtual:pages`, the only module `resolve` resolves as generated.
   fn generate(
     &self,
-    dependency: &GenerateDependency,
+    _dependency: &GenerateDependency,
     bundle_graph: &BundleGraph,
     _options: &Options,
-  ) -> Result<Option<Linked>, Diagnostic> {
-    let is_pages = bundle_graph
-      .asset(dependency.importer)
-      .is_some_and(|importer| {
-        importer
-          .dependency(dependency.dependency_index)
-          .is_some_and(|dep| dep.specifier() == PAGES_SPECIFIER)
-      });
-    if !is_pages {
-      return Ok(None);
-    }
+  ) -> Result<Option<GeneratedModule>, Diagnostic> {
     let mut pages: Vec<_> = (0..bundle_graph.bundle_count())
       .filter_map(|index| {
         let entry = bundle_graph.bundle(index)?.main_entry_asset()?;
@@ -83,7 +74,7 @@ impl Plugin for ServerFunctionLinker {
       })
       .collect();
     pages.sort();
-    let mut code = LinkedCode::new();
+    let mut code = GeneratedCode::new();
     code.push_str("exports.pages = [");
     for (i, (_, bundle)) in pages.into_iter().enumerate() {
       if i > 0 {
@@ -111,12 +102,12 @@ impl Plugin for ServerFunctionLinker {
     dependency: &LinkDependency,
     bundle_graph: &BundleGraph,
     _options: &Options,
-  ) -> Result<Option<Linked>, Diagnostic> {
+  ) -> Result<Option<GeneratedModule>, Diagnostic> {
     let Some(target) = bundle_graph.asset(dependency.target) else {
       return Ok(None);
     };
     if target.has_tag(SERVER_MODULE) {
-      let mut code = LinkedCode::new();
+      let mut code = GeneratedCode::new();
       for name in bundle_graph.used_exports(dependency.target) {
         let key = format!("{name:?}");
         write!(code, "exports[{key}] = {{id: ").map_err(link_error)?;
@@ -131,13 +122,13 @@ impl Plugin for ServerFunctionLinker {
     if let Some(bundle) = dependency.bundle
       && is_page(&target.file_path())
     {
-      let mut preload = LinkedCode::new();
+      let mut preload = GeneratedCode::new();
       preload
         .push_str("<link rel=\"modulepreload\" href=")
         .bundle_url(bundle)
         .push_str(">");
 
-      let mut code = LinkedCode::new();
+      let mut code = GeneratedCode::new();
       code
         .push_str("module.exports = Promise.resolve({\n  __esModule: true,\n  url: ")
         .bundle_url(bundle)

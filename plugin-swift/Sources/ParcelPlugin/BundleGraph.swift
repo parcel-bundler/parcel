@@ -65,30 +65,38 @@ public struct BundleGraph: Sendable {
   /// for an index out of range, and on a Parcel too old to provide it.
   public func referencedBundles(of bundle: BundleIndex) -> [BundleIndex] {
     guard bundle >= 0 else { return [] }
-    var bundles: [BundleIndex] = []
-    var cursor: UInt64 = 0
-    var referenced: UInt = 0
-    while host({
-      parcel_bundle_graph_get_next_referenced_bundle(&referenced, raw, UInt(bundle), &cursor)
-    }) {
-      bundles.append(BundleIndex(referenced))
+    var buffer = CParcelABI.Buffer()
+    guard host({ parcel_bundle_graph_get_referenced_bundles(&buffer, raw, UInt(bundle)) }),
+      let bytes = host({ takeBytes(&buffer) })
+    else { return [] }
+    return bytes.withUnsafeBytes { bytes in
+      stride(from: 0, to: bytes.count - 7, by: 8).map {
+        BundleIndex(UInt64(littleEndian: bytes.loadUnaligned(fromByteOffset: $0, as: UInt64.self)))
+      }
     }
-    return bundles
   }
 
   /// The names of the exports of the asset at index `asset` that something in the
   /// graph uses, including those it re-exports. Empty for an index out of range,
   /// and on a Parcel too old to provide it.
   public func usedExports(of asset: AssetIndex) -> [String] {
+    var buffer = CParcelABI.Buffer()
+    guard host({ parcel_bundle_graph_get_used_exports(&buffer, raw, asset) }),
+      let bytes = host({ takeBytes(&buffer) })
+    else { return [] }
+    // Each is its length, then its bytes.
     var exports: [String] = []
-    var cursor: UInt64 = 0
-    while true {
-      var buffer = CParcelABI.Buffer()
-      guard
-        host({ parcel_bundle_graph_get_next_used_export(&buffer, raw, asset, &cursor) })
-      else { return exports }
-      exports.append(host { takeString(&buffer) } ?? "")
+    var offset = 0
+    while offset + 4 <= bytes.count {
+      let length = bytes.withUnsafeBytes {
+        Int(UInt32(littleEndian: $0.loadUnaligned(fromByteOffset: offset, as: UInt32.self)))
+      }
+      offset += 4
+      guard length <= bytes.count - offset else { break }
+      exports.append(String(decoding: bytes[offset..<offset + length], as: UTF8.self))
+      offset += length
     }
+    return exports
   }
 
   /// What the dependency at `dependencyIndex` of the asset at `asset` resolved to.
@@ -115,7 +123,7 @@ public struct BundleGraph: Sendable {
       return BundleIndex(exactly: resolution.bundle).map { .bundle($0, asset: resolution.asset) }
         ?? .invalid
     case 7: return .internalized(resolution.asset)
-    case 8: return .linked
+    case 8: return .generated
     default: return .invalid
     }
   }
@@ -209,9 +217,9 @@ public enum DependencyResolution: Hashable, Sendable {
   case bundle(BundleIndex, asset: AssetIndex)
   /// An asset in a bundle that was inlined into this one.
   case internalized(AssetIndex)
-  /// A module a linker generates (see ``Linker/generate(_:in:options:)``). There's
+  /// A module its resolver generates (see ``Resolver/generate(_:in:options:)``). There's
   /// no asset.
-  case linked
+  case generated
 }
 
 /// Read-only access to an asset in a ``BundleGraph``.

@@ -1,13 +1,13 @@
-//! Linker plugins: modules generated once the bundle graph is complete.
+//! Modules that linkers and resolvers generate once the bundle graph is complete.
 //!
-//! A linker's code refers to assets and bundles whose final ids and names Parcel only knows when it
-//! packages the importer. Build it with [`LinkedCode`], which keeps those references as parts of
+//! Their code refers to assets and bundles whose final ids and names Parcel only knows when it
+//! packages the importer. Build it with [`GeneratedCode`], which keeps those references as parts of
 //! the code rather than text, and Parcel fills them in:
 //!
 //! ```rust,ignore
 //! use std::fmt::Write;
 //!
-//! let mut code = LinkedCode::new();
+//! let mut code = GeneratedCode::new();
 //! write!(code, "exports.id = ")?;
 //! code.asset_id(dependency.target).push_str(";\n");
 //! code.push_str("exports.url = ").bundle_url(bundle).push_str(";\n");
@@ -41,8 +41,8 @@ impl LinkDependency {
   }
 }
 
-/// A dependency a resolver resolved as linked, for [`Plugin::generate`](crate::Plugin::generate)
-/// to generate a module for. It has no target.
+/// A dependency the plugin resolved as [`ResolveResult::Generated`](crate::ResolveResult::Generated),
+/// for [`Plugin::generate`](crate::Plugin::generate) to generate a module for. It has no target.
 #[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
 pub struct GenerateDependency {
@@ -61,18 +61,18 @@ impl GenerateDependency {
   }
 }
 
-/// A module a linker generated.
+/// A module a linker or resolver generated from the bundle graph.
 #[derive(Debug, Clone)]
-pub struct Linked {
-  pub code: LinkedCode,
+pub struct GeneratedModule {
+  pub code: GeneratedCode,
   /// The module's id in the output, which must be unique and stable between builds. `None` for
-  /// one Parcel derives from the linker and what the module was generated for.
+  /// one Parcel derives from the plugin and what the module was generated for.
   pub id: Option<String>,
 }
 
-impl Linked {
-  pub fn new(code: LinkedCode) -> Self {
-    Linked { code, id: None }
+impl GeneratedModule {
+  pub fn new(code: GeneratedCode) -> Self {
+    GeneratedModule { code, id: None }
   }
 
   pub fn with_id(mut self, id: impl Into<String>) -> Self {
@@ -81,24 +81,24 @@ impl Linked {
   }
 }
 
-impl From<LinkedCode> for Linked {
-  fn from(code: LinkedCode) -> Self {
-    Linked::new(code)
+impl From<GeneratedCode> for GeneratedModule {
+  fn from(code: GeneratedCode) -> Self {
+    GeneratedModule::new(code)
   }
 }
 
-/// The code of a module a linker generates, in CommonJS form. Text is code, and the parts that
+/// The code of a module a linker or resolver generates, in CommonJS form. Text is code, and the parts that
 /// refer to assets and bundles are filled in by Parcel when it packages the module. It also
 /// implements [`fmt::Write`], so `write!` appends formatted text.
 #[derive(Debug, Clone, Default)]
-pub struct LinkedCode {
-  /// The parts so far, encoded for the ABI (see `LinkResult::code` in plugin.h).
+pub struct GeneratedCode {
+  /// The parts so far, encoded for the ABI (see `GeneratedModule::code` in plugin.h).
   encoded: Vec<u8>,
   /// Text not encoded yet, so consecutive text becomes one part.
   text: String,
 }
 
-impl LinkedCode {
+impl GeneratedCode {
   pub fn new() -> Self {
     Self::default()
   }
@@ -109,10 +109,11 @@ impl LinkedCode {
     self
   }
 
-  /// Appends an expression for the asset's exports. Parcel makes sure the asset is loaded, and
-  /// evaluated if it uses top-level await, before the module runs.
+  /// Appends an expression for the asset's exports. Parcel makes sure the asset's bundle is
+  /// loaded before the module runs. An asset that uses top-level await is evaluated first too, but
+  /// only a module that replaces a static import can require one.
   pub fn require(&mut self, asset: AssetIndex) -> &mut Self {
-    self.part(ffi::PARCEL_LINK_CODE_REQUIRE);
+    self.part(ffi::PARCEL_CODE_REQUIRE);
     self.encoded.extend_from_slice(&asset.to_le_bytes());
     self
   }
@@ -120,14 +121,14 @@ impl LinkedCode {
   /// Appends a string literal of the asset's id, which it keeps in the output, e.g. to load it by
   /// id later.
   pub fn asset_id(&mut self, asset: AssetIndex) -> &mut Self {
-    self.part(ffi::PARCEL_LINK_CODE_ASSET_ID);
+    self.part(ffi::PARCEL_CODE_ASSET_ID);
     self.encoded.extend_from_slice(&asset.to_le_bytes());
     self
   }
 
   /// Appends a string literal of the bundle's final name, relative to its target's dist directory.
   pub fn bundle_name(&mut self, bundle: BundleIndex) -> &mut Self {
-    self.part(ffi::PARCEL_LINK_CODE_BUNDLE_NAME);
+    self.part(ffi::PARCEL_CODE_BUNDLE_NAME);
     self
       .encoded
       .extend_from_slice(&(bundle as u64).to_le_bytes());
@@ -136,7 +137,7 @@ impl LinkedCode {
 
   /// Appends a string literal of the bundle's final URL.
   pub fn bundle_url(&mut self, bundle: BundleIndex) -> &mut Self {
-    self.part(ffi::PARCEL_LINK_CODE_BUNDLE_URL);
+    self.part(ffi::PARCEL_CODE_BUNDLE_URL);
     self
       .encoded
       .extend_from_slice(&(bundle as u64).to_le_bytes());
@@ -147,7 +148,7 @@ impl LinkedCode {
   /// from them (i.e. content hashed ones) to their final names.
   pub fn import_map(&mut self, bundles: impl IntoIterator<Item = BundleIndex>) -> &mut Self {
     let bundles: Vec<BundleIndex> = bundles.into_iter().collect();
-    self.part(ffi::PARCEL_LINK_CODE_IMPORT_MAP);
+    self.part(ffi::PARCEL_CODE_IMPORT_MAP);
     self
       .encoded
       .extend_from_slice(&(bundles.len() as u32).to_le_bytes());
@@ -160,15 +161,15 @@ impl LinkedCode {
   }
 
   /// Appends a string literal of `code`, once the ids and names it refers to are filled in.
-  pub fn quote(&mut self, code: &LinkedCode) -> &mut Self {
-    self.part(ffi::PARCEL_LINK_CODE_QUOTE_START);
+  pub fn quote(&mut self, code: &GeneratedCode) -> &mut Self {
+    self.part(ffi::PARCEL_CODE_QUOTE_START);
     self.extend(code);
-    self.part(ffi::PARCEL_LINK_CODE_QUOTE_END);
+    self.part(ffi::PARCEL_CODE_QUOTE_END);
     self
   }
 
   /// Appends `code`.
-  pub fn extend(&mut self, code: &LinkedCode) -> &mut Self {
+  pub fn extend(&mut self, code: &GeneratedCode) -> &mut Self {
     if !code.encoded.is_empty() {
       self.flush_text();
       self.encoded.extend_from_slice(&code.encoded);
@@ -195,7 +196,7 @@ impl LinkedCode {
       while !rest.is_char_boundary(len) {
         len -= 1;
       }
-      self.encoded.push(ffi::PARCEL_LINK_CODE_TEXT as u8);
+      self.encoded.push(ffi::PARCEL_CODE_TEXT as u8);
       self.encoded.extend_from_slice(&(len as u32).to_le_bytes());
       self.encoded.extend_from_slice(&rest.as_bytes()[..len]);
       rest = &rest[len..];
@@ -209,7 +210,7 @@ impl LinkedCode {
   }
 }
 
-impl fmt::Write for LinkedCode {
+impl fmt::Write for GeneratedCode {
   fn write_str(&mut self, text: &str) -> fmt::Result {
     self.push_str(text);
     Ok(())

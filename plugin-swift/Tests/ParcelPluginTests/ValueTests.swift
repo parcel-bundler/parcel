@@ -128,7 +128,7 @@ import Testing
     #expect(PARCEL_RESOLUTION_FILE_PATH.rawValue == 1)
     #expect(PARCEL_RESOLUTION_EXTERNAL.rawValue == 2)
     #expect(PARCEL_RESOLUTION_EXCLUDED.rawValue == 3)
-    #expect(PARCEL_RESOLUTION_LINKED.rawValue == 4)
+    #expect(PARCEL_RESOLUTION_GENERATED.rawValue == 4)
     #expect(PARCEL_EVENT_BUILD_START.rawValue == 0)
     #expect(PARCEL_EVENT_BUILD_SUCCESS.rawValue == 1)
     #expect(PARCEL_EVENT_BUILD_FAILURE.rawValue == 2)
@@ -136,18 +136,18 @@ import Testing
     #expect(PARCEL_BUNDLE_GRAPH_RESOLUTION_NONE.rawValue == 1)
     #expect(PARCEL_BUNDLE_GRAPH_RESOLUTION_ASSET.rawValue == 5)
     #expect(PARCEL_BUNDLE_GRAPH_RESOLUTION_INTERNALIZED.rawValue == 7)
-    #expect(PARCEL_BUNDLE_GRAPH_RESOLUTION_LINKED.rawValue == 8)
+    #expect(PARCEL_BUNDLE_GRAPH_RESOLUTION_GENERATED.rawValue == 8)
   }
 
-  @Test func linkCodeParts() {
-    #expect(Int32(LinkedCode.Part.text.rawValue) == PARCEL_LINK_CODE_TEXT)
-    #expect(Int32(LinkedCode.Part.require.rawValue) == PARCEL_LINK_CODE_REQUIRE)
-    #expect(Int32(LinkedCode.Part.assetID.rawValue) == PARCEL_LINK_CODE_ASSET_ID)
-    #expect(Int32(LinkedCode.Part.bundleName.rawValue) == PARCEL_LINK_CODE_BUNDLE_NAME)
-    #expect(Int32(LinkedCode.Part.bundleURL.rawValue) == PARCEL_LINK_CODE_BUNDLE_URL)
-    #expect(Int32(LinkedCode.Part.importMap.rawValue) == PARCEL_LINK_CODE_IMPORT_MAP)
-    #expect(Int32(LinkedCode.Part.quoteStart.rawValue) == PARCEL_LINK_CODE_QUOTE_START)
-    #expect(Int32(LinkedCode.Part.quoteEnd.rawValue) == PARCEL_LINK_CODE_QUOTE_END)
+  @Test func codePartParts() {
+    #expect(Int32(GeneratedCode.Part.text.rawValue) == PARCEL_CODE_TEXT)
+    #expect(Int32(GeneratedCode.Part.require.rawValue) == PARCEL_CODE_REQUIRE)
+    #expect(Int32(GeneratedCode.Part.assetID.rawValue) == PARCEL_CODE_ASSET_ID)
+    #expect(Int32(GeneratedCode.Part.bundleName.rawValue) == PARCEL_CODE_BUNDLE_NAME)
+    #expect(Int32(GeneratedCode.Part.bundleURL.rawValue) == PARCEL_CODE_BUNDLE_URL)
+    #expect(Int32(GeneratedCode.Part.importMap.rawValue) == PARCEL_CODE_IMPORT_MAP)
+    #expect(Int32(GeneratedCode.Part.quoteStart.rawValue) == PARCEL_CODE_QUOTE_START)
+    #expect(Int32(GeneratedCode.Part.quoteEnd.rawValue) == PARCEL_CODE_QUOTE_END)
   }
 }
 
@@ -209,13 +209,13 @@ import Testing
   }
 }
 
-@Suite struct LinkedCodeTests {
+@Suite struct GeneratedCodeTests {
   private func text(_ text: String) -> [UInt8] {
     [0, UInt8(text.utf8.count), 0, 0, 0] + Array(text.utf8)
   }
 
   @Test func encodesTextAsOnePart() {
-    var code = LinkedCode()
+    var code = GeneratedCode()
     #expect(code.encoded == [])
     code.write("let é = ")
     code += "\(1 + 1)"
@@ -223,11 +223,11 @@ import Testing
     print("exports.a = 1;", to: &code)
     #expect(code.encoded == text("let é = 2;exports.a = 1;\n"))
     let string = "a"
-    #expect(LinkedCode(string).encoded == text("a"))
+    #expect(GeneratedCode(string).encoded == text("a"))
   }
 
   @Test func encodesReferences() {
-    let code: LinkedCode =
+    let code: GeneratedCode =
       "a\(require: 1)b\(assetID: 0x0102_0304)\(bundleName: 2)\(bundleURL: 3)c"
     let expected: [[UInt8]] = [
       text("a"), [1, 1, 0, 0, 0], text("b"), [2, 4, 3, 2, 1], [3, 2, 0, 0, 0, 0, 0, 0, 0],
@@ -237,17 +237,17 @@ import Testing
   }
 
   @Test func encodesImportMaps() {
-    let code: LinkedCode = "\(importMap: [1, 2])"
+    let code: GeneratedCode = "\(importMap: [1, 2])"
     #expect(
       code.encoded == [5, 2, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0])
-    let empty: LinkedCode = "\(importMap: [])"
+    let empty: GeneratedCode = "\(importMap: [])"
     #expect(empty.encoded == [5, 0, 0, 0, 0])
   }
 
   @Test func encodesNestedQuotes() {
-    let inner: LinkedCode = "x\(assetID: 1)"
-    let outer: LinkedCode = "<\(quote: inner)>"
-    let code: LinkedCode = "f(\(quote: outer));"
+    let inner: GeneratedCode = "x\(assetID: 1)"
+    let outer: GeneratedCode = "<\(quote: inner)>"
+    let code: GeneratedCode = "f(\(quote: outer));"
     let id: [UInt8] = [2, 1, 0, 0, 0]
     let expected: [[UInt8]] = [
       text("f("), [6], text("<"), [6], text("x"), id, [7], text(">"), [7], text(");"),
@@ -256,7 +256,7 @@ import Testing
   }
 
   @Test func insertsOtherCode() {
-    let reference: LinkedCode = "\(require: 1).b"
+    let reference: GeneratedCode = "\(require: 1).b"
     let code = "a" + reference + " + \(reference)"
     let expected: [[UInt8]] = [
       text("a"), [1, 1, 0, 0, 0], text(".b"), text(" + "), [1, 1, 0, 0, 0], text(".b"),
@@ -266,7 +266,7 @@ import Testing
 
   /// Parcel reports a bundle that isn't in the graph; the SDK must not trap on one.
   @Test func negativeBundlesReachParcel() {
-    let code: LinkedCode = "\(bundleURL: -1)"
+    let code: GeneratedCode = "\(bundleURL: -1)"
     #expect(code.encoded == [4] + Array(repeating: 0xff, count: 8))
   }
 }

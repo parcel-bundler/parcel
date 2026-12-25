@@ -22,12 +22,12 @@ use std::{
 
 use parcel_core::{
   Asset, AssetGraph, AssetIndex, AssetRequest, AssetType, BufferContent, BuildMode, BuildOptions,
-  Bundle, BundleBehavior, BundleFlags, BundleGraph, Bundler, Content, ContentType, Dependency,
-  DependencyFlags, DependencyResolution, Diagnostic, DiagnosticList, DirEntry, ExportsCondition,
-  FileKind, FileStat, FileSystem, ImportType, LinkCode, LinkDependency, LinkedModule, Linker,
-  LogLevel, LogMessage, MemoryFileSystem, Namer, Optimizer, ParcelConfig, ParcelOptions, PathId,
-  PluginFactory, Priority, Reporter, ReporterEvent, Resolver, SourceLocation, SourceUrl,
-  SpecifierType, SubPath, Transformer,
+  Bundle, BundleBehavior, BundleFlags, BundleGraph, Bundler, CodePart, Content, ContentType,
+  Dependency, DependencyFlags, DependencyResolution, Diagnostic, DiagnosticList, DirEntry,
+  ExportsCondition, FileKind, FileStat, FileSystem, GeneratedFor, GeneratedModule, ImportType,
+  LinkDependency, Linker, LogLevel, LogMessage, MemoryFileSystem, Namer, Optimizer, ParcelConfig,
+  ParcelOptions, PathId, PluginFactory, Priority, Reporter, ReporterEvent, Resolver,
+  SourceLocation, SourceUrl, SpecifierType, SubPath, Transformer,
 };
 
 // ===========================================================================
@@ -217,7 +217,7 @@ impl Content for MockContent {
       for (_, module) in bundle_graph.links().for_asset(index) {
         let mut code = String::new();
         for part in module.code.parts() {
-          if let LinkCode::Text(text) = part {
+          if let CodePart::Text(text) = part {
             code.push_str(text);
           }
         }
@@ -247,7 +247,7 @@ impl Linker for MockLinker {
     dependency: &LinkDependency,
     bundle_graph: &BundleGraph,
     _options: &ParcelOptions,
-  ) -> Result<Option<LinkedModule>, DiagnosticList> {
+  ) -> Result<Option<GeneratedModule>, DiagnosticList> {
     let code = String::from_utf8(dependency.target.content.read()?).map_err(Diagnostic::from)?;
     let id = format!(
       "link_{}_{}",
@@ -262,16 +262,20 @@ impl Linker for MockLinker {
       else {
         return Ok(None);
       };
-      let mut code = parcel_core::LinkedCode::default();
-      code.push(LinkCode::Require(index));
-      return Ok(Some(LinkedModule::from_code(id, code, bundle_graph)));
+      let mut code = parcel_core::GeneratedCode::default();
+      code.push(CodePart::Require(index));
+      return Ok(Some(GeneratedModule::from_code(
+        id,
+        code,
+        GeneratedFor::Importer(dependency.importer_index),
+        bundle_graph,
+      )));
     }
     let Some(exported) = code.lines().find_map(|line| line.strip_prefix("@export ")) else {
       return Ok(None);
     };
-    Ok(Some(LinkedModule {
+    Ok(Some(GeneratedModule {
       id,
-      imports: Vec::new(),
       code: exported.to_owned().into(),
       ..Default::default()
     }))

@@ -1097,7 +1097,7 @@ fn write_synthetic_module(
   should_optimize: bool,
 ) -> Result<(), DiagnosticList> {
   let id = synthetic_asset.id(bundle_graph, project_root);
-  let registration = synthetic_asset.async_registration(bundle_graph, should_optimize)?;
+  let registration = synthetic_asset.async_registration(bundle_graph, bundle)?;
   printer.write_module_header(&id.into())?;
   if should_optimize {
     printer.write_str("function(module,exports){")?;

@@ -1,6 +1,6 @@
 import {Transformer} from '@parcel/plugin';
 
-// Tags each route, for the linker to find in the bundle graph.
+// Tags each route, for the resolver to find in the bundle graph.
 export default new Transformer({
   transform({asset}) {
     asset.addTag('route');

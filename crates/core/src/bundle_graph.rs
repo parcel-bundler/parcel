@@ -22,8 +22,8 @@ pub enum BundleGraphDependencyResolution {
   Deferred,
   External,
   Excluded,
-  /// A module a linker generates (see `Linker::generate`).
-  Linked,
+  /// A module the resolver generates (see `Resolver::generate`).
+  Generated,
   Asset(AssetIndex),
   Internalized(AssetIndex),
   Bundle {
@@ -98,6 +98,48 @@ impl BundleEnvironments {
   }
 }
 
+/// The indices of the bundles containing each asset, stored in one list, as most assets are in only
+/// one bundle.
+#[derive(Debug)]
+struct AssetBundles {
+  /// Asset `a`'s bundles are `bundles[offsets[a]..offsets[a + 1]]`.
+  offsets: Vec<u32>,
+  bundles: Vec<u32>,
+}
+
+impl AssetBundles {
+  fn new(bundles: &[Bundle], asset_count: usize) -> Self {
+    let mut offsets = vec![0; asset_count + 1];
+    for asset in bundles.iter().flat_map(|bundle| &bundle.assets) {
+      offsets[asset.index() + 1] += 1;
+    }
+    for index in 0..asset_count {
+      offsets[index + 1] += offsets[index];
+    }
+    // Where the next bundle of each asset goes.
+    let mut next = offsets.clone();
+    let mut indices = vec![0; offsets[asset_count] as usize];
+    for (index, bundle) in bundles.iter().enumerate() {
+      for asset in &bundle.assets {
+        let next = &mut next[asset.index()];
+        indices[*next as usize] = index as u32;
+        *next += 1;
+      }
+    }
+    AssetBundles {
+      offsets,
+      bundles: indices,
+    }
+  }
+
+  fn get(&self, asset: AssetIndex) -> &[u32] {
+    match self.offsets.get(asset.index()..asset.index() + 2) {
+      Some(range) => &self.bundles[range[0] as usize..range[1] as usize],
+      None => &[],
+    }
+  }
+}
+
 #[derive(Debug)]
 pub struct BundleGraph<'a> {
   pub asset_graph: AssetGraph<'a>,
@@ -107,8 +149,8 @@ pub struct BundleGraph<'a> {
   /// What kinds of bundles reference each bundle as a dependency target, by bundle id (see
   /// `is_page_hosted`), computed on first use once bundling is complete.
   referrers: OnceLock<HashMap<u64, Referrers>>,
-  /// The first bundle containing each asset (see `first_bundle_containing`), computed on first use.
-  first_bundles: OnceLock<Vec<u32>>,
+  /// The bundles containing each asset (see `bundles_containing`), computed on first use.
+  asset_bundles: OnceLock<AssetBundles>,
   /// Assets that evaluate asynchronously (see `is_async_asset`), computed on first use. `None`
   /// when no asset contains top-level await, which is almost always.
   async_assets: OnceLock<Option<FixedBitSet>>,
@@ -141,7 +183,7 @@ impl<'a> BundleGraph<'a> {
       dependency_resolutions,
       project_root,
       referrers: OnceLock::new(),
-      first_bundles: OnceLock::new(),
+      asset_bundles: OnceLock::new(),
       async_assets: OnceLock::new(),
       asset_bundle_targets: OnceLock::new(),
       bundle_indices: OnceLock::new(),
@@ -164,6 +206,10 @@ impl<'a> BundleGraph<'a> {
     // they load bundles of their own (see `context_closure`).
     self.externally_referenced = OnceLock::new();
     self.context_closures = OnceLock::new();
+    // Importers of a linked module that requires async assets are async too.
+    if self.has_async_assets() {
+      self.async_assets = OnceLock::new();
+    }
   }
 
   /// Whether nothing outside the one bundle that contains `asset` refers to it by id: no other
@@ -303,7 +349,7 @@ impl<'a> BundleGraph<'a> {
       DependencyResolution::Deferred(_) => BundleGraphDependencyResolution::Deferred,
       DependencyResolution::External => BundleGraphDependencyResolution::External,
       DependencyResolution::Excluded => BundleGraphDependencyResolution::Excluded,
-      DependencyResolution::Linked => BundleGraphDependencyResolution::Linked,
+      DependencyResolution::Generate(_) => BundleGraphDependencyResolution::Generated,
       DependencyResolution::Asset(asset_node_index) => {
         match self.asset_graph.asset_nodes[asset_node_index.index()].asset {
           Some(asset_index) => BundleGraphDependencyResolution::Asset(asset_index),
@@ -431,7 +477,7 @@ impl<'a> BundleGraph<'a> {
   }
 
   /// The bundles that generated modules in `bundle` load before they run (see
-  /// `LinkedModule::requires_bundles`).
+  /// `GeneratedModule::requires_bundles`).
   fn linked_bundles<'b>(&'b self, bundle: &'b Bundle) -> impl Iterator<Item = usize> + 'b {
     self
       .links
@@ -540,6 +586,14 @@ impl<'a> BundleGraph<'a> {
               importers[target.index()].push(index);
             }
           }
+          // Generated modules evaluate what they require, for the static imports they replace.
+          for (dep_index, module) in self.links.for_asset(AssetIndex(index as u32)) {
+            if asset.dependencies[*dep_index as usize].is_static_import() {
+              for required in module.sync_required_assets() {
+                importers[required.index()].push(index);
+              }
+            }
+          }
         }
 
         let mut async_assets = FixedBitSet::with_capacity(assets.len());
@@ -555,19 +609,18 @@ impl<'a> BundleGraph<'a> {
 
   /// The index of the first bundle containing `asset`, if any.
   pub fn first_bundle_containing(&self, asset: AssetIndex) -> Option<usize> {
-    let first_bundles = self.first_bundles.get_or_init(|| {
-      let mut first_bundles = vec![u32::MAX; self.asset_graph.assets.len()];
-      for (index, bundle) in self.bundles.iter().enumerate().rev() {
-        for asset in &bundle.assets {
-          first_bundles[asset.index()] = index as u32;
-        }
-      }
-      first_bundles
-    });
-    first_bundles
-      .get(asset.index())
-      .filter(|&&index| index != u32::MAX)
+    self
+      .bundles_containing(asset)
+      .first()
       .map(|&index| index as usize)
+  }
+
+  /// The indices of the bundles containing `asset`, in order.
+  pub fn bundles_containing(&self, asset: AssetIndex) -> &[u32] {
+    self
+      .asset_bundles
+      .get_or_init(|| AssetBundles::new(&self.bundles, self.asset_graph.assets.len()))
+      .get(asset)
   }
 
   /// The transitive closure of `referenced_bundles`, starting with `bundle_index` itself, in

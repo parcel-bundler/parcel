@@ -51,7 +51,7 @@ func TestResolveResultsWithCodeAndTags(t *testing.T) {
 			result   ResolveResult
 			expected writtenResult
 		}{
-			{"linked", Linked(), writtenResult{kind: 4}},
+			{"generated", Generated(), writtenResult{kind: 4}},
 			{"code", Resolved("/a.js", "").WithCode("a"), writtenResult{kind: 1, filePath: "/a.js", code: "a"}},
 			{"each tag once", Resolved("/a.js", "").WithTag(a).WithTag(b).WithTag(a),
 				writtenResult{kind: 1, filePath: "/a.js", tags: string(a.id[:]) + string(b.id[:])}},

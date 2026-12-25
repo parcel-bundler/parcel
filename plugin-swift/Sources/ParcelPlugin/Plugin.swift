@@ -100,6 +100,19 @@ public protocol Resolver: Plugin {
   func resolve(
     _ dependency: Dependency, specifier: String, pipeline: String?, options: Options
   ) async throws -> ResolveResult
+
+  /// Returns the module for `dependency`, which this resolver resolved as
+  /// ``ResolveResult/generated``, generated from the complete bundle graph. Called
+  /// after bundling and before packaging, in parallel. It's an error to return
+  /// `nil`, as the default implementation does.
+  func generate(_ dependency: GenerateDependency, in bundleGraph: BundleGraph, options: Options)
+    async throws -> GeneratedModule?
+}
+
+extension Resolver {
+  public func generate(
+    _ dependency: GenerateDependency, in bundleGraph: BundleGraph, options: Options
+  ) async throws -> GeneratedModule? { nil }
 }
 
 /// Names output bundles.
@@ -111,8 +124,7 @@ public protocol Namer: Plugin {
 }
 
 /// Generates modules once the bundle graph is complete, before packaging: in place
-/// of what an importer sees for a dependency, for a dependency a resolver resolved
-/// as ``ResolveResult/linked``, or to run before a bundle's entries.
+/// of what an importer sees for a dependency, or to run before a bundle's entries.
 ///
 /// Every method generates nothing by default; implement those you need. Parcel
 /// calls them in parallel.
@@ -123,31 +135,21 @@ public protocol Linker: Plugin {
   /// Called for every dependency of every bundled asset that resolves to an asset,
   /// so return quickly for those the linker doesn't handle.
   func link(_ dependency: LinkDependency, in bundleGraph: BundleGraph, options: Options)
-    async throws -> LinkedModule?
-
-  /// Returns the module for `dependency`, which a resolver resolved as
-  /// ``ResolveResult/linked``, generated from the bundle graph, or `nil` to leave
-  /// it to the next linker. It's an error if no linker generates it.
-  func generate(_ dependency: GenerateDependency, in bundleGraph: BundleGraph, options: Options)
-    async throws -> LinkedModule?
+    async throws -> GeneratedModule?
 
   /// Returns a module that runs when the bundle at index `bundle` starts, before
   /// its entries, or `nil` for none. Called once for each bundle.
   func linkEntry(_ bundle: BundleIndex, in bundleGraph: BundleGraph, options: Options)
-    async throws -> LinkedModule?
+    async throws -> GeneratedModule?
 }
 
 extension Linker {
   public func link(_ dependency: LinkDependency, in bundleGraph: BundleGraph, options: Options)
-    async throws -> LinkedModule?
+    async throws -> GeneratedModule?
   { nil }
 
-  public func generate(
-    _ dependency: GenerateDependency, in bundleGraph: BundleGraph, options: Options
-  ) async throws -> LinkedModule? { nil }
-
   public func linkEntry(_ bundle: BundleIndex, in bundleGraph: BundleGraph, options: Options)
-    async throws -> LinkedModule?
+    async throws -> GeneratedModule?
   { nil }
 }
 

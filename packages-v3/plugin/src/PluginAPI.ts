@@ -18,10 +18,10 @@ export {
   bundleName,
   bundleUrl,
   importMap,
-  LinkedCode,
-  LinkPart,
+  GeneratedCode,
+  CodePart,
 } from './link';
-export type {LinkedCodeValue} from './link';
+export type {GeneratedCodeValue} from './link';
 
 // Parcel finds a plugin's methods under a key for the kind of plugin it is configured as, which
 // every copy of this package agrees on. A plugin of another kind, or one written for Parcel 2,

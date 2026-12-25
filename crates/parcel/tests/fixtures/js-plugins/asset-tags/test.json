@@ -1,5 +1,5 @@
 {
-  "description": "plugins tag assets in their package's namespace, and a linker finds them by tag in the bundle graph",
+  "description": "plugins tag assets in their package's namespace, and a resolver finds them by tag in the bundle graph",
   "options": {
     "config": ".parcelrc"
   },

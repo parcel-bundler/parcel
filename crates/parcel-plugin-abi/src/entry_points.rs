@@ -9,7 +9,7 @@ use std::ffi::c_void;
 
 use crate::{
   Asset, Bundle, BundleGraph, BundleIndex, Dependency, DiagnosticOptions, GenerateDependency,
-  LinkDependency, LinkResult, OptimizeResult, Options, ParcelApi, ReportEvent, ResolveResult,
+  GeneratedModule, LinkDependency, OptimizeResult, Options, ParcelApi, ReportEvent, ResolveResult,
 };
 
 /// The raw byte `parcel_plugin_init()` returns, one of `PARCEL_INIT_*`. Parcel
@@ -162,40 +162,39 @@ pub type ParcelPluginReportFn = extern "C" fn(
 
 /// `parcel_plugin_link()`: decides what the importer of `dependency` sees in place of the asset it
 /// resolved to, once the bundle graph is complete. Write a module into `*result`, whose `size`
-/// Parcel set, and set `linked`, or leave it alone to let the next linker try. Called for every
+/// Parcel set, and set `generated`, or leave it alone to let the next linker try. Called for every
 /// dependency of every bundled asset that resolves to an asset, in parallel, so return quickly
 /// when the dependency isn't one the linker handles. Fill in `diagnostic` to fail.
 pub type ParcelPluginLinkFn = extern "C" fn(
   bundle_graph: BundleGraph,
   dependency: *const LinkDependency,
   options: Options,
-  result: *mut LinkResult,
+  result: *mut GeneratedModule,
   state: *mut c_void,
   diagnostic: *mut DiagnosticOptions,
 );
 
-/// `parcel_plugin_generate()`: generates the module for a dependency a resolver resolved as linked
-/// (`PARCEL_RESOLUTION_LINKED`), once the bundle graph is complete, e.g. one listing assets a
-/// framework found in it. Write it into `*result`, whose `size` Parcel set, and set `linked`, or
-/// leave it alone to let the next linker try; it's an error if none does. Called in parallel. Fill
-/// in `diagnostic` to fail.
+/// `parcel_plugin_generate()`: generates the module for a dependency this resolver resolved with
+/// `PARCEL_RESOLUTION_GENERATED`, once the bundle graph is complete, e.g. one listing assets a
+/// framework found in it. Write it into `*result`, whose `size` Parcel set, and set `generated`; it's
+/// an error to leave it alone. Called in parallel. Fill in `diagnostic` to fail.
 pub type ParcelPluginGenerateFn = extern "C" fn(
   bundle_graph: BundleGraph,
   dependency: *const GenerateDependency,
   options: Options,
-  result: *mut LinkResult,
+  result: *mut GeneratedModule,
   state: *mut c_void,
   diagnostic: *mut DiagnosticOptions,
 );
 
 /// `parcel_plugin_link_entry()`: returns a module that runs when the bundle at `bundle` (an index
 /// into the bundle graph) starts, before its entries, by writing it into `*result` and setting
-/// `linked`. Called once for each bundle. Fill in `diagnostic` to fail.
+/// `generated`. Called once for each bundle. Fill in `diagnostic` to fail.
 pub type ParcelPluginLinkEntryFn = extern "C" fn(
   bundle_graph: BundleGraph,
   bundle: BundleIndex,
   options: Options,
-  result: *mut LinkResult,
+  result: *mut GeneratedModule,
   state: *mut c_void,
   diagnostic: *mut DiagnosticOptions,
 );

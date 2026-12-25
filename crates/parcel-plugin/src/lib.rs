@@ -453,7 +453,7 @@ pub use ffi::AssetFlags;
 /// Bitfield describing bundle state.
 pub use ffi::BundleFlags;
 
-pub use link::{GenerateDependency, LinkDependency, Linked, LinkedCode};
+pub use link::{GenerateDependency, GeneratedCode, GeneratedModule, LinkDependency};
 pub use tag::Tag;
 
 pub type AssetIndex = ffi::AssetIndex;
@@ -1604,7 +1604,7 @@ impl<'a> Asset<'a> {
         },
         ffi::ResolutionType::External => ResolveResult::External,
         ffi::ResolutionType::Excluded => ResolveResult::Excluded,
-        ffi::ResolutionType::Linked => ResolveResult::Linked,
+        ffi::ResolutionType::Generated => ResolveResult::Generated,
         ffi::ResolutionType::None => ResolveResult::None,
         // A kind of resolution this SDK predates, which a plugin cannot act on.
         _ => return Err(failed()),
@@ -1836,31 +1836,37 @@ impl<'a> BundleGraph<'a> {
   /// bundles it references, transitively, in pre-order. Siblings keep their reference order,
   /// which is cascade order for CSS.
   pub fn referenced_bundles(&self, bundle: BundleIndex) -> Vec<BundleIndex> {
-    let mut bundles = Vec::new();
-    let mut cursor = 0u64;
-    let mut referenced: BundleIndex = 0;
-    while unsafe {
-      host!(bundle_graph_get_next_referenced_bundle)(&mut referenced, self.raw, bundle, &mut cursor)
-    } {
-      bundles.push(referenced);
+    let mut buf = Buffer::default();
+    if !unsafe { host!(bundle_graph_get_referenced_bundles)(&mut buf, self.raw, bundle) } {
+      return Vec::new();
     }
-    bundles
+    let bytes = buf.to_bytes().unwrap_or_default();
+    let (indices, _) = bytes.as_chunks::<8>();
+    indices
+      .iter()
+      .map(|index| u64::from_le_bytes(*index) as BundleIndex)
+      .collect()
   }
 
   /// The names of `asset`'s exports that something in the graph uses, including those it
   /// re-exports.
   pub fn used_exports(&self, asset: AssetIndex) -> Vec<String> {
-    let mut exports = Vec::new();
-    let mut cursor = 0u64;
-    loop {
-      let mut buf = Buffer::default();
-      if !unsafe {
-        host!(bundle_graph_get_next_used_export)(&mut buf, self.raw, asset, &mut cursor)
-      } {
-        return exports;
-      }
-      exports.push(buf.to_string().unwrap_or_default());
+    let mut buf = Buffer::default();
+    if !unsafe { host!(bundle_graph_get_used_exports)(&mut buf, self.raw, asset) } {
+      return Vec::new();
     }
+    // Each is its length, then its bytes.
+    let mut exports = Vec::new();
+    let encoded = buf.to_bytes().unwrap_or_default();
+    let mut bytes = encoded.as_slice();
+    while let Some((len, rest)) = bytes.split_first_chunk::<4>() {
+      let Some((name, rest)) = rest.split_at_checked(u32::from_le_bytes(*len) as usize) else {
+        break;
+      };
+      exports.push(String::from_utf8_lossy(name).into_owned());
+      bytes = rest;
+    }
+    exports
   }
 
   /// The resolution of one of `asset`'s dependencies. [`Invalid`] for an index
@@ -1883,7 +1889,7 @@ impl<'a> BundleGraph<'a> {
       ffi::BundleGraphResolutionType::Deferred => BundleGraphDependencyResolution::Deferred,
       ffi::BundleGraphResolutionType::External => BundleGraphDependencyResolution::External,
       ffi::BundleGraphResolutionType::Excluded => BundleGraphDependencyResolution::Excluded,
-      ffi::BundleGraphResolutionType::Linked => BundleGraphDependencyResolution::Linked,
+      ffi::BundleGraphResolutionType::Generated => BundleGraphDependencyResolution::Generated,
       ffi::BundleGraphResolutionType::Asset => {
         BundleGraphDependencyResolution::Asset(resolution.asset)
       }
@@ -2055,8 +2061,8 @@ pub enum BundleGraphDependencyResolution {
   Deferred,
   External,
   Excluded,
-  /// A module a linker generates ([`Plugin::generate`]).
-  Linked,
+  /// A module its resolver generates ([`Plugin::generate`]).
+  Generated,
   Asset(AssetIndex),
   #[non_exhaustive]
   Bundle {
@@ -2433,9 +2439,9 @@ pub enum ResolveResult {
   External,
   /// Exclude the dependency from the bundle.
   Excluded,
-  /// A module a linker generates once the bundle graph is complete ([`Plugin::generate`]), e.g.
+  /// A module this plugin generates once the bundle graph is complete ([`Plugin::generate`]), e.g.
   /// one listing assets a framework found in it. There's no file.
-  Linked,
+  Generated,
 }
 
 impl ResolveResult {
@@ -2545,7 +2551,7 @@ impl ResolveResult {
         }
         ResolveResult::External => (*raw).resolution_type = ffi::ResolutionType::External,
         ResolveResult::Excluded => (*raw).resolution_type = ffi::ResolutionType::Excluded,
-        ResolveResult::Linked => (*raw).resolution_type = ffi::ResolutionType::Linked,
+        ResolveResult::Generated => (*raw).resolution_type = ffi::ResolutionType::Generated,
       }
     }
     Ok(())
@@ -2685,20 +2691,20 @@ pub trait Plugin: Sized + Send + Sync {
     _dependency: &LinkDependency,
     _bundle_graph: &BundleGraph,
     _options: &Options,
-  ) -> Result<Option<Linked>, Diagnostic> {
+  ) -> Result<Option<GeneratedModule>, Diagnostic> {
     Ok(None)
   }
 
-  /// Called once the bundle graph is complete, for every dependency of every bundled asset that a
-  /// resolver resolved as linked ([`ResolveResult::Linked`]), in parallel. Return the module the
-  /// importer sees, generated from the bundle graph, or `None` to leave the dependency to the next
-  /// linker. It's an error if no linker generates it. Override when acting as a linker.
+  /// Called once the bundle graph is complete, for every dependency of every bundled asset that
+  /// this plugin resolved as [`ResolveResult::Generated`], in parallel. Return the module the
+  /// importer sees, generated from the bundle graph. It's an error to return `None`. Override when
+  /// acting as a resolver that resolves dependencies that way.
   fn generate(
     &self,
     _dependency: &GenerateDependency,
     _bundle_graph: &BundleGraph,
     _options: &Options,
-  ) -> Result<Option<Linked>, Diagnostic> {
+  ) -> Result<Option<GeneratedModule>, Diagnostic> {
     Ok(None)
   }
 
@@ -2709,7 +2715,7 @@ pub trait Plugin: Sized + Send + Sync {
     _bundle: BundleIndex,
     _bundle_graph: &BundleGraph,
     _options: &Options,
-  ) -> Result<Option<Linked>, Diagnostic> {
+  ) -> Result<Option<GeneratedModule>, Diagnostic> {
     Ok(None)
   }
 }

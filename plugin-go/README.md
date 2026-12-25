@@ -17,11 +17,11 @@ plugin:
 | `.parcelrc` | Interfaces |
 | --- | --- |
 | `transformers` | `parcel.Transformer` |
-| `resolvers` | `parcel.Resolver` |
+| `resolvers` | `parcel.Resolver`, and `parcel.ModuleGenerator` if it generates modules from the bundle graph |
 | `namers` | `parcel.Namer` |
 | `optimizers` | `parcel.Optimizer` |
 | `reporters` | One per kind of event it handles: any of `parcel.BuildStartReporter`, `parcel.BuildSuccessReporter`, `parcel.BuildFailureReporter` and `parcel.LogReporter` |
-| `linkers` | One per kind of module it generates: any of `parcel.Linker`, `parcel.ModuleGenerator` and `parcel.EntryLinker` |
+| `linkers` | One per kind of module it generates: either or both of `parcel.Linker` and `parcel.EntryLinker` |
 
 ```go
 package main
@@ -76,26 +76,28 @@ Linkers run once the bundle graph is complete, before packaging, and generate mo
 
 - `Link` replaces what an importer sees for a dependency, such as a server function with a reference
   to it. It's called for every dependency, so return `nil` quickly for those it doesn't handle.
-- `Generate` generates the module for a dependency a resolver resolved as `parcel.Linked()`, such as
-  one listing every route's bundle.
 - `LinkEntry` generates a module that runs when a bundle starts, before its entries.
 
+A resolver can generate modules from the bundle graph too, such as one listing every route's bundle.
+Return `parcel.Generated()` from `Resolve`, and implement `Generate`, which is called for each
+dependency resolved that way.
+
 The IDs and names of assets and bundles aren't known until the module is packaged, so its code is a
-`parcel.LinkedCode`, which Parcel fills them in to. It's an `io.Writer` for the rest:
+`parcel.GeneratedCode`, which Parcel fills them in to. It's an `io.Writer` for the rest:
 
 ```go
-func (*Framework) Link(graph *parcel.BundleGraph, dependency *parcel.LinkDependency, _ *parcel.Options) (*parcel.LinkResult, error) {
+func (*Framework) Link(graph *parcel.BundleGraph, dependency *parcel.LinkDependency, _ *parcel.Options) (*parcel.GeneratedModule, error) {
 	target, ok := graph.Asset(dependency.Target)
 	if !ok || !target.HasTag(serverFunctions) {
 		return nil, nil
 	}
-	var code parcel.LinkedCode
+	var code parcel.GeneratedCode
 	for _, name := range graph.UsedExports(dependency.Target) {
 		fmt.Fprintf(&code, "exports[%q] = {id: ", name)
 		code.WriteAssetID(dependency.Target)
 		code.WriteString("};\n")
 	}
-	return &parcel.LinkResult{Code: &code}, nil
+	return &parcel.GeneratedModule{Code: &code}, nil
 }
 ```
 

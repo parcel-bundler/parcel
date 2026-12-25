@@ -238,7 +238,7 @@ public struct Asset {
         case 1: return filePath.map { .file($0, pipeline: pipeline) }
         case 2: return .external
         case 3: return .excluded
-        case 4: return .linked
+        case 4: return .generated
         // A kind of resolution this SDK predates, which a plugin cannot act on.
         default: return nil
         }

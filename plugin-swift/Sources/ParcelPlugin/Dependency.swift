@@ -69,10 +69,10 @@ public enum ResolveResult: Hashable, Sendable {
   case external
   /// Silently excluded from the bundle.
   case excluded
-  /// A module a ``Linker`` generates with ``Linker/generate(_:in:options:)`` once
+  /// A module the resolver generates with ``Resolver/generate(_:in:options:)`` once
   /// the bundle graph is complete, e.g. one listing assets a framework found in
   /// it. There's no file.
-  case linked
+  case generated
 
   /// The file at the absolute `path`, optionally transformed with the named
   /// `pipeline`, and tagged with `tags` (see ``Tag``).

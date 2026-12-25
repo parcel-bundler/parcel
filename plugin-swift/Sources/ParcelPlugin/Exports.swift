@@ -44,7 +44,9 @@ public enum PluginExports<P: Plugin> {
       }
     let configPath: String =
       if let path = args.config_path, args.config_path_len > 0 {
-        String(decoding: UnsafeBufferPointer(start: path, count: Int(args.config_path_len)), as: UTF8.self)
+        String(
+          decoding: UnsafeBufferPointer(start: path, count: Int(args.config_path_len)),
+          as: UTF8.self)
       } else {
         ""
       }
@@ -159,7 +161,7 @@ public enum PluginExports<P: Plugin> {
         output.pointee.resolution_type = 2
       case .excluded:
         output.pointee.resolution_type = 3
-      case .linked:
+      case .generated:
         output.pointee.resolution_type = 4
       }
     case .failure(let error):
@@ -174,7 +176,9 @@ public enum PluginExports<P: Plugin> {
       size >= UInt(MemoryLayout<Raw>.offset(of: field)! + MemoryLayout<T>.stride)
     }
     if file.code != nil, !has(\.code) { return "generate code" }
-    if file.code == .string("") || file.code == .bytes([]), !has(\.has_code) { return "generate empty code" }
+    if file.code == .string("") || file.code == .bytes([]), !has(\.has_code) {
+      return "generate empty code"
+    }
     if !file.tags.isEmpty, !has(\.tags) { return "tag assets" }
     return nil
   }
@@ -200,7 +204,7 @@ public enum PluginExports<P: Plugin> {
       return
     }
     let dependency = LinkDependency(raw)
-    linkModule("link", bundleGraph, options, output, state, diagnostic) {
+    generateModule("link", \.linker, "a linker", bundleGraph, options, output, state, diagnostic) {
       try await $0.link(dependency, in: $1, options: $2)
     }
   }
@@ -225,7 +229,9 @@ public enum PluginExports<P: Plugin> {
       return
     }
     let dependency = GenerateDependency(raw)
-    linkModule("generate", bundleGraph, options, output, state, diagnostic) {
+    generateModule(
+      "generate", \.resolver, "a resolver", bundleGraph, options, output, state, diagnostic
+    ) {
       try await $0.generate(dependency, in: $1, options: $2)
     }
   }
@@ -238,33 +244,39 @@ public enum PluginExports<P: Plugin> {
     _ state: UnsafeMutableRawPointer?,
     _ diagnostic: UnsafeMutableRawPointer?
   ) {
-    linkModule("linkEntry", bundleGraph, options, output, state, diagnostic) {
+    generateModule(
+      "linkEntry", \.linker, "a linker", bundleGraph, options, output, state, diagnostic
+    ) {
       try await $0.linkEntry(bundle, in: $1, options: $2)
     }
   }
 
-  /// Runs `body` with the linker, and writes the module it returns, if any, to the
-  /// `LinkResult` at `output`.
-  private static func linkModule(
+  /// Runs `body` with the plugin as `role`, and writes the module it returns, if any,
+  /// to the `GeneratedModule` at `output`.
+  private static func generateModule<Role: Sendable>(
     _ entry: StaticString,
+    _ role: KeyPath<PluginState, Role?>,
+    _ description: String,
     _ bundleGraph: UInt64,
     _ options: UInt64,
     _ output: UnsafeMutableRawPointer?,
     _ state: UnsafeMutableRawPointer?,
     _ diagnostic: UnsafeMutableRawPointer?,
-    _ body: @escaping @Sendable (any Linker, BundleGraph, Options) async throws -> LinkedModule?
+    _ body: @escaping @Sendable (Role, BundleGraph, Options) async throws -> GeneratedModule?
   ) {
-    guard let linker = role(state, diagnostic, \.linker, "a linker") else { return }
+    guard let plugin = self.role(state, diagnostic, role, description) else { return }
     let scope = CallScope(entry)
     defer { scope.close() }
 
     let result = runOnHostThread {
       let options = Options(raw: options, scope: scope)
-      return try await body(linker, BundleGraph(raw: bundleGraph, options: options), options)
+      return try await body(plugin, BundleGraph(raw: bundleGraph, options: options), options)
     }
     switch result {
     case .success(let module):
-      guard let module, let output = output?.assumingMemoryBound(to: LinkResult.self) else {
+      guard let module,
+        let output = output?.assumingMemoryBound(to: CParcelABI.GeneratedModule.self)
+      else {
         return
       }
       // Parcel allocated and sized this, so it is written field by field. Every
@@ -273,7 +285,7 @@ public enum PluginExports<P: Plugin> {
       if let id = module.id, !id.isEmpty {
         withBytes(id) { parcel_buffer_write_utf8(&output.pointee.id, $0, $1) }
       }
-      output.pointee.linked = true
+      output.pointee.generated = true
     case .failure(let error):
       reportError(error, to: diagnostic)
     }

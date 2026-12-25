@@ -289,7 +289,7 @@ private func setContent(_ body: (ParcelPlugin.Asset) -> Void) -> SetContentCall?
     #expect(matches(CParcelABI.ReportEvent.self))
     #expect(matches(CParcelABI.LinkDependency.self))
     #expect(matches(CParcelABI.GenerateDependency.self))
-    #expect(matches(CParcelABI.LinkResult.self))
+    #expect(matches(CParcelABI.GeneratedModule.self))
     #if arch(arm64) || arch(x86_64)
       #expect(MemoryLayout<CParcelABI.DependencyOptions>.size == 40)
     #endif
@@ -346,10 +346,10 @@ private func setContent(_ body: (ParcelPlugin.Asset) -> Void) -> SetContentCall?
 
   @Test func resolveReportsLinked() {
     let result = withAssetHandle { asset, handle in
-      resolutionTypes.withLock { $0[handle] = UInt8(PARCEL_RESOLUTION_LINKED.rawValue) }
+      resolutionTypes.withLock { $0[handle] = UInt8(PARCEL_RESOLUTION_GENERATED.rawValue) }
       return try? asset.resolve("virtual:pages")
     }
-    #expect(result == .linked)
+    #expect(result == .generated)
   }
 
   /// A kind of resolution this SDK predates, which a plugin cannot act on.
@@ -426,8 +426,8 @@ private func setContent(_ body: (ParcelPlugin.Asset) -> Void) -> SetContentCall?
 
     let asset = Int(PARCEL_BUNDLE_GRAPH_RESOLUTION_ASSET.rawValue)
     #expect(graph.resolution(ofDependency: asset, of: 3) == .asset(3))
-    let linked = Int(PARCEL_BUNDLE_GRAPH_RESOLUTION_LINKED.rawValue)
-    #expect(graph.resolution(ofDependency: linked, of: 3) == .linked)
+    let generated = Int(PARCEL_BUNDLE_GRAPH_RESOLUTION_GENERATED.rawValue)
+    #expect(graph.resolution(ofDependency: generated, of: 3) == .generated)
     let size = sizedStructs.withLock { $0[handle] }?.withUnsafeBytes {
       $0.loadUnaligned(as: UInt.self)
     }

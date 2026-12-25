@@ -1343,7 +1343,7 @@ fn resolve_symbol<G: SymbolGraph>(
       return resolution;
     } else {
       // The dependency isn't an asset in the graph that the symbol can be followed into: it's
-      // external, or a linker generates it. Preserve the re-export, and read the symbol from this
+      // external, or its resolver generates it. Preserve the re-export, and read the symbol from this
       // module at runtime, so importers keep their dependency on it even without side effects.
       graph.mark_indirect_requested(asset_node_index, indirect_index);
       return SymbolResolution::Runtime { asset_index, name };

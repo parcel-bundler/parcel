@@ -242,7 +242,13 @@ export type BundleBehavior = 'inline' | 'isolated';
  *       importer never loads it, and no linker is asked about it. E.g. to include a browser
  *       module's server functions in the server's build, with `env`.
  */
-export type ImportType = 'javascript' | 'stylesheet' | 'url' | 'text' | 'bytes' | 'none';
+export type ImportType =
+  | 'javascript'
+  | 'stylesheet'
+  | 'url'
+  | 'text'
+  | 'bytes'
+  | 'none';
 
 /** The package.json "exports" and "imports" conditions supported by Parcel. */
 export type PackageCondition =
@@ -777,22 +783,22 @@ export type ResolvedFile =
       readonly sideEffects: boolean;
       readonly isExternal?: undefined;
       readonly isExcluded?: undefined;
-      readonly isLinked?: undefined;
+      readonly generate?: undefined;
     }
   | {
       readonly isExternal: true;
       readonly filePath?: undefined;
       readonly isExcluded?: undefined;
-      readonly isLinked?: undefined;
+      readonly generate?: undefined;
     }
   | {
       readonly isExcluded: true;
       readonly filePath?: undefined;
       readonly isExternal?: undefined;
-      readonly isLinked?: undefined;
+      readonly generate?: undefined;
     }
   | {
-      readonly isLinked: true;
+      readonly generate: true;
       readonly filePath?: undefined;
       readonly isExternal?: undefined;
       readonly isExcluded?: undefined;
@@ -850,10 +856,10 @@ export type ResolveResult = {
   readonly isExternal?: boolean | null;
 
   /**
-   * Whether a linker generates the module once the bundle graph is complete (see
-   * `Linker.generate`), e.g. one listing assets a framework found in it. There's no file.
+   * Whether this resolver generates the module once the bundle graph is complete, with its
+   * `generate` method, e.g. one listing assets a framework found in it. There's no file.
    */
-  readonly isLinked?: boolean | null;
+  readonly generate?: boolean | null;
 
   /** Corresponds to Asset's <code>sideEffects</code>. */
   readonly sideEffects?: boolean | null;
@@ -884,6 +890,19 @@ export type Resolver<ConfigType> = {
     config: ConfigType;
     options: PluginOptions;
   }): Async<ResolveResult | null | undefined>;
+
+  /**
+   * Returns the module `importer` sees for `dependency`, which this resolver resolved with
+   * `generate: true`, generated from the complete bundle graph. Called after bundling, before
+   * packaging, once for each dependency resolved that way.
+   */
+  generate?(args: {
+    dependency: Dependency;
+    importer: Asset;
+    bundleGraph: BundleGraph;
+    config: ConfigType;
+    options: PluginOptions;
+  }): GeneratedModule;
 };
 
 /**
@@ -905,15 +924,15 @@ export type Namer<ConfigType> = {
 };
 
 /**
- * A module a linker generates.
+ * A module a linker, or a resolver's `generate` method, generates from the bundle graph.
  * @section linker
  */
-export type LinkResult = {
+export type GeneratedModule = {
   /** The module's code, created with the `code` tag. */
-  readonly code: import('./link').LinkedCode;
+  readonly code: import('./link').GeneratedCode;
   /**
    * The module's id in the output. It must be unique and stable between builds. Defaults to one
-   * derived from the linker, and the dependency or bundle it was generated for.
+   * derived from the plugin, and the dependency or bundle it was generated for.
    */
   readonly id?: string;
 };
@@ -941,20 +960,7 @@ export type Linker<ConfigType> = {
     bundleGraph: BundleGraph;
     config: ConfigType;
     options: PluginOptions;
-  }): LinkResult | null | undefined;
-
-  /**
-   * Returns the module `importer` sees for `dependency`, which a resolver resolved as linked
-   * (`isLinked`), generated from the bundle graph, or nullish to leave it to the next linker. It's
-   * an error if no linker generates it.
-   */
-  generate?(args: {
-    dependency: Dependency;
-    importer: Asset;
-    bundleGraph: BundleGraph;
-    config: ConfigType;
-    options: PluginOptions;
-  }): LinkResult | null | undefined;
+  }): GeneratedModule | null | undefined;
 
   /** Returns a module that runs when `bundle` starts, before its entries, or nullish. */
   linkEntry?(args: {
@@ -962,7 +968,7 @@ export type Linker<ConfigType> = {
     bundleGraph: BundleGraph;
     config: ConfigType;
     options: PluginOptions;
-  }): LinkResult | null | undefined;
+  }): GeneratedModule | null | undefined;
 };
 
 /**

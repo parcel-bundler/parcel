@@ -1,16 +1,18 @@
-//! Linker plugins: the modules they generate, and how their code crosses the ABI.
+//! Modules plugins generate from the bundle graph, as linkers or resolvers, and how their code
+//! crosses the ABI.
 //!
-//! A linker's code refers to assets and bundles whose final ids and names Parcel only knows when it
+//! Their code refers to assets and bundles whose final ids and names Parcel only knows when it
 //! packages the importer. So the code isn't a string with placeholders in it: it is a sequence of
-//! parts, text and references, encoded into a `Buffer` (see `LinkResult::code`). Every part says
+//! parts, text and references, encoded into a `Buffer` (see `GeneratedModule::code`). Every part says
 //! what it is and how long it is, so nothing is ever searched for in the text.
 
 use std::hash::{Hash, Hasher};
 
 use parcel_core::{
-  AssetIndex as CoreAssetIndex, BundleGraph as CoreBundleGraph, Diagnostic as CoreDiagnostic,
-  DiagnosticList, GenerateDependency as CoreGenerateDependency, LinkCode,
-  LinkDependency as CoreLinkDependency, LinkedCode, LinkedModule, ParcelOptions,
+  AssetIndex as CoreAssetIndex, BundleGraph as CoreBundleGraph, CodePart,
+  Diagnostic as CoreDiagnostic, DiagnosticList, GenerateDependency as CoreGenerateDependency,
+  GeneratedCode, GeneratedFor, GeneratedModule as CoreGeneratedModule,
+  LinkDependency as CoreLinkDependency, ParcelOptions,
 };
 
 use crate::{
@@ -19,25 +21,26 @@ use crate::{
 };
 
 /// A run of UTF-8 text: a `uint32_t` byte length, then the bytes.
-pub const PARCEL_LINK_CODE_TEXT: u8 = 0;
-/// An expression for an asset's exports: a `uint32_t` asset index. Parcel makes sure the asset
-/// is loaded, and evaluated if it uses top-level await, before the module runs.
-pub const PARCEL_LINK_CODE_REQUIRE: u8 = 1;
+pub const PARCEL_CODE_TEXT: u8 = 0;
+/// An expression for an asset's exports: a `uint32_t` asset index. Parcel makes sure the asset's
+/// bundle is loaded before the module runs. An asset that uses top-level await is evaluated first
+/// too, but only a module that replaces a static import can require one.
+pub const PARCEL_CODE_REQUIRE: u8 = 1;
 /// A string literal of an asset's id, which it keeps in the output: a `uint32_t` asset index.
-pub const PARCEL_LINK_CODE_ASSET_ID: u8 = 2;
+pub const PARCEL_CODE_ASSET_ID: u8 = 2;
 /// A string literal of a bundle's final name, relative to its target's dist directory: a
 /// `uint64_t` bundle index.
-pub const PARCEL_LINK_CODE_BUNDLE_NAME: u8 = 3;
+pub const PARCEL_CODE_BUNDLE_NAME: u8 = 3;
 /// A string literal of a bundle's final URL: a `uint64_t` bundle index.
-pub const PARCEL_LINK_CODE_BUNDLE_URL: u8 = 4;
+pub const PARCEL_CODE_BUNDLE_URL: u8 = 4;
 /// An object literal mapping the stable keys of the bundles whose final names differ from them
 /// to their final names: a `uint32_t` count, then that many `uint64_t` bundle indices.
-pub const PARCEL_LINK_CODE_IMPORT_MAP: u8 = 5;
-/// Starts a string literal of the parts up to the matching `PARCEL_LINK_CODE_QUOTE_END`, once the
+pub const PARCEL_CODE_IMPORT_MAP: u8 = 5;
+/// Starts a string literal of the parts up to the matching `PARCEL_CODE_QUOTE_END`, once the
 /// ids and names they refer to are filled in. Quotes may nest.
-pub const PARCEL_LINK_CODE_QUOTE_START: u8 = 6;
-/// Ends the string literal the last unmatched `PARCEL_LINK_CODE_QUOTE_START` started.
-pub const PARCEL_LINK_CODE_QUOTE_END: u8 = 7;
+pub const PARCEL_CODE_QUOTE_START: u8 = 6;
+/// Ends the string literal the last unmatched `PARCEL_CODE_QUOTE_START` started.
+pub const PARCEL_CODE_QUOTE_END: u8 = 7;
 
 /// The dependency `parcel_plugin_link()` links, and what it resolved to. Parcel allocates it and
 /// sets `size`. Check fields after the first layout with `PARCEL_HAS_FIELD()`.
@@ -62,8 +65,8 @@ impl_extensible!(
   min_size = std::mem::offset_of!(LinkDependency, bundle) + size_of::<BundleIndex>()
 );
 
-/// The dependency `parcel_plugin_generate()` generates a module for: one a resolver resolved as
-/// linked (`PARCEL_RESOLUTION_LINKED`), which has no target. Parcel allocates it and sets `size`.
+/// The dependency `parcel_plugin_generate()` generates a module for: one the plugin
+/// resolved with `PARCEL_RESOLUTION_GENERATED`, which has no target. Parcel allocates it and sets `size`.
 /// Check fields after the first layout with `PARCEL_HAS_FIELD()`.
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -81,47 +84,47 @@ impl_extensible!(
   min_size = std::mem::offset_of!(GenerateDependency, dependency_index) + size_of::<usize>()
 );
 
-/// The module a linker generated, filled in by `parcel_plugin_link()` or
-/// `parcel_plugin_link_entry()`. Parcel zero-initializes it, apart from `size`, so leaving it
-/// alone links nothing.
+/// A module a plugin generated, filled in by `parcel_plugin_link()`, `parcel_plugin_link_entry()`
+/// or `parcel_plugin_generate()`. Parcel zero-initializes it, apart from `size`, so leaving it
+/// alone generates nothing.
 #[repr(C)]
-pub struct LinkResult {
-  /// `sizeof(LinkResult)` as Parcel was built. Always the first member.
+pub struct GeneratedModule {
+  /// `sizeof(GeneratedModule)` as Parcel was built. Always the first member.
   pub size: usize,
-  /// Whether the linker generated a module. When false, everything else is ignored, and the
-  /// dependency is left to the next linker.
-  pub linked: bool,
+  /// Whether the plugin generated a module. When false, everything else is ignored, and a linker
+  /// leaves the dependency to the next one.
+  pub generated: bool,
   /// The module's code, in CommonJS form, as a sequence of parts written with
-  /// `parcel_buffer_write()`. Each part is a `PARCEL_LINK_CODE_*` byte followed by its payload, with
+  /// `parcel_buffer_write()`. Each part is a `PARCEL_CODE_*` byte followed by its payload, with
   /// integers in little-endian byte order.
   pub code: Buffer,
   /// The module's id in the output, which must be unique and stable between builds. Leave empty
-  /// for one Parcel derives from the linker and what the module was generated for.
+  /// for one Parcel derives from the plugin and what the module was generated for.
   pub id: Buffer,
 }
 
 impl_extensible!(
-  LinkResult,
-  min_size = std::mem::offset_of!(LinkResult, id) + size_of::<Buffer>()
+  GeneratedModule,
+  min_size = std::mem::offset_of!(GeneratedModule, id) + size_of::<Buffer>()
 );
 
-impl Drop for LinkResult {
+impl Drop for GeneratedModule {
   fn drop(&mut self) {
     parcel_buffer_free(&mut self.code);
     parcel_buffer_free(&mut self.id);
   }
 }
 
-/// Decodes a linker's code, checking that every asset and bundle it refers to is in a graph with
+/// Decodes a generated module's code, checking that every asset and bundle it refers to is in a graph with
 /// `asset_count` assets and `bundle_count` bundles.
 fn decode_code(
   bytes: &[u8],
   asset_count: usize,
   bundle_count: usize,
-) -> Result<LinkedCode, String> {
+) -> Result<GeneratedCode, String> {
   let mut reader = Reader { bytes, offset: 0 };
   // The code being built, and those the open quotes will contain.
-  let mut stack = vec![LinkedCode::default()];
+  let mut stack = vec![GeneratedCode::default()];
   while !reader.done() {
     let kind = reader.u8()?;
     let asset = |reader: &mut Reader| -> Result<CoreAssetIndex, String> {
@@ -143,35 +146,35 @@ fn decode_code(
       }
     };
     let part = match kind {
-      PARCEL_LINK_CODE_TEXT => {
+      PARCEL_CODE_TEXT => {
         let len = reader.u32()? as usize;
         let text = std::str::from_utf8(reader.bytes(len)?)
           .map_err(|_| "contains text that isn't valid UTF-8".to_owned())?;
-        LinkCode::Text(text.to_owned())
+        CodePart::Text(text.to_owned())
       }
-      PARCEL_LINK_CODE_REQUIRE => LinkCode::Require(asset(&mut reader)?),
-      PARCEL_LINK_CODE_ASSET_ID => LinkCode::AssetId(asset(&mut reader)?),
-      PARCEL_LINK_CODE_BUNDLE_NAME => LinkCode::BundleName(bundle(&mut reader)?),
-      PARCEL_LINK_CODE_BUNDLE_URL => LinkCode::BundleUrl(bundle(&mut reader)?),
-      PARCEL_LINK_CODE_IMPORT_MAP => {
+      PARCEL_CODE_REQUIRE => CodePart::Require(asset(&mut reader)?),
+      PARCEL_CODE_ASSET_ID => CodePart::AssetId(asset(&mut reader)?),
+      PARCEL_CODE_BUNDLE_NAME => CodePart::BundleName(bundle(&mut reader)?),
+      PARCEL_CODE_BUNDLE_URL => CodePart::BundleUrl(bundle(&mut reader)?),
+      PARCEL_CODE_IMPORT_MAP => {
         let count = reader.u32()?;
         let bundles = (0..count)
           .map(|_| bundle(&mut reader))
           .collect::<Result<Vec<_>, _>>()?;
-        LinkCode::ImportMap {
+        CodePart::ImportMap {
           bundles: bundles.into(),
           omit_empty_after: None,
         }
       }
-      PARCEL_LINK_CODE_QUOTE_START => {
-        stack.push(LinkedCode::default());
+      PARCEL_CODE_QUOTE_START => {
+        stack.push(GeneratedCode::default());
         continue;
       }
-      PARCEL_LINK_CODE_QUOTE_END => {
+      PARCEL_CODE_QUOTE_END => {
         if stack.len() < 2 {
           return Err("ends a quote it never started".to_owned());
         }
-        LinkCode::Quoted(stack.pop().unwrap())
+        CodePart::Quoted(stack.pop().unwrap())
       }
       kind => {
         return Err(format!(
@@ -222,21 +225,22 @@ impl<'a> Reader<'a> {
 }
 
 impl CPlugin {
-  /// A prefix for the ids of the modules this linker generates, so two linkers' ids can't collide.
+  /// A prefix for the ids of the modules this plugin generates, so two plugins' ids can't collide.
   fn link_id_prefix(&self) -> String {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     self.origin.hash(&mut hasher);
     format!("l{:06x}", hasher.finish() & 0xffffff)
   }
 
-  /// Reads what `parcel_plugin_link()` or `parcel_plugin_link_entry()` wrote into `result`.
-  fn linked_module(
+  /// Reads what an entry point that generates a module wrote into `result`.
+  fn generated_module(
     &self,
-    result: &LinkResult,
+    result: &GeneratedModule,
     graph: &CoreBundleGraph,
+    generated_for: GeneratedFor,
     default_id: impl FnOnce() -> String,
-  ) -> Result<Option<LinkedModule>, DiagnosticList> {
-    if !result.linked {
+  ) -> Result<Option<CoreGeneratedModule>, DiagnosticList> {
+    if !result.generated {
       return Ok(None);
     }
     let error = |message: String| -> DiagnosticList {
@@ -252,13 +256,13 @@ impl CPlugin {
       unsafe { std::slice::from_raw_parts(result.code.data, result.code.len) }
     };
     let code = decode_code(bytes, graph.asset_graph.assets.len(), graph.bundles.len())
-      .map_err(|message| error(format!("The code {} linked {message}.", self.origin)))?;
+      .map_err(|message| error(format!("The code {} generated {message}.", self.origin)))?;
     let id = if result.id.data.is_null() || result.id.len == 0 {
       default_id()
     } else {
       let bytes = unsafe { std::slice::from_raw_parts(result.id.data, result.id.len) };
       if result.id.is_utf8 {
-        unsafe { trusted_str(bytes, "A linker's module id") }.to_owned()
+        unsafe { trusted_str(bytes, "A generated module's id") }.to_owned()
       } else {
         std::str::from_utf8(bytes)
           .map_err(|_| {
@@ -270,7 +274,56 @@ impl CPlugin {
           .to_owned()
       }
     };
-    Ok(Some(LinkedModule::from_code(id, code, graph)))
+    Ok(Some(CoreGeneratedModule::from_code(
+      id,
+      code,
+      generated_for,
+      graph,
+    )))
+  }
+
+  /// `Resolver::generate`, for a plugin configured as a resolver.
+  pub(crate) fn generate_module(
+    &self,
+    dependency: &CoreGenerateDependency,
+    bundle_graph: &CoreBundleGraph,
+    options: &ParcelOptions,
+  ) -> Result<Option<CoreGeneratedModule>, DiagnosticList> {
+    let Some(generate) = self.entry_points.generate else {
+      return Ok(None);
+    };
+    let context = OptionsContext::new(options);
+    let raw = GenerateDependency {
+      size: size_of::<GenerateDependency>(),
+      importer: dependency.importer_index.0,
+      dependency_index: dependency.dependency_index,
+    };
+    let mut result = GeneratedModule::default();
+    let mut diagnostic = context.out_param();
+    generate(
+      bundle_graph as *const CoreBundleGraph as BundleGraph,
+      &raw,
+      context.handle(),
+      &mut result,
+      self.state,
+      &mut diagnostic,
+    );
+    if let Some(diagnostics) = self.read_diagnostic(&mut diagnostic, &context) {
+      return Err(diagnostics);
+    }
+    self.generated_module(
+      &result,
+      bundle_graph,
+      GeneratedFor::Importer(dependency.importer_index),
+      || {
+        format!(
+          "{}_{}_{}",
+          self.link_id_prefix(),
+          bundle_graph.asset_id(dependency.importer_index),
+          dependency.dependency_index
+        )
+      },
+    )
   }
 }
 
@@ -280,7 +333,7 @@ impl parcel_core::Linker for CPlugin {
     dependency: &CoreLinkDependency,
     bundle_graph: &CoreBundleGraph,
     options: &ParcelOptions,
-  ) -> Result<Option<LinkedModule>, DiagnosticList> {
+  ) -> Result<Option<CoreGeneratedModule>, DiagnosticList> {
     let Some(link) = self.entry_points.link else {
       return Ok(None);
     };
@@ -294,7 +347,7 @@ impl parcel_core::Linker for CPlugin {
         .bundle_index
         .map_or(crate::PARCEL_INVALID_BUNDLE_INDEX, |index| index as usize),
     };
-    let mut result = LinkResult::default();
+    let mut result = GeneratedModule::default();
     let mut diagnostic = context.out_param();
     link(
       bundle_graph as *const CoreBundleGraph as BundleGraph,
@@ -307,52 +360,19 @@ impl parcel_core::Linker for CPlugin {
     if let Some(diagnostics) = self.read_diagnostic(&mut diagnostic, &context) {
       return Err(diagnostics);
     }
-    self.linked_module(&result, bundle_graph, || {
-      format!(
-        "{}_{}_{}",
-        self.link_id_prefix(),
-        bundle_graph.asset_id(dependency.importer_index),
-        dependency.dependency_index
-      )
-    })
-  }
-
-  fn generate(
-    &self,
-    dependency: &CoreGenerateDependency,
-    bundle_graph: &CoreBundleGraph,
-    options: &ParcelOptions,
-  ) -> Result<Option<LinkedModule>, DiagnosticList> {
-    let Some(generate) = self.entry_points.generate else {
-      return Ok(None);
-    };
-    let context = OptionsContext::new(options);
-    let raw = GenerateDependency {
-      size: size_of::<GenerateDependency>(),
-      importer: dependency.importer_index.0,
-      dependency_index: dependency.dependency_index,
-    };
-    let mut result = LinkResult::default();
-    let mut diagnostic = context.out_param();
-    generate(
-      bundle_graph as *const CoreBundleGraph as BundleGraph,
-      &raw,
-      context.handle(),
-      &mut result,
-      self.state,
-      &mut diagnostic,
-    );
-    if let Some(diagnostics) = self.read_diagnostic(&mut diagnostic, &context) {
-      return Err(diagnostics);
-    }
-    self.linked_module(&result, bundle_graph, || {
-      format!(
-        "{}_{}_{}",
-        self.link_id_prefix(),
-        bundle_graph.asset_id(dependency.importer_index),
-        dependency.dependency_index
-      )
-    })
+    self.generated_module(
+      &result,
+      bundle_graph,
+      GeneratedFor::Importer(dependency.importer_index),
+      || {
+        format!(
+          "{}_{}_{}",
+          self.link_id_prefix(),
+          bundle_graph.asset_id(dependency.importer_index),
+          dependency.dependency_index
+        )
+      },
+    )
   }
 
   fn link_entry(
@@ -360,12 +380,12 @@ impl parcel_core::Linker for CPlugin {
     bundle_index: usize,
     bundle_graph: &CoreBundleGraph,
     options: &ParcelOptions,
-  ) -> Result<Option<LinkedModule>, DiagnosticList> {
+  ) -> Result<Option<CoreGeneratedModule>, DiagnosticList> {
     let Some(link_entry) = self.entry_points.link_entry else {
       return Ok(None);
     };
     let context = OptionsContext::new(options);
-    let mut result = LinkResult::default();
+    let mut result = GeneratedModule::default();
     let mut diagnostic = context.out_param();
     link_entry(
       bundle_graph as *const CoreBundleGraph as BundleGraph,
@@ -378,13 +398,18 @@ impl parcel_core::Linker for CPlugin {
     if let Some(diagnostics) = self.read_diagnostic(&mut diagnostic, &context) {
       return Err(diagnostics);
     }
-    self.linked_module(&result, bundle_graph, || {
-      format!(
-        "{}_e{:x}",
-        self.link_id_prefix(),
-        bundle_graph.bundles[bundle_index].id
-      )
-    })
+    self.generated_module(
+      &result,
+      bundle_graph,
+      GeneratedFor::Bundle(bundle_index),
+      || {
+        format!(
+          "{}_e{:x}",
+          self.link_id_prefix(),
+          bundle_graph.bundles[bundle_index].id
+        )
+      },
+    )
   }
 }
 
@@ -393,7 +418,7 @@ mod tests {
   use super::*;
 
   fn text(text: &str) -> Vec<u8> {
-    let mut bytes = vec![PARCEL_LINK_CODE_TEXT];
+    let mut bytes = vec![PARCEL_CODE_TEXT];
     bytes.extend_from_slice(&(text.len() as u32).to_le_bytes());
     bytes.extend_from_slice(text.as_bytes());
     bytes
@@ -415,44 +440,44 @@ mod tests {
   fn decodes_parts_and_nested_quotes() {
     let bytes = [
       text("let a="),
-      asset(PARCEL_LINK_CODE_REQUIRE, 1),
+      asset(PARCEL_CODE_REQUIRE, 1),
       text(";x("),
-      vec![PARCEL_LINK_CODE_QUOTE_START],
+      vec![PARCEL_CODE_QUOTE_START],
       text("<a href="),
-      bundle(PARCEL_LINK_CODE_BUNDLE_URL, 2),
-      vec![PARCEL_LINK_CODE_QUOTE_START],
-      asset(PARCEL_LINK_CODE_ASSET_ID, 0),
-      vec![PARCEL_LINK_CODE_QUOTE_END],
-      vec![PARCEL_LINK_CODE_QUOTE_END],
+      bundle(PARCEL_CODE_BUNDLE_URL, 2),
+      vec![PARCEL_CODE_QUOTE_START],
+      asset(PARCEL_CODE_ASSET_ID, 0),
+      vec![PARCEL_CODE_QUOTE_END],
+      vec![PARCEL_CODE_QUOTE_END],
       text(");"),
     ]
     .concat();
     let code = decode_code(&bytes, 2, 3).unwrap();
-    let mut inner = LinkedCode::default();
-    inner.push(LinkCode::AssetId(CoreAssetIndex(0)));
-    let mut quoted = LinkedCode::default();
+    let mut inner = GeneratedCode::default();
+    inner.push(CodePart::AssetId(CoreAssetIndex(0)));
+    let mut quoted = GeneratedCode::default();
     quoted.push_str("<a href=");
-    quoted.push(LinkCode::BundleUrl(2));
-    quoted.push(LinkCode::Quoted(inner));
-    let mut expected = LinkedCode::default();
+    quoted.push(CodePart::BundleUrl(2));
+    quoted.push(CodePart::Quoted(inner));
+    let mut expected = GeneratedCode::default();
     expected.push_str("let a=");
-    expected.push(LinkCode::Require(CoreAssetIndex(1)));
+    expected.push(CodePart::Require(CoreAssetIndex(1)));
     expected.push_str(";x(");
-    expected.push(LinkCode::Quoted(quoted));
+    expected.push(CodePart::Quoted(quoted));
     expected.push_str(");");
     assert_eq!(code, expected);
   }
 
   #[test]
   fn decodes_import_maps() {
-    let mut bytes = vec![PARCEL_LINK_CODE_IMPORT_MAP];
+    let mut bytes = vec![PARCEL_CODE_IMPORT_MAP];
     bytes.extend_from_slice(&2u32.to_le_bytes());
     bytes.extend_from_slice(&0u64.to_le_bytes());
     bytes.extend_from_slice(&1u64.to_le_bytes());
     let code = decode_code(&bytes, 0, 2).unwrap();
     assert_eq!(
       code.parts(),
-      &[LinkCode::ImportMap {
+      &[CodePart::ImportMap {
         bundles: [0, 1].into(),
         omit_empty_after: None
       }]
@@ -464,12 +489,12 @@ mod tests {
     let cases: [(&str, Vec<u8>, &str); 7] = [
       (
         "out of range asset",
-        asset(PARCEL_LINK_CODE_REQUIRE, 5),
+        asset(PARCEL_CODE_REQUIRE, 5),
         "asset 5",
       ),
       (
         "out of range bundle",
-        bundle(PARCEL_LINK_CODE_BUNDLE_NAME, 9),
+        bundle(PARCEL_CODE_BUNDLE_NAME, 9),
         "bundle 9",
       ),
       (
@@ -479,17 +504,17 @@ mod tests {
       ),
       (
         "truncated index",
-        vec![PARCEL_LINK_CODE_ASSET_ID, 0],
+        vec![PARCEL_CODE_ASSET_ID, 0],
         "middle of a part",
       ),
       (
         "unbalanced quote",
-        vec![PARCEL_LINK_CODE_QUOTE_START],
+        vec![PARCEL_CODE_QUOTE_START],
         "never ends",
       ),
       (
         "stray quote end",
-        vec![PARCEL_LINK_CODE_QUOTE_END],
+        vec![PARCEL_CODE_QUOTE_END],
         "never started",
       ),
       ("unknown kind", vec![200], "kind 200"),
@@ -498,7 +523,7 @@ mod tests {
       let error = decode_code(&bytes, 2, 2).expect_err(name);
       assert!(error.contains(message), "{name}: {error}");
     }
-    let mut invalid_utf8 = vec![PARCEL_LINK_CODE_TEXT];
+    let mut invalid_utf8 = vec![PARCEL_CODE_TEXT];
     invalid_utf8.extend_from_slice(&1u32.to_le_bytes());
     invalid_utf8.push(0xff);
     assert!(

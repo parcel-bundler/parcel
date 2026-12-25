@@ -9,29 +9,33 @@ import (
 	"testing"
 )
 
-type linker func(*LinkDependency) (*LinkResult, error)
+type linker func(*LinkDependency) (*GeneratedModule, error)
 
-func (l linker) Link(_ *BundleGraph, dependency *LinkDependency, _ *Options) (*LinkResult, error) {
+func (l linker) Link(_ *BundleGraph, dependency *LinkDependency, _ *Options) (*GeneratedModule, error) {
 	return l(dependency)
 }
 
-type generator func(*GenerateDependency) (*LinkResult, error)
+type generator func(*GenerateDependency) (*GeneratedModule, error)
 
-func (g generator) Generate(_ *BundleGraph, dependency *GenerateDependency, _ *Options) (*LinkResult, error) {
+func (generator) Resolve(*Dependency, string, string, *Options) (ResolveResult, error) {
+	return Generated(), nil
+}
+
+func (g generator) Generate(_ *BundleGraph, dependency *GenerateDependency, _ *Options) (*GeneratedModule, error) {
 	return g(dependency)
 }
 
-type entryLinker func(BundleIndex) (*LinkResult, error)
+type entryLinker func(BundleIndex) (*GeneratedModule, error)
 
-func (l entryLinker) LinkEntry(_ *BundleGraph, bundle BundleIndex, _ *Options) (*LinkResult, error) {
+func (l entryLinker) LinkEntry(_ *BundleGraph, bundle BundleIndex, _ *Options) (*GeneratedModule, error) {
 	return l(bundle)
 }
 
 // module returns the result of a linker that generates code with an ID.
-func module(code, id string) *LinkResult {
-	var linked LinkedCode
+func module(code, id string) *GeneratedModule {
+	var linked GeneratedCode
 	linked.WriteString(code)
-	return &LinkResult{Code: &linked, ID: id}
+	return &GeneratedModule{Code: &linked, ID: id}
 }
 
 // text is the encoded part for a short run of text.
@@ -44,42 +48,42 @@ func TestLinkersGenerateModules(t *testing.T) {
 			outcome  linkOutcome
 			expected linkOutcome
 		}{
-			{"Link", callLink(linker(func(d *LinkDependency) (*LinkResult, error) {
+			{"Link", callLink(linker(func(d *LinkDependency) (*GeneratedModule, error) {
 				if *d != (LinkDependency{Importer: 1, DependencyIndex: 4, Target: 2, Bundle: 3}) {
 					t.Errorf("unexpected dependency %+v", *d)
 				}
 				return module("a", "id"), nil
 			}), linkDependencySize, 3), linkOutcome{linked: true, code: text("a"), id: "id"}},
-			{"Link in the same bundle", callLink(linker(func(d *LinkDependency) (*LinkResult, error) {
+			{"Link in the same bundle", callLink(linker(func(d *LinkDependency) (*GeneratedModule, error) {
 				if d.Bundle != InvalidBundleIndex {
 					t.Errorf("unexpected bundle %d", d.Bundle)
 				}
 				return module("a", ""), nil
 			}), linkDependencySize, noBundle), linkOutcome{linked: true, code: text("a")}},
-			{"Generate", callGenerate(generator(func(d *GenerateDependency) (*LinkResult, error) {
+			{"Generate", callGenerate(generator(func(d *GenerateDependency) (*GeneratedModule, error) {
 				if *d != (GenerateDependency{Importer: 1, DependencyIndex: 4}) {
 					t.Errorf("unexpected dependency %+v", *d)
 				}
 				return module("b", "id"), nil
 			}), generateDependencySize), linkOutcome{linked: true, code: text("b"), id: "id"}},
-			{"LinkEntry", callLinkEntry(entryLinker(func(bundle BundleIndex) (*LinkResult, error) {
+			{"LinkEntry", callLinkEntry(entryLinker(func(bundle BundleIndex) (*GeneratedModule, error) {
 				return module(fmt.Sprint(bundle), ""), nil
 			}), 7), linkOutcome{linked: true, code: text("7")}},
 
 			// An empty module is a module.
-			{"an empty module", callLink(linker(func(*LinkDependency) (*LinkResult, error) {
-				return &LinkResult{}, nil
+			{"an empty module", callLink(linker(func(*LinkDependency) (*GeneratedModule, error) {
+				return &GeneratedModule{}, nil
 			}), linkDependencySize, 3), linkOutcome{linked: true}},
 
 			// Left to the next linker.
-			{"nil from Link", callLink(linker(func(*LinkDependency) (*LinkResult, error) { return nil, nil }), linkDependencySize, 3), linkOutcome{}},
-			{"nil from Generate", callGenerate(generator(func(*GenerateDependency) (*LinkResult, error) { return nil, nil }), generateDependencySize), linkOutcome{}},
-			{"nil from LinkEntry", callLinkEntry(entryLinker(func(BundleIndex) (*LinkResult, error) { return nil, nil }), 0), linkOutcome{}},
+			{"nil from Link", callLink(linker(func(*LinkDependency) (*GeneratedModule, error) { return nil, nil }), linkDependencySize, 3), linkOutcome{}},
+			{"nil from Generate", callGenerate(generator(func(*GenerateDependency) (*GeneratedModule, error) { return nil, nil }), generateDependencySize), linkOutcome{}},
+			{"nil from LinkEntry", callLinkEntry(entryLinker(func(BundleIndex) (*GeneratedModule, error) { return nil, nil }), 0), linkOutcome{}},
 
 			// Parcel calls every linker for each kind of module, so one that doesn't
 			// generate a kind is skipped.
 			{"Link on an entry linker", callLink(entryLinker(nil), linkDependencySize, 3), linkOutcome{}},
-			{"Generate on a linker", callGenerate(linker(nil), generateDependencySize), linkOutcome{}},
+			{"Generate on a linker", callGenerate(linker(nil), generateDependencySize), linkOutcome{message: "plugin does not implement Generate, so it cannot be used in that role"}},
 			{"LinkEntry on a linker", callLinkEntry(linker(nil), 0), linkOutcome{}},
 
 			// Too small to be any version of the struct, so nothing in it can be read.
@@ -105,14 +109,14 @@ func TestLinkerFailures(t *testing.T) {
 			outcome  linkOutcome
 			expected string
 		}{
-			{"Link", callLink(linker(func(*LinkDependency) (*LinkResult, error) { return module("a", "b"), failed }), linkDependencySize, 3), "no link"},
-			{"Generate", callGenerate(generator(func(*GenerateDependency) (*LinkResult, error) { return module("a", "b"), failed }), generateDependencySize), "no link"},
-			{"LinkEntry", callLinkEntry(entryLinker(func(BundleIndex) (*LinkResult, error) { return module("a", "b"), failed }), 0), "no link"},
+			{"Link", callLink(linker(func(*LinkDependency) (*GeneratedModule, error) { return module("a", "b"), failed }), linkDependencySize, 3), "no link"},
+			{"Generate", callGenerate(generator(func(*GenerateDependency) (*GeneratedModule, error) { return module("a", "b"), failed }), generateDependencySize), "no link"},
+			{"LinkEntry", callLinkEntry(entryLinker(func(BundleIndex) (*GeneratedModule, error) { return module("a", "b"), failed }), 0), "no link"},
 			{"a panic in Link", callLink(&panickingPlugin{}, linkDependencySize, 3), "plugin panicked in link: link panic"},
 			{"a panic in Generate", callGenerate(&panickingPlugin{}, generateDependencySize), "plugin panicked in generate: generate panic"},
 			{"a panic in LinkEntry", callLinkEntry(&panickingPlugin{}, 0), "plugin panicked in link_entry: link entry panic"},
 			{"Link on no linker", callLink(onlyTransformer{}, linkDependencySize, 3), "cannot be used as a linker"},
-			{"Generate on no linker", callGenerate(onlyTransformer{}, generateDependencySize), "cannot be used as a linker"},
+			{"Generate on no linker", callGenerate(onlyTransformer{}, generateDependencySize), "does not implement Generate"},
 			{"LinkEntry on no linker", callLinkEntry(onlyTransformer{}, 0), "cannot be used as a linker"},
 		} {
 			message := test.outcome.message
@@ -129,20 +133,20 @@ func TestLinkerFailures(t *testing.T) {
 
 // Every new role is one a factory may return on its own.
 func TestLinkersAreRoles(t *testing.T) {
-	for _, plugin := range []any{linker(nil), generator(nil), entryLinker(nil)} {
+	for _, plugin := range []any{linker(nil), entryLinker(nil)} {
 		if !hasRole(plugin) {
 			t.Errorf("%T has no role", plugin)
 		}
 	}
 }
 
-func TestLinkedCodeEncodesParts(t *testing.T) {
-	var quoted LinkedCode
+func TestGeneratedCodeEncodesParts(t *testing.T) {
+	var quoted GeneratedCode
 	quoted.WriteString("<")
 	quoted.WriteBundleURL(2)
 	quoted.WriteString(">")
 
-	var code LinkedCode
+	var code GeneratedCode
 	code.WriteString("a")
 	fmt.Fprintf(&code, "=%d", 1)
 	code.WriteRequire(0x01020304)
@@ -171,7 +175,7 @@ func TestLinkedCodeEncodesParts(t *testing.T) {
 		t.Errorf("unexpected code %q", got)
 	}
 
-	var self LinkedCode
+	var self GeneratedCode
 	self.WriteString("s")
 	self.WriteQuoted(&self)
 	self.WriteCode(&self)

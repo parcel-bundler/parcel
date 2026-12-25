@@ -299,18 +299,10 @@ pub struct ParcelApi {
     asset: AssetIndex,
     cursor: *mut u64,
   ) -> bool,
-  pub bundle_graph_get_next_used_export: unsafe extern "C" fn(
-    buf: *mut Buffer,
-    bundle_graph: BundleGraph,
-    asset: AssetIndex,
-    cursor: *mut u64,
-  ) -> bool,
-  pub bundle_graph_get_next_referenced_bundle: unsafe extern "C" fn(
-    referenced: *mut BundleIndex,
-    bundle_graph: BundleGraph,
-    bundle: BundleIndex,
-    cursor: *mut u64,
-  ) -> bool,
+  pub bundle_graph_get_used_exports:
+    unsafe extern "C" fn(buf: *mut Buffer, bundle_graph: BundleGraph, asset: AssetIndex) -> bool,
+  pub bundle_graph_get_referenced_bundles:
+    unsafe extern "C" fn(buf: *mut Buffer, bundle_graph: BundleGraph, bundle: BundleIndex) -> bool,
   pub fs_glob: unsafe extern "C" fn(
     buf: *mut Buffer,
     options: Options,
@@ -423,8 +415,8 @@ pub static PARCEL_API: ParcelApi = ParcelApi {
   diagnostics_add_code_highlight: parcel_diagnostics_add_code_highlight,
   diagnostics_add_hint: parcel_diagnostics_add_hint,
   bundle_graph_get_next_resolved_dependency: parcel_bundle_graph_get_next_resolved_dependency,
-  bundle_graph_get_next_used_export: parcel_bundle_graph_get_next_used_export,
-  bundle_graph_get_next_referenced_bundle: parcel_bundle_graph_get_next_referenced_bundle,
+  bundle_graph_get_used_exports: parcel_bundle_graph_get_used_exports,
+  bundle_graph_get_referenced_bundles: parcel_bundle_graph_get_referenced_bundles,
   fs_glob: parcel_fs_glob,
   asset_has_tag: parcel_asset_has_tag,
   asset_add_tag: parcel_asset_add_tag,

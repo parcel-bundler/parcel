@@ -12,9 +12,9 @@ use libloading::{Library, Symbol};
 use parcel_core::{
   Asset as CoreAsset, AssetRequest, AssetTag, AssetTags, AssetType, BufferContent, Content,
   ContentWithSourceMap, Dependency as CoreDependency, DependencyResolution,
-  Diagnostic as CoreDiagnostic, DiagnosticList, FileContent, LogLevel as CoreLogLevel, LogMessage,
-  Optimizer, ParcelOptions, PathId, PluginContext, Reporter, ReporterEvent, Resolver,
-  SourceLocation, SourceUrl, Transformer,
+  Diagnostic as CoreDiagnostic, DiagnosticList, FileContent, GenerateDependency, GeneratedModule,
+  LogLevel as CoreLogLevel, LogMessage, ModuleGenerator, Optimizer, ParcelOptions, PathId,
+  PluginContext, Reporter, ReporterEvent, Resolver, SourceLocation, SourceUrl, Transformer,
 };
 
 use crate::{
@@ -58,9 +58,9 @@ pub enum ResolutionType {
   PARCEL_RESOLUTION_FILE_PATH = 1,
   PARCEL_RESOLUTION_EXTERNAL = 2,
   PARCEL_RESOLUTION_EXCLUDED = 3,
-  /// A module a linker generates once the bundle graph is complete (`parcel_plugin_generate()`),
-  /// e.g. one listing assets a framework found in it. There's no file.
-  PARCEL_RESOLUTION_LINKED = 4,
+  /// A module this resolver generates once the bundle graph is complete, with
+  /// `parcel_plugin_generate()`, e.g. one listing assets a framework found in it. There's no file.
+  PARCEL_RESOLUTION_GENERATED = 4,
 }
 
 pub type ResolutionTypeFFI = u8;
@@ -70,7 +70,7 @@ impl_raw_enum!(ResolutionType {
   PARCEL_RESOLUTION_FILE_PATH,
   PARCEL_RESOLUTION_EXTERNAL,
   PARCEL_RESOLUTION_EXCLUDED,
-  PARCEL_RESOLUTION_LINKED,
+  PARCEL_RESOLUTION_GENERATED,
 });
 
 /// Result filled by a resolver plugin's `parcel_plugin_resolve()`, or by Parcel in
@@ -281,9 +281,7 @@ impl EntryPoints {
       PluginKind::Namer => self.name.is_some(),
       PluginKind::Optimizer => self.optimize.is_some(),
       PluginKind::Reporter => self.report.is_some(),
-      PluginKind::Linker => {
-        self.link.is_some() || self.link_entry.is_some() || self.generate.is_some()
-      }
+      PluginKind::Linker => self.link.is_some() || self.link_entry.is_some(),
     }
   }
 }
@@ -670,7 +668,9 @@ impl Resolver for CPlugin {
       }
       Ok(ResolutionType::PARCEL_RESOLUTION_EXTERNAL) => Ok(DependencyResolution::External),
       Ok(ResolutionType::PARCEL_RESOLUTION_EXCLUDED) => Ok(DependencyResolution::Excluded),
-      Ok(ResolutionType::PARCEL_RESOLUTION_LINKED) => Ok(DependencyResolution::Linked),
+      Ok(ResolutionType::PARCEL_RESOLUTION_GENERATED) => ModuleGenerator::new(ctx)
+        .map(DependencyResolution::Generate)
+        .map_err(Into::into),
       Ok(ResolutionType::PARCEL_RESOLUTION_NONE) => Ok(DependencyResolution::None),
       // Guessing what a resolution this build has never heard of meant would
       // build the wrong thing.
@@ -684,6 +684,15 @@ impl Resolver for CPlugin {
         .into(),
       ),
     }
+  }
+
+  fn generate(
+    &self,
+    dependency: &GenerateDependency,
+    bundle_graph: &parcel_core::BundleGraph,
+    options: &ParcelOptions,
+  ) -> Result<Option<GeneratedModule>, DiagnosticList> {
+    self.generate_module(dependency, bundle_graph, options)
   }
 }
 

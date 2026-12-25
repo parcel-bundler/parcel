@@ -16,7 +16,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use crate::{
   Asset, Bundle, BundleGraph, Config, ContentBuffer, Dependency, Diagnostic, GenerateDependency,
-  LinkDependency, Linked, Options, Plugin, ReportEvent, api, ffi, panic_message,
+  GeneratedModule, LinkDependency, Options, Plugin, ReportEvent, api, ffi, panic_message,
 };
 
 /// Runs `call`, turning a panic into a diagnostic naming `scope`, and writes
@@ -283,18 +283,18 @@ pub unsafe fn report<T: Plugin>(
   };
 }
 
-/// Writes the module a linker generated into the `LinkResult` Parcel passed.
-unsafe fn write_linked(result: *mut ffi::LinkResult, linked: Linked) {
+/// Writes the module a plugin generated into the `GeneratedModule` Parcel passed.
+unsafe fn write_module(result: *mut ffi::GeneratedModule, module: GeneratedModule) {
   if result.is_null() {
     return;
   }
-  let code = linked.code.into_encoded();
+  let code = module.code.into_encoded();
   unsafe {
     api::buffer_write(&mut (*result).code, code.as_ptr(), code.len());
-    if let Some(id) = linked.id {
+    if let Some(id) = module.id {
       api::buffer_write_utf8(&mut (*result).id, id.as_ptr(), id.len());
     }
-    (*result).linked = true;
+    (*result).generated = true;
   }
 }
 
@@ -323,10 +323,10 @@ pub unsafe fn link<T: Plugin>(
   let bundle_graph = unsafe { BundleGraph::from_raw(raw_bundle_graph, raw_options) };
   let options = unsafe { Options::from_raw(raw_options) };
   let plugin = unsafe { &*(state as *const T) };
-  if let Some(Some(linked)) = guard("link", diagnostic, || {
+  if let Some(Some(module)) = guard("link", diagnostic, || {
     plugin.link(&dependency, &bundle_graph, &options)
   }) {
-    unsafe { write_linked(result.cast(), linked) };
+    unsafe { write_module(result.cast(), module) };
   }
 }
 
@@ -356,10 +356,10 @@ pub unsafe fn generate<T: Plugin>(
   let bundle_graph = unsafe { BundleGraph::from_raw(raw_bundle_graph, raw_options) };
   let options = unsafe { Options::from_raw(raw_options) };
   let plugin = unsafe { &*(state as *const T) };
-  if let Some(Some(linked)) = guard("generate", diagnostic, || {
+  if let Some(Some(module)) = guard("generate", diagnostic, || {
     plugin.generate(&dependency, &bundle_graph, &options)
   }) {
-    unsafe { write_linked(result.cast(), linked) };
+    unsafe { write_module(result.cast(), module) };
   }
 }
 
@@ -378,9 +378,9 @@ pub unsafe fn link_entry<T: Plugin>(
   let bundle_graph = unsafe { BundleGraph::from_raw(raw_bundle_graph, raw_options) };
   let options = unsafe { Options::from_raw(raw_options) };
   let plugin = unsafe { &*(state as *const T) };
-  if let Some(Some(linked)) = guard("link_entry", diagnostic, || {
+  if let Some(Some(module)) = guard("link_entry", diagnostic, || {
     plugin.link_entry(bundle, &bundle_graph, &options)
   }) {
-    unsafe { write_linked(result.cast(), linked) };
+    unsafe { write_module(result.cast(), module) };
   }
 }

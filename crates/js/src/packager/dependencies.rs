@@ -57,11 +57,13 @@ pub(crate) fn bundle_dependencies(bundle_graph: &BundleGraph, bundle: &Bundle) -
 
   // Linked modules embed the names of the bundles they refer to.
   for module in bundle_graph.links().for_bundle(bundle.id) {
-    dependencies.extend(module.bundle_refs());
+    dependencies.extend(module.code.bundle_refs());
+    dependencies.extend(node_required_bundles(bundle_graph, bundle, module));
   }
   for &asset_index in &bundle.assets {
     for (_, module) in bundle_graph.links().for_asset(asset_index) {
       dependencies.extend(module.code.bundle_refs());
+      dependencies.extend(node_required_bundles(bundle_graph, bundle, module));
     }
 
     let asset = bundle_graph.asset_graph.asset(asset_index);
@@ -162,7 +164,8 @@ fn holds_manifest(bundle_graph: &BundleGraph, bundle: &Bundle) -> bool {
 /// `with {env: 'react-client'}`, see `Environment::runs_in`). Code in other environments, e.g.
 /// browser code imported from a server, runs elsewhere, and is never imported. Bundles also
 /// import the bundles their linked modules require modules from synchronously, which are outside
-/// their static closure (see `LinkedModule::requires_bundles`).
+/// their static closure (see `GeneratedModule::requires_bundles`), except in CommonJS output (see
+/// `node_required_bundles`).
 pub(super) fn static_imports(bundle_graph: &BundleGraph, bundle: &Bundle) -> Vec<usize> {
   let is_root = holds_manifest(bundle_graph, bundle);
   let mut imports: Vec<usize> = js_closure(bundle_graph, bundle)
@@ -183,12 +186,30 @@ pub(super) fn static_imports(bundle_graph: &BundleGraph, bundle: &Bundle) -> Vec
   for module in modules {
     for &index in &module.requires_bundles {
       // A module may require assets from the bundle it's packaged in, which needn't import itself.
-      if bundle_graph.bundles[index].id != bundle.id && !imports.contains(&index) {
+      let required = &bundle_graph.bundles[index];
+      if required.target.output_format != OutputFormat::Commonjs
+        && required.id != bundle.id
+        && !imports.contains(&index)
+      {
         imports.push(index);
       }
     }
   }
   imports
+}
+
+/// The CommonJS bundles a generated module in `bundle` loads itself when it runs, with Node's
+/// require. Unlike ES modules, they can't be loaded before `bundle`: loading one runs its entry,
+/// which may require modules `bundle` hasn't defined yet.
+pub(super) fn node_required_bundles<'a>(
+  bundle_graph: &'a BundleGraph,
+  bundle: &'a Bundle,
+  module: &'a GeneratedModule,
+) -> impl Iterator<Item = usize> + 'a {
+  module.requires_bundles.iter().copied().filter(|&index| {
+    let required = &bundle_graph.bundles[index];
+    required.target.output_format == OutputFormat::Commonjs && required.id != bundle.id
+  })
 }
 
 /// JS bundles a root loads before running its entries (see `runtime.js`). A page runs an isolated
@@ -303,8 +324,8 @@ pub fn asset_dependencies<'a>(
       return Err(require_async_module_diagnostic(asset, dep));
     }
 
-    // A linked dependency has no target, only the module a linker generated for it.
-    if (resolved.is_some() || graph_resolution == BundleGraphDependencyResolution::Linked)
+    // A linked dependency has no target, only the module generated for it.
+    if (resolved.is_some() || graph_resolution == BundleGraphDependencyResolution::Generated)
       && let Some(module) = bundle_graph.links().get(asset_index, dep_index)
     {
       dependencies.insert(
@@ -422,8 +443,8 @@ pub fn asset_dependencies<'a>(
           dependencies.insert((&**placeholder).into(), res);
         }
       }
-      // The link phase fails the build when no linker generates it.
-      BundleGraphDependencyResolution::None | BundleGraphDependencyResolution::Linked => {}
+      // The link phase fails the build when the resolver doesn't generate it.
+      BundleGraphDependencyResolution::None | BundleGraphDependencyResolution::Generated => {}
       BundleGraphDependencyResolution::Deferred => {
         dependencies.insert((&**placeholder).into(), Resolution::Excluded);
       }

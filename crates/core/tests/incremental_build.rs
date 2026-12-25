@@ -1385,3 +1385,68 @@ fn context_closure_includes_bundles_linked_modules_load() {
     [other]
   );
 }
+
+#[test]
+fn linked_modules_do_not_load_bundles_for_assets_they_run_with() {
+  // The mock bundler copies synchronous imports into each entry's bundle. other.js's comes first, so
+  // it's the first with dep.js.
+  let (mut parcel, _input, _output) = setup(
+    &[
+      (
+        "/project/other.js",
+        "@import ./dep.js\nconsole.log('other')",
+      ),
+      (
+        "/project/index.js",
+        "@import ./marker.js\n@import ./dep.js\nconsole.log('index')",
+      ),
+      (
+        "/project/lacks-dep.js",
+        "@import ./shared.js\nconsole.log('lacks dep')",
+      ),
+      (
+        "/project/has-dep.js",
+        "@import ./shared.js\n@import ./dep.js\nconsole.log('has dep')",
+      ),
+      (
+        "/project/shared.js",
+        "@import ./marker.js\nconsole.log('shared')",
+      ),
+      ("/project/marker.js", "@require /project/dep.js"),
+      ("/project/dep.js", "console.log('dep')"),
+    ],
+    &[
+      "/project/other.js",
+      "/project/index.js",
+      "/project/lacks-dep.js",
+      "/project/has-dep.js",
+    ],
+  );
+
+  let bundle_graph = parcel.build().expect("build failed");
+  let asset = |name: &str| {
+    (0..bundle_graph.asset_graph.assets.len())
+      .map(|index| parcel_core::AssetIndex(index as u32))
+      .find(|&index| {
+        let url = &bundle_graph.asset_graph.asset(index).loc.url;
+        url.to_file_path().unwrap().to_path_buf().ends_with(name)
+      })
+      .unwrap()
+  };
+  let requires = |importer: &str| {
+    let links = bundle_graph.links().for_asset(asset(importer));
+    assert_eq!(links.len(), 1, "{importer} is linked");
+    links[0].1.requires_bundles.clone()
+  };
+
+  let first = bundle_graph.first_bundle_containing(asset("dep.js"));
+  assert_eq!(bundle_graph.bundles_containing(asset("dep.js")).len(), 3);
+  assert_ne!(
+    first,
+    bundle_graph.first_bundle_containing(asset("index.js"))
+  );
+  // index.js's only bundle has its own copy.
+  assert_eq!(requires("index.js"), [0; 0]);
+  // One of shared.js's bundles doesn't.
+  assert_eq!(requires("shared.js"), [first.unwrap()]);
+}

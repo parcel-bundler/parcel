@@ -22,8 +22,8 @@ public struct LinkDependency: Hashable, Sendable {
   }
 }
 
-/// A dependency a resolver resolved as ``ResolveResult/linked``, for
-/// ``Linker/generate(_:in:options:)`` to generate a module for. It has no target.
+/// A dependency a resolver resolved as ``ResolveResult/generated``, for its
+/// ``Resolver/generate(_:in:options:)`` to generate a module for. It has no target.
 public struct GenerateDependency: Hashable, Sendable {
   /// The asset whose dependency it is.
   public let importer: AssetIndex
@@ -36,35 +36,36 @@ public struct GenerateDependency: Hashable, Sendable {
   }
 }
 
-/// A module a ``Linker`` generated.
-public struct LinkedModule: Sendable {
-  public var code: LinkedCode
+/// A module a ``Linker`` or ``Resolver`` generated from the bundle graph.
+public struct GeneratedModule: Sendable {
+  public var code: GeneratedCode
   /// The module's id in the output, which must be unique and stable between builds.
-  /// `nil` for one Parcel derives from the linker and what the module was generated
+  /// `nil` for one Parcel derives from the plugin and what the module was generated
   /// for.
   public var id: String?
 
-  public init(_ code: LinkedCode, id: String? = nil) {
+  public init(_ code: GeneratedCode, id: String? = nil) {
     self.code = code
     self.id = id
   }
 }
 
-/// The code of a module a ``Linker`` generates, in CommonJS form.
+/// The code of a ``GeneratedModule``, in CommonJS form.
 ///
 /// It can refer to assets and bundles whose final ids and names Parcel only knows
 /// when it packages the module. Write it as a string literal, with labelled
 /// interpolations for those references, which Parcel fills in:
 ///
 /// ```swift
-/// var code: LinkedCode = "exports.id = \(assetID: dependency.target);\n"
+/// var code: GeneratedCode = "exports.id = \(assetID: dependency.target);\n"
 /// code += "exports.url = \(bundleURL: bundle);\n"
 /// code += "exports.call = (...args) => \(require: dependency.target).default(...args);\n"
 /// ```
 ///
 /// - `\(require: asset)`: an expression for the asset's exports. Parcel makes sure
-///   the asset is loaded, and evaluated if it uses top-level await, before the module
-///   runs.
+///   the asset's bundle is loaded before the module runs. An asset that uses
+///   top-level await is evaluated first too, but only a module that replaces a
+///   static import can require one.
 /// - `\(assetID: asset)`: a string literal of the asset's id, which it keeps in the
 ///   output, e.g. to load it by id later.
 /// - `\(bundleName: bundle)`: a string literal of the bundle's final name, relative
@@ -73,14 +74,14 @@ public struct LinkedModule: Sendable {
 /// - `\(importMap: bundles)`: an object literal mapping the stable keys of the
 ///   bundles whose final names differ from them, i.e. content hashed ones, to their
 ///   final names.
-/// - `\(quote: code)`: a string literal of other `LinkedCode`, once the ids and names
+/// - `\(quote: code)`: a string literal of other `GeneratedCode`, once the ids and names
 ///   it refers to are filled in.
 ///
-/// Anything else is inserted as code, as it is, including other `LinkedCode`. It is
+/// Anything else is inserted as code, as it is, including other `GeneratedCode`. It is
 /// not escaped: make a string value a JavaScript string literal first. For text that
 /// isn't a literal, use ``init(_:)`` or ``write(_:)``.
-public struct LinkedCode: ExpressibleByStringInterpolation, TextOutputStream, Sendable {
-  /// The parts so far, encoded for the ABI (see `LinkResult::code` in plugin.h).
+public struct GeneratedCode: ExpressibleByStringInterpolation, TextOutputStream, Sendable {
+  /// The parts so far, encoded for the ABI (see `GeneratedModule::code` in plugin.h).
   private var parts: [UInt8] = []
   /// Text not encoded yet, so consecutive text becomes one part.
   private var text: [UInt8] = []
@@ -105,7 +106,7 @@ public struct LinkedCode: ExpressibleByStringInterpolation, TextOutputStream, Se
     text.append(contentsOf: code.utf8)
   }
 
-  public mutating func append(_ code: LinkedCode) {
+  public mutating func append(_ code: GeneratedCode) {
     if !code.parts.isEmpty {
       flushText()
       parts.append(contentsOf: code.parts)
@@ -113,18 +114,18 @@ public struct LinkedCode: ExpressibleByStringInterpolation, TextOutputStream, Se
     text.append(contentsOf: code.text)
   }
 
-  public static func += (lhs: inout LinkedCode, rhs: LinkedCode) {
+  public static func += (lhs: inout GeneratedCode, rhs: GeneratedCode) {
     lhs.append(rhs)
   }
 
-  public static func + (lhs: LinkedCode, rhs: LinkedCode) -> LinkedCode {
+  public static func + (lhs: GeneratedCode, rhs: GeneratedCode) -> GeneratedCode {
     var code = lhs
     code.append(rhs)
     return code
   }
 
   public struct StringInterpolation: StringInterpolationProtocol {
-    fileprivate var code = LinkedCode()
+    fileprivate var code = GeneratedCode()
 
     public init(literalCapacity: Int, interpolationCount: Int) {
       code.text.reserveCapacity(literalCapacity)
@@ -138,7 +139,7 @@ public struct LinkedCode: ExpressibleByStringInterpolation, TextOutputStream, Se
       code.write(value.description)
     }
 
-    public mutating func appendInterpolation(_ code: LinkedCode) {
+    public mutating func appendInterpolation(_ code: GeneratedCode) {
       self.code.append(code)
     }
 
@@ -170,7 +171,7 @@ public struct LinkedCode: ExpressibleByStringInterpolation, TextOutputStream, Se
       }
     }
 
-    public mutating func appendInterpolation(quote quoted: LinkedCode) {
+    public mutating func appendInterpolation(quote quoted: GeneratedCode) {
       code.appendPart(.quoteStart)
       code.append(quoted)
       code.appendPart(.quoteEnd)
@@ -179,7 +180,7 @@ public struct LinkedCode: ExpressibleByStringInterpolation, TextOutputStream, Se
 
   // ── Encoding ─────────────────────────────────────────────────────────────
 
-  /// The kinds of part: the ABI's `PARCEL_LINK_CODE_*`.
+  /// The kinds of part: the ABI's `PARCEL_CODE_*`.
   enum Part: UInt8 {
     case text = 0
     case require = 1

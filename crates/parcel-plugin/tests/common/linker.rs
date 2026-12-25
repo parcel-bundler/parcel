@@ -88,7 +88,7 @@ pub fn check_linker(plugin: &Path) {
     )),
     "quoted preload tag missing from:\n{code}"
   );
-  // A dependency the plugin resolved as linked gets the module it generated.
+  // A dependency the plugin resolved as generated gets the module it generated.
   assert!(
     code.contains(&format!(r#"exports.pages = ["{url}"];"#)),
     "generated pages module missing from:\n{code}"

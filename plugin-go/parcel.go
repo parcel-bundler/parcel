@@ -910,8 +910,8 @@ func (a *Asset) Resolve(dep DependencyOptions, from string) (ResolveResult, erro
 		return External(), nil
 	case C.PARCEL_RESOLUTION_EXCLUDED:
 		return Excluded(), nil
-	case C.PARCEL_RESOLUTION_LINKED:
-		return Linked(), nil
+	case C.PARCEL_RESOLUTION_GENERATED:
+		return Generated(), nil
 	case C.PARCEL_RESOLUTION_NONE:
 		return ResolveResult{}, nil
 	default:
@@ -1040,7 +1040,7 @@ const (
 	resolveResultFilePath
 	resolveResultExternal
 	resolveResultExcluded
-	resolveResultLinked
+	resolveResultGenerated
 )
 
 // ResolveResult is the outcome of resolving a dependency. Its zero value
@@ -1075,11 +1075,11 @@ func Excluded() ResolveResult {
 	return ResolveResult{kind: resolveResultExcluded}
 }
 
-// Linked returns a result for a module a linker generates once the bundle graph
-// is complete, with [ModuleGenerator], e.g. one listing assets a framework found
-// in it. There's no file.
-func Linked() ResolveResult {
-	return ResolveResult{kind: resolveResultLinked}
+// Generated returns a result for a module the resolver generates once the bundle
+// graph is complete, e.g. one listing assets a framework found in it. There's no
+// file. The resolver must also be a [ModuleGenerator].
+func Generated() ResolveResult {
+	return ResolveResult{kind: resolveResultGenerated}
 }
 
 // WithCode returns the result as a module the resolver generates, whose contents
@@ -1135,9 +1135,10 @@ func (r ResolveResult) Code() (string, bool) {
 	return r.code, r.hasCode
 }
 
-// IsLinked reports whether the result is a module a linker generates.
-func (r ResolveResult) IsLinked() bool {
-	return r.kind == resolveResultLinked
+// IsGenerated reports whether the result is a module its resolver generates from
+// the bundle graph.
+func (r ResolveResult) IsGenerated() bool {
+	return r.kind == resolveResultGenerated
 }
 
 // IsExternal reports whether the dependency is external (not bundled).
@@ -1188,8 +1189,8 @@ func writeResolveResult(raw *C.ResolveResult, result ResolveResult) error {
 		raw.resolution_type = C.PARCEL_RESOLUTION_EXTERNAL
 	case resolveResultExcluded:
 		raw.resolution_type = C.PARCEL_RESOLUTION_EXCLUDED
-	case resolveResultLinked:
-		raw.resolution_type = C.PARCEL_RESOLUTION_LINKED
+	case resolveResultGenerated:
+		raw.resolution_type = C.PARCEL_RESOLUTION_GENERATED
 	default:
 		raw.resolution_type = C.PARCEL_RESOLUTION_NONE
 	}

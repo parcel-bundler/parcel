@@ -2,14 +2,14 @@
 
 pub const PARCEL_INVALID_BUNDLE_INDEX: i32 = -1;
 pub const PARCEL_ABI_VERSION: u32 = 1;
-pub const PARCEL_LINK_CODE_TEXT: u32 = 0;
-pub const PARCEL_LINK_CODE_REQUIRE: u32 = 1;
-pub const PARCEL_LINK_CODE_ASSET_ID: u32 = 2;
-pub const PARCEL_LINK_CODE_BUNDLE_NAME: u32 = 3;
-pub const PARCEL_LINK_CODE_BUNDLE_URL: u32 = 4;
-pub const PARCEL_LINK_CODE_IMPORT_MAP: u32 = 5;
-pub const PARCEL_LINK_CODE_QUOTE_START: u32 = 6;
-pub const PARCEL_LINK_CODE_QUOTE_END: u32 = 7;
+pub const PARCEL_CODE_TEXT: u32 = 0;
+pub const PARCEL_CODE_REQUIRE: u32 = 1;
+pub const PARCEL_CODE_ASSET_ID: u32 = 2;
+pub const PARCEL_CODE_BUNDLE_NAME: u32 = 3;
+pub const PARCEL_CODE_BUNDLE_URL: u32 = 4;
+pub const PARCEL_CODE_IMPORT_MAP: u32 = 5;
+pub const PARCEL_CODE_QUOTE_START: u32 = 6;
+pub const PARCEL_CODE_QUOTE_END: u32 = 7;
 pub const PARCEL_INVALID_ASSET_INDEX: u32 = 4294967295;
 impl BundleBehavior {
   pub const None: BundleBehavior = BundleBehavior(0);
@@ -28,8 +28,8 @@ impl BundleGraphResolutionType {
   pub const Asset: BundleGraphResolutionType = BundleGraphResolutionType(5);
   pub const Bundle: BundleGraphResolutionType = BundleGraphResolutionType(6);
   pub const Internalized: BundleGraphResolutionType = BundleGraphResolutionType(7);
-  #[doc = " A module a linker generates (`parcel_plugin_generate()`). There's no asset."]
-  pub const Linked: BundleGraphResolutionType = BundleGraphResolutionType(8);
+  #[doc = " A module its resolver generates (`parcel_plugin_generate()`). There's no asset."]
+  pub const Generated: BundleGraphResolutionType = BundleGraphResolutionType(8);
 }
 #[repr(transparent)]
 #[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]
@@ -146,8 +146,8 @@ impl ResolutionType {
   pub const FilePath: ResolutionType = ResolutionType(1);
   pub const External: ResolutionType = ResolutionType(2);
   pub const Excluded: ResolutionType = ResolutionType(3);
-  #[doc = " A module a linker generates once the bundle graph is complete (`parcel_plugin_generate()`),\n e.g. one listing assets a framework found in it. There's no file."]
-  pub const Linked: ResolutionType = ResolutionType(4);
+  #[doc = " A module this resolver generates once the bundle graph is complete, with\n `parcel_plugin_generate()`, e.g. one listing assets a framework found in it. There's no file."]
+  pub const Generated: ResolutionType = ResolutionType(4);
 }
 #[repr(transparent)]
 #[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]
@@ -1149,21 +1149,11 @@ pub struct ParcelApi {
       cursor: *mut u64,
     ) -> bool,
   >,
-  pub bundle_graph_get_next_used_export: ::std::option::Option<
-    unsafe extern "C" fn(
-      buf: *mut Buffer,
-      bundle_graph: BundleGraph,
-      asset: AssetIndex,
-      cursor: *mut u64,
-    ) -> bool,
+  pub bundle_graph_get_used_exports: ::std::option::Option<
+    unsafe extern "C" fn(buf: *mut Buffer, bundle_graph: BundleGraph, asset: AssetIndex) -> bool,
   >,
-  pub bundle_graph_get_next_referenced_bundle: ::std::option::Option<
-    unsafe extern "C" fn(
-      referenced: *mut BundleIndex,
-      bundle_graph: BundleGraph,
-      bundle: BundleIndex,
-      cursor: *mut u64,
-    ) -> bool,
+  pub bundle_graph_get_referenced_bundles: ::std::option::Option<
+    unsafe extern "C" fn(buf: *mut Buffer, bundle_graph: BundleGraph, bundle: BundleIndex) -> bool,
   >,
   pub fs_glob: ::std::option::Option<
     unsafe extern "C" fn(
@@ -1374,10 +1364,10 @@ const _: () = {
     [::std::mem::offset_of!(ParcelApi, diagnostics_add_hint) - 744usize];
   ["Offset of field: ParcelApi::bundle_graph_get_next_resolved_dependency"]
     [::std::mem::offset_of!(ParcelApi, bundle_graph_get_next_resolved_dependency) - 752usize];
-  ["Offset of field: ParcelApi::bundle_graph_get_next_used_export"]
-    [::std::mem::offset_of!(ParcelApi, bundle_graph_get_next_used_export) - 760usize];
-  ["Offset of field: ParcelApi::bundle_graph_get_next_referenced_bundle"]
-    [::std::mem::offset_of!(ParcelApi, bundle_graph_get_next_referenced_bundle) - 768usize];
+  ["Offset of field: ParcelApi::bundle_graph_get_used_exports"]
+    [::std::mem::offset_of!(ParcelApi, bundle_graph_get_used_exports) - 760usize];
+  ["Offset of field: ParcelApi::bundle_graph_get_referenced_bundles"]
+    [::std::mem::offset_of!(ParcelApi, bundle_graph_get_referenced_bundles) - 768usize];
   ["Offset of field: ParcelApi::fs_glob"][::std::mem::offset_of!(ParcelApi, fs_glob) - 776usize];
   ["Offset of field: ParcelApi::asset_has_tag"]
     [::std::mem::offset_of!(ParcelApi, asset_has_tag) - 784usize];
@@ -1510,7 +1500,7 @@ const _: () = {
   ["Offset of field: LinkDependency::bundle"]
     [::std::mem::offset_of!(LinkDependency, bundle) - 32usize];
 };
-#[doc = " The dependency `parcel_plugin_generate()` generates a module for: one a resolver resolved as\n linked (`PARCEL_RESOLUTION_LINKED`), which has no target. Parcel allocates it and sets `size`.\n Check fields after the first layout with `PARCEL_HAS_FIELD()`."]
+#[doc = " The dependency `parcel_plugin_generate()` generates a module for: one the plugin\n resolved with `PARCEL_RESOLUTION_GENERATED`, which has no target. Parcel allocates it and sets `size`.\n Check fields after the first layout with `PARCEL_HAS_FIELD()`."]
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct GenerateDependency {
@@ -1532,27 +1522,30 @@ const _: () = {
   ["Offset of field: GenerateDependency::dependency_index"]
     [::std::mem::offset_of!(GenerateDependency, dependency_index) - 16usize];
 };
-#[doc = " The module a linker generated, filled in by `parcel_plugin_link()` or\n `parcel_plugin_link_entry()`. Parcel zero-initializes it, apart from `size`, so leaving it\n alone links nothing."]
+#[doc = " A module a plugin generated, filled in by `parcel_plugin_link()`, `parcel_plugin_link_entry()`\n or `parcel_plugin_generate()`. Parcel zero-initializes it, apart from `size`, so leaving it\n alone generates nothing."]
 #[repr(C)]
 #[derive(Debug)]
-pub struct LinkResult {
-  #[doc = " `sizeof(LinkResult)` as Parcel was built. Always the first member."]
+pub struct GeneratedModule {
+  #[doc = " `sizeof(GeneratedModule)` as Parcel was built. Always the first member."]
   pub size: usize,
-  #[doc = " Whether the linker generated a module. When false, everything else is ignored, and the\n dependency is left to the next linker."]
-  pub linked: bool,
-  #[doc = " The module's code, in CommonJS form, as a sequence of parts written with\n `parcel_buffer_write()`. Each part is a `PARCEL_LINK_CODE_*` byte followed by its payload, with\n integers in little-endian byte order."]
+  #[doc = " Whether the plugin generated a module. When false, everything else is ignored, and a linker\n leaves the dependency to the next one."]
+  pub generated: bool,
+  #[doc = " The module's code, in CommonJS form, as a sequence of parts written with\n `parcel_buffer_write()`. Each part is a `PARCEL_CODE_*` byte followed by its payload, with\n integers in little-endian byte order."]
   pub code: Buffer,
-  #[doc = " The module's id in the output, which must be unique and stable between builds. Leave empty\n for one Parcel derives from the linker and what the module was generated for."]
+  #[doc = " The module's id in the output, which must be unique and stable between builds. Leave empty\n for one Parcel derives from the plugin and what the module was generated for."]
   pub id: Buffer,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-  ["Size of LinkResult"][::std::mem::size_of::<LinkResult>() - 80usize];
-  ["Alignment of LinkResult"][::std::mem::align_of::<LinkResult>() - 8usize];
-  ["Offset of field: LinkResult::size"][::std::mem::offset_of!(LinkResult, size) - 0usize];
-  ["Offset of field: LinkResult::linked"][::std::mem::offset_of!(LinkResult, linked) - 8usize];
-  ["Offset of field: LinkResult::code"][::std::mem::offset_of!(LinkResult, code) - 16usize];
-  ["Offset of field: LinkResult::id"][::std::mem::offset_of!(LinkResult, id) - 48usize];
+  ["Size of GeneratedModule"][::std::mem::size_of::<GeneratedModule>() - 80usize];
+  ["Alignment of GeneratedModule"][::std::mem::align_of::<GeneratedModule>() - 8usize];
+  ["Offset of field: GeneratedModule::size"]
+    [::std::mem::offset_of!(GeneratedModule, size) - 0usize];
+  ["Offset of field: GeneratedModule::generated"]
+    [::std::mem::offset_of!(GeneratedModule, generated) - 8usize];
+  ["Offset of field: GeneratedModule::code"]
+    [::std::mem::offset_of!(GeneratedModule, code) - 16usize];
+  ["Offset of field: GeneratedModule::id"][::std::mem::offset_of!(GeneratedModule, id) - 48usize];
 };
 
 /// The end of the last function in [`ParcelApi`]'s first published layout, and so

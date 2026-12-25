@@ -97,17 +97,23 @@ static AssetRef fw_get_asset(BundleGraph graph, AssetIndex index) { return index
 
 // The asset at index n has n used exports, "e0", "e1" and so on, and the bundle at
 // index n references the n before it.
-static bool fw_next_used_export(struct Buffer *buf, BundleGraph graph, AssetIndex asset, uint64_t *cursor) {
-  if (*cursor >= asset) return false;
-  char name[8];
-  snprintf(name, sizeof(name), "e%d", (int)*cursor);
-  fw_give(buf, name);
-  (*cursor)++;
+static bool fw_used_exports(struct Buffer *buf, BundleGraph graph, AssetIndex asset) {
+  if (asset > 9) return false;
+  uint8_t names[60];
+  uintptr_t len = 0;
+  for (AssetIndex i = 0; i < asset; i++) {
+    const uint8_t name[6] = {2, 0, 0, 0, 'e', (uint8_t)('0' + i)};
+    memcpy(names + len, name, sizeof(name));
+    len += sizeof(name);
+  }
+  fw_write(buf, names, len, false);
   return true;
 }
-static bool fw_next_referenced_bundle(BundleIndex *referenced, BundleGraph graph, BundleIndex bundle, uint64_t *cursor) {
-  if (*cursor > bundle) return false;
-  *referenced = bundle - (*cursor)++;
+static bool fw_referenced_bundles(struct Buffer *buf, BundleGraph graph, BundleIndex bundle) {
+  if (bundle > 9) return false;
+  uint8_t indices[80] = {0};
+  for (BundleIndex i = 0; i <= bundle; i++) indices[i * 8] = (uint8_t)(bundle - i);
+  fw_write(buf, indices, (bundle + 1) * 8, false);
   return true;
 }
 
@@ -139,8 +145,8 @@ static void install_framework_api(struct ParcelApi *api) {
   api->asset_remove_tag = fw_asset_remove_tag;
   api->bundle_graph_get_asset_count = fw_get_asset_count;
   api->bundle_graph_get_asset = fw_get_asset;
-  api->bundle_graph_get_next_used_export = fw_next_used_export;
-  api->bundle_graph_get_next_referenced_bundle = fw_next_referenced_bundle;
+  api->bundle_graph_get_used_exports = fw_used_exports;
+  api->bundle_graph_get_referenced_bundles = fw_referenced_bundles;
   api->fs_glob = fw_glob;
 }
 */
@@ -196,17 +202,17 @@ type linkOutcome struct {
 	message string
 }
 
-// withLinkResult calls one of a linker's entry points on plugin with a result as
+// withGeneratedModule calls an entry point that generates a module on plugin with a result as
 // Parcel allocates one, reads what it wrote, and frees it.
-func withLinkResult(plugin any, call func(result *C.LinkResult, state unsafe.Pointer, diag *C.DiagnosticOptions)) linkOutcome {
+func withGeneratedModule(plugin any, call func(result *C.GeneratedModule, state unsafe.Pointer, diag *C.DiagnosticOptions)) linkOutcome {
 	state, free := pluginState(plugin)
 	defer free()
-	result := (*C.LinkResult)(C.calloc(1, C.sizeof_LinkResult))
+	result := (*C.GeneratedModule)(C.calloc(1, C.sizeof_GeneratedModule))
 	defer C.free(unsafe.Pointer(result))
-	result.size = C.sizeof_LinkResult
+	result.size = C.sizeof_GeneratedModule
 	var outcome linkOutcome
 	outcome.message = withDiagnostic(func(diag *C.DiagnosticOptions) { call(result, state, diag) })
-	outcome.linked = bool(result.linked)
+	outcome.linked = bool(result.generated)
 	outcome.code = string(bufferBytes(&result.code))
 	outcome.id = string(bufferBytes(&result.id))
 	return outcome
@@ -227,7 +233,7 @@ const (
 // callLink calls parcel_plugin_link for dependency 4 of asset 1, which resolved to
 // asset 2 in bundle.
 func callLink(plugin any, size, bundle uintptr) linkOutcome {
-	return withLinkResult(plugin, func(result *C.LinkResult, state unsafe.Pointer, diag *C.DiagnosticOptions) {
+	return withGeneratedModule(plugin, func(result *C.GeneratedModule, state unsafe.Pointer, diag *C.DiagnosticOptions) {
 		dependency := (*C.LinkDependency)(C.calloc(1, C.sizeof_LinkDependency))
 		defer C.free(unsafe.Pointer(dependency))
 		dependency.size = C.uintptr_t(size)
@@ -239,7 +245,7 @@ func callLink(plugin any, size, bundle uintptr) linkOutcome {
 
 // callGenerate calls parcel_plugin_generate for dependency 4 of asset 1.
 func callGenerate(plugin any, size uintptr) linkOutcome {
-	return withLinkResult(plugin, func(result *C.LinkResult, state unsafe.Pointer, diag *C.DiagnosticOptions) {
+	return withGeneratedModule(plugin, func(result *C.GeneratedModule, state unsafe.Pointer, diag *C.DiagnosticOptions) {
 		dependency := (*C.GenerateDependency)(C.calloc(1, C.sizeof_GenerateDependency))
 		defer C.free(unsafe.Pointer(dependency))
 		dependency.size = C.uintptr_t(size)
@@ -250,7 +256,7 @@ func callGenerate(plugin any, size uintptr) linkOutcome {
 
 // callLinkEntry calls parcel_plugin_link_entry for bundle.
 func callLinkEntry(plugin any, bundle uintptr) linkOutcome {
-	return withLinkResult(plugin, func(result *C.LinkResult, state unsafe.Pointer, diag *C.DiagnosticOptions) {
+	return withGeneratedModule(plugin, func(result *C.GeneratedModule, state unsafe.Pointer, diag *C.DiagnosticOptions) {
 		parcel_plugin_link_entry(1, C.BundleIndex(bundle), 1, result, state, diag)
 	})
 }

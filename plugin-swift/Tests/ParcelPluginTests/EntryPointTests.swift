@@ -20,14 +20,14 @@ private struct FrameworkPlugin: Linker, Resolver {
   func link(
     _ dependency: ParcelPlugin.LinkDependency, in bundleGraph: ParcelPlugin.BundleGraph,
     options: ParcelPlugin.Options
-  ) async throws -> LinkedModule? {
+  ) async throws -> ParcelPlugin.GeneratedModule? {
     switch dependency.dependencyIndex {
     case 0:
       #expect(dependency.importer == 7)
       #expect(dependency.bundle == nil)
-      return LinkedModule("module.exports = \(require: dependency.target);")
+      return ParcelPlugin.GeneratedModule("module.exports = \(require: dependency.target);")
     case 1:
-      return LinkedModule("\(bundleURL: dependency.bundle ?? -1)", id: "my-id")
+      return ParcelPlugin.GeneratedModule("\(bundleURL: dependency.bundle ?? -1)", id: "my-id")
     case 2:
       throw ParcelPlugin.Diagnostic("cannot link")
     default:
@@ -38,9 +38,9 @@ private struct FrameworkPlugin: Linker, Resolver {
   func generate(
     _ dependency: ParcelPlugin.GenerateDependency, in bundleGraph: ParcelPlugin.BundleGraph,
     options: ParcelPlugin.Options
-  ) async throws -> LinkedModule? {
+  ) async throws -> ParcelPlugin.GeneratedModule? {
     switch dependency.dependencyIndex {
-    case 0: LinkedModule("\(assetID: dependency.importer)")
+    case 0: ParcelPlugin.GeneratedModule("\(assetID: dependency.importer)")
     case 1: nil
     default: throw ParcelPlugin.Diagnostic("cannot generate")
     }
@@ -49,9 +49,9 @@ private struct FrameworkPlugin: Linker, Resolver {
   func linkEntry(
     _ bundle: ParcelPlugin.BundleIndex, in bundleGraph: ParcelPlugin.BundleGraph,
     options: ParcelPlugin.Options
-  ) async throws -> LinkedModule? {
+  ) async throws -> ParcelPlugin.GeneratedModule? {
     switch bundle {
-    case 0: LinkedModule("\(bundleName: bundle)")
+    case 0: ParcelPlugin.GeneratedModule("\(bundleName: bundle)")
     case 1: nil
     default: throw ParcelPlugin.Diagnostic("cannot link entry")
     }
@@ -62,7 +62,7 @@ private struct FrameworkPlugin: Linker, Resolver {
     options: ParcelPlugin.Options
   ) async throws -> ParcelPlugin.ResolveResult {
     switch specifier {
-    case "linked": .linked
+    case "module": .generated
     case "generated":
       .file(
         "/a.js", code: .bytes([1, 2]), tags: [Self.generated, Tag("other", owner: "p")])
@@ -77,9 +77,14 @@ private struct NotOne: Reporter {
   init(config: NoConfig, context: InitContext) {}
 }
 
-/// A linker relying on the default for everything optional.
-private struct Minimal: Linker {
+/// A resolver and linker relying on the default for everything optional.
+private struct Minimal: Resolver, Linker {
   init(config: NoConfig, context: InitContext) {}
+
+  func resolve(
+    _ dependency: ParcelPlugin.Dependency, specifier: String, pipeline: String?,
+    options: ParcelPlugin.Options
+  ) async throws -> ParcelPlugin.ResolveResult { .unresolved }
 }
 
 // ── Mock host ───────────────────────────────────────────────────────────────
@@ -172,17 +177,22 @@ func mockEntryPointFunctions(_ api: inout ParcelApi) {
   api.bundle_graph_get_asset_count = { _ in 3 }
   api.bundle_graph_get_asset = { graph, index in index < 3 ? graph * 1000 + UInt64(index) : 0 }
   // Loading bundle n loads those from n to 3.
-  api.bundle_graph_get_next_referenced_bundle = { referenced, _, bundle, cursor in
-    guard let referenced, let cursor, bundle + UInt(cursor.pointee) <= 3 else { return false }
-    referenced.pointee = bundle + UInt(cursor.pointee)
-    cursor.pointee += 1
+  api.bundle_graph_get_referenced_bundles = { buffer, graph, bundle in
+    guard let buffer, bundle <= 3 else { return false }
+    let indices = (bundle...3).flatMap { index in
+      withUnsafeBytes(of: UInt64(index).littleEndian) { Array($0) }
+    }
+    buffer.pointee = hostBuffer(indices, isUTF8: false, owner: graph)
     return true
   }
   // Asset n uses n exports.
-  api.bundle_graph_get_next_used_export = { buffer, graph, asset, cursor in
-    guard let buffer, let cursor, cursor.pointee < UInt64(asset) else { return false }
-    buffer.pointee = hostBuffer("export\(cursor.pointee)", owner: graph)
-    cursor.pointee += 1
+  api.bundle_graph_get_used_exports = { buffer, graph, asset in
+    guard let buffer, asset < 3 else { return false }
+    let names = (0..<asset).flatMap { index in
+      let name = Array("export\(index)".utf8)
+      return withUnsafeBytes(of: UInt32(name.count).littleEndian) { Array($0) } + name
+    }
+    buffer.pointee = hostBuffer(names, isUTF8: false, owner: graph)
     return true
   }
   api.fs_glob = { buffer, options, pattern, count in
@@ -230,10 +240,10 @@ private func withDiagnostic<R>(
   }
 }
 
-/// What an entry point wrote to a `LinkResult`, whose buffers this frees as Parcel
+/// What an entry point wrote to a `GeneratedModule`, whose buffers this frees as Parcel
 /// does.
 private struct LinkOutcome: Equatable {
-  var linked = false
+  var generated = false
   var code: [UInt8]?
   var id: String?
   var errors: [String] = []
@@ -241,13 +251,14 @@ private struct LinkOutcome: Equatable {
 
 private func linkOutcome(
   _ body: (
-    UnsafeMutablePointer<LinkResult>, UnsafeMutablePointer<CParcelABI.DiagnosticOptions>
+    UnsafeMutablePointer<CParcelABI.GeneratedModule>,
+    UnsafeMutablePointer<CParcelABI.DiagnosticOptions>
   ) -> Void
 ) -> LinkOutcome {
-  withSized(LinkResult.self) { result in
+  withSized(CParcelABI.GeneratedModule.self) { result in
     let ((), errors) = withDiagnostic { body(result, $0) }
     return LinkOutcome(
-      linked: result.pointee.linked, code: takeBytes(&result.pointee.code),
+      generated: result.pointee.generated, code: takeBytes(&result.pointee.code),
       id: takeString(&result.pointee.id), errors: errors)
   }
 }
@@ -271,13 +282,13 @@ private func linkOutcome(
   }
 
   @Test func linksADependency() {
-    let code: LinkedCode = "module.exports = \(require: 3);"
-    #expect(link(0) == LinkOutcome(linked: true, code: code.encoded))
+    let code: GeneratedCode = "module.exports = \(require: 3);"
+    #expect(link(0) == LinkOutcome(generated: true, code: code.encoded))
   }
 
   @Test func linksWithAnID() {
-    let code: LinkedCode = "\(bundleURL: 5)"
-    #expect(link(1, bundle: 5) == LinkOutcome(linked: true, code: code.encoded, id: "my-id"))
+    let code: GeneratedCode = "\(bundleURL: 5)"
+    #expect(link(1, bundle: 5) == LinkOutcome(generated: true, code: code.encoded, id: "my-id"))
   }
 
   @Test func leavesOtherDependenciesAlone() {
@@ -305,8 +316,8 @@ private func linkOutcome(
         }
       }
     }
-    let code: LinkedCode = "\(assetID: 7)"
-    #expect(generate(0) == LinkOutcome(linked: true, code: code.encoded))
+    let code: GeneratedCode = "\(assetID: 7)"
+    #expect(generate(0) == LinkOutcome(generated: true, code: code.encoded))
     #expect(generate(1) == LinkOutcome())
     #expect(generate(2) == LinkOutcome(errors: ["cannot generate"]))
   }
@@ -317,8 +328,8 @@ private func linkOutcome(
         linkOutcome { parcel_plugin_link_entry(1, bundle, 1, $0, state, $1) }
       }
     }
-    let code: LinkedCode = "\(bundleName: 0)"
-    #expect(linkEntry(0) == LinkOutcome(linked: true, code: code.encoded))
+    let code: GeneratedCode = "\(bundleName: 0)"
+    #expect(linkEntry(0) == LinkOutcome(generated: true, code: code.encoded))
     #expect(linkEntry(1) == LinkOutcome())
     #expect(linkEntry(2) == LinkOutcome(errors: ["cannot link entry"]))
   }
@@ -371,10 +382,10 @@ private func linkOutcome(
     }
   }
 
-  @Test func linked() {
-    resolve("linked") { result, errors in
+  @Test func generatedModule() {
+    resolve("module") { result, errors in
       #expect(errors == [])
-      #expect(result.resolution_type == UInt8(PARCEL_RESOLUTION_LINKED.rawValue))
+      #expect(result.resolution_type == UInt8(PARCEL_RESOLUTION_GENERATED.rawValue))
       #expect(result.file_path.data == nil)
     }
   }
@@ -403,7 +414,9 @@ private func linkOutcome(
   @Test(arguments: [
     ("generated", MemoryLayout<CParcelABI.ResolveResult>.offset(of: \.code)!, "generate code"),
     ("generated", MemoryLayout<CParcelABI.ResolveResult>.offset(of: \.tags)!, "tag assets"),
-    ("empty", MemoryLayout<CParcelABI.ResolveResult>.offset(of: \.has_code)!, "generate empty code"),
+    (
+      "empty", MemoryLayout<CParcelABI.ResolveResult>.offset(of: \.has_code)!, "generate empty code"
+    ),
   ])
   func olderParcels(specifier: String, size: Int, feature: String) {
     resolve(specifier, size: size) { result, errors in

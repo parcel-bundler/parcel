@@ -7,8 +7,8 @@
 //   that the importer uses becomes a reference that knows the module's id, and
 //   calls the original. A lazy import of a page resolves to its bundle's URL, and a
 //   tag that preloads it.
-// - As a resolver, it resolves `virtual:pages` as linked, and generates it as a
-//   linker: the URLs of the bundles of every page, and the names of the server
+// - As a resolver, it resolves `virtual:pages` as generated, and generates it:
+//   the URLs of the bundles of every page, and the names of the server
 //   modules, which only the complete bundle graph knows.
 //
 //   swift build -c release --product ServerFunctionLinker
@@ -46,19 +46,13 @@ struct ServerFunctionLinker: Transformer, Resolver, Linker {
   func resolve(
     _ dependency: Dependency, specifier: String, pipeline: String?, options: Options
   ) async throws -> ResolveResult {
-    specifier == Self.pagesSpecifier ? .linked : .unresolved
+    specifier == Self.pagesSpecifier ? .generated : .unresolved
   }
 
-  // ── Linker ───────────────────────────────────────────────────────────────
-
+  /// Generates `virtual:pages`, the only module `resolve` resolves as generated.
   func generate(_ dependency: GenerateDependency, in bundleGraph: BundleGraph, options: Options)
-    async throws -> LinkedModule?
+    async throws -> GeneratedModule?
   {
-    let importer = bundleGraph.asset(at: dependency.importer)
-    guard
-      importer?.dependency(at: dependency.dependencyIndex)?.specifier == Self.pagesSpecifier
-    else { return nil }
-
     // Sorted, so the module is the same in every build.
     let pages = (0..<bundleGraph.bundleCount).compactMap { index -> (path: String, bundle: Int)? in
       guard let entry = bundleGraph.bundle(at: index)?.mainEntryAsset,
@@ -67,7 +61,7 @@ struct ServerFunctionLinker: Transformer, Resolver, Linker {
       return (path, index)
     }.sorted { $0 < $1 }
 
-    var code: LinkedCode = "exports.pages = ["
+    var code: GeneratedCode = "exports.pages = ["
     for (index, page) in pages.enumerated() {
       if index > 0 { code += ", " }
       code += "\(bundleURL: page.bundle)"
@@ -80,27 +74,29 @@ struct ServerFunctionLinker: Transformer, Resolver, Linker {
     }.sorted()
     code +=
       "exports.serverModules = [\(serverModules.map(stringLiteral).joined(separator: ", "))];\n"
-    return LinkedModule(code)
+    return GeneratedModule(code)
   }
 
+  // ── Linker ───────────────────────────────────────────────────────────────
+
   func link(_ dependency: LinkDependency, in bundleGraph: BundleGraph, options: Options)
-    async throws -> LinkedModule?
+    async throws -> GeneratedModule?
   {
     guard let target = bundleGraph.asset(at: dependency.target) else { return nil }
 
     if target.hasTag(Self.serverModule) {
-      var code = LinkedCode()
+      var code = GeneratedCode()
       for name in bundleGraph.usedExports(of: dependency.target) {
         let key = stringLiteral(name)
         code += "exports[\(key)] = {id: \(assetID: dependency.target), name: \(key), "
         code += "call: (...args) => \(require: dependency.target)[\(key)](...args)};\n"
       }
-      return LinkedModule(code)
+      return GeneratedModule(code)
     }
 
     if let bundle = dependency.bundle, target.filePath.contains("/pages/") {
-      let preload: LinkedCode = "<link rel=\"modulepreload\" href=\(bundleURL: bundle)>"
-      return LinkedModule(
+      let preload: GeneratedCode = "<link rel=\"modulepreload\" href=\(bundleURL: bundle)>"
+      return GeneratedModule(
         """
         module.exports = Promise.resolve({
           __esModule: true,
