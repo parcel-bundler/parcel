@@ -23,8 +23,8 @@ import (
 // resolved to. Return the module it sees, or nil to leave the dependency to the
 // next linker.
 //
-// It's called for every dependency of every bundled asset that resolves to an
-// asset, so return quickly for those the linker doesn't handle.
+// For application targets, it's called for each dependency that resolves to
+// an asset, so return quickly for those the linker doesn't handle.
 type Linker interface {
 	Link(bundleGraph *BundleGraph, dependency *LinkDependency, options *Options) (*GeneratedModule, error)
 }
@@ -32,14 +32,14 @@ type Linker interface {
 // ModuleGenerator is a [Resolver] that generates the module for a dependency it
 // resolved as [Generated], e.g. one listing assets a framework found in the
 // bundle graph. It's called once the bundle graph is complete, in parallel. It's
-// an error to return nil.
+// an error to return nil. Library targets cannot use [Generated].
 type ModuleGenerator interface {
 	Resolver
 	Generate(bundleGraph *BundleGraph, dependency *GenerateDependency, options *Options) (*GeneratedModule, error)
 }
 
 // EntryLinker generates a module that runs when bundle starts, before its
-// entries, or returns nil for none. It's called once for each bundle.
+// entries, or returns nil for none. It's called once for each application bundle.
 type EntryLinker interface {
 	LinkEntry(bundleGraph *BundleGraph, bundle BundleIndex, options *Options) (*GeneratedModule, error)
 }

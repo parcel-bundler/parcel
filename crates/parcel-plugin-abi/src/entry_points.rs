@@ -162,8 +162,8 @@ pub type ParcelPluginReportFn = extern "C" fn(
 
 /// `parcel_plugin_link()`: decides what the importer of `dependency` sees in place of the asset it
 /// resolved to, once the bundle graph is complete. Write a module into `*result`, whose `size`
-/// Parcel set, and set `generated`, or leave it alone to let the next linker try. Called for every
-/// dependency of every bundled asset that resolves to an asset, in parallel, so return quickly
+/// Parcel set, and set `generated`, or leave it alone to let the next linker try. For application
+/// targets, called in parallel for each dependency that resolves to an asset, so return quickly
 /// when the dependency isn't one the linker handles. Fill in `diagnostic` to fail.
 pub type ParcelPluginLinkFn = extern "C" fn(
   bundle_graph: BundleGraph,
@@ -177,7 +177,8 @@ pub type ParcelPluginLinkFn = extern "C" fn(
 /// `parcel_plugin_generate()`: generates the module for a dependency this resolver resolved with
 /// `PARCEL_RESOLUTION_GENERATED`, once the bundle graph is complete, e.g. one listing assets a
 /// framework found in it. Write it into `*result`, whose `size` Parcel set, and set `generated`; it's
-/// an error to leave it alone. Called in parallel. Fill in `diagnostic` to fail.
+/// an error to leave it alone. Library targets cannot use `PARCEL_RESOLUTION_GENERATED`.
+/// Called in parallel. Fill in `diagnostic` to fail.
 pub type ParcelPluginGenerateFn = extern "C" fn(
   bundle_graph: BundleGraph,
   dependency: *const GenerateDependency,
@@ -189,7 +190,7 @@ pub type ParcelPluginGenerateFn = extern "C" fn(
 
 /// `parcel_plugin_link_entry()`: returns a module that runs when the bundle at `bundle` (an index
 /// into the bundle graph) starts, before its entries, by writing it into `*result` and setting
-/// `generated`. Called once for each bundle. Fill in `diagnostic` to fail.
+/// `generated`. Called once for each application bundle. Fill in `diagnostic` to fail.
 pub type ParcelPluginLinkEntryFn = extern "C" fn(
   bundle_graph: BundleGraph,
   bundle: BundleIndex,

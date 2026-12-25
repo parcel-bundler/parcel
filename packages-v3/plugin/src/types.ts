@@ -798,6 +798,7 @@ export type ResolvedFile =
       readonly generate?: undefined;
     }
   | {
+      /** Application targets only. For libraries, return a file path or mark the import as external. */
       readonly generate: true;
       readonly filePath?: undefined;
       readonly isExternal?: undefined;
@@ -938,9 +939,9 @@ export type GeneratedModule = {
 };
 
 /**
- * Linkers run once the bundle graph is complete, before packaging. They can replace what an
- * importer sees for a dependency with a generated module, and run a generated module before a
- * bundle's entries.
+ * Linkers run only for application targets, after bundling and before packaging. They can replace
+ * what an importer sees for a dependency with a generated module, and run a generated module
+ * before a bundle's entries.
  *
  * `config` is the configuration given for the plugin in .parcelrc, if any.
  * @section linker

@@ -27,6 +27,7 @@ use crate::{
 };
 
 /// Decides what importers see for the dependencies it links, and what runs before bundles' entries.
+/// Only application targets run linkers. Libraries leave linking to the consuming application.
 ///
 /// Each method is called in parallel, so it must be a pure function of the graph.
 pub trait Linker: Send + Sync {
@@ -407,7 +408,7 @@ impl LinkTable {
   }
 }
 
-/// Links the dependencies of every bundled asset with `linkers`.
+/// Links the dependencies and entries of application bundles with `linkers`.
 pub(crate) fn link(
   bundle_graph: &BundleGraph,
   linkers: &[Arc<dyn Linker>],
@@ -425,13 +426,21 @@ pub(crate) fn link(
           return Ok(None);
         }
         let importer = bundle_graph.asset_graph.asset(importer_index);
+        let is_library = importer.target.flags.contains(EnvironmentFlags::IS_LIBRARY);
         let mut links = Vec::new();
         for (dependency_index, dependency) in importer.dependencies.iter().enumerate() {
           // It evaluates to nothing, so there's nothing to link.
           if dependency.import_type == ImportType::None {
             continue;
           }
-          let resolution = bundle_graph.dependency_resolution(importer_index, dependency_index);
+          // Libraries emit a file per module, with no runtime to register generated modules.
+          // Ordinary imports keep their targets, but a generator has no target to fall back to.
+          if is_library {
+            if matches!(dependency.resolution, DependencyResolution::Generate(_)) {
+              return Err(generated_in_library(dependency).into());
+            }
+            continue;
+          }
           if let DependencyResolution::Generate(generator) = &dependency.resolution {
             let dependency = GenerateDependency {
               importer_index,
@@ -445,6 +454,7 @@ pub(crate) fn link(
             links.push((dependency_index as u32, Arc::new(module)));
             continue;
           }
+          let resolution = bundle_graph.dependency_resolution(importer_index, dependency_index);
           let (target_index, bundle_index) = match resolution {
             // Code that can't run in the importer's environment is in bundles of its own
             // environment, even when imported synchronously.
@@ -498,18 +508,17 @@ pub(crate) fn link(
     ..bundle_graph.bundles.len())
     .into_par_iter()
     .map(|bundle_index| {
+      let bundle = &bundle_graph.bundles[bundle_index];
+      if bundle.target.flags.contains(EnvironmentFlags::IS_LIBRARY) {
+        return Ok(None);
+      }
       let mut modules = Vec::new();
       for linker in linkers {
         if let Some(module) = linker.link_entry(bundle_index, bundle_graph, options)? {
           modules.push(Arc::new(module));
         }
       }
-      Ok((!modules.is_empty()).then(|| {
-        (
-          bundle_graph.bundles[bundle_index].id,
-          modules.into_boxed_slice(),
-        )
-      }))
+      Ok((!modules.is_empty()).then(|| (bundle.id, modules.into_boxed_slice())))
     })
     .collect();
 
@@ -546,7 +555,6 @@ fn needs_linker(dependency: &LinkDependency) -> bool {
   let importer = &dependency.importer.target;
   dependency.dependency.import_type == ImportType::JavaScript
     && dependency.importer.ty == AssetType::Js
-    && !importer.flags.contains(EnvironmentFlags::IS_LIBRARY)
     && dependency
       .dependency
       .crosses_environments(importer.environment, Some(&dependency.target.target))
@@ -570,6 +578,23 @@ fn not_linked(dependency: &LinkDependency) -> Diagnostic {
       dependency.dependency.target.environment,
       dependency.importer.loc.url,
       dependency.importer.target.environment,
+    ))
+  }
+}
+
+fn generated_in_library(dependency: &Dependency) -> Diagnostic {
+  Diagnostic {
+    code_frames: dependency
+      .loc
+      .iter()
+      .map(|loc| CodeFrame::from_loc(loc, None))
+      .collect(),
+    hints: vec![
+      "Resolve the import to a file, or mark it as external to leave it to the consuming application.".into(),
+    ],
+    ..Diagnostic::from_message(format!(
+      "Cannot generate a module for '{}' in a library target",
+      dependency.specifier
     ))
   }
 }

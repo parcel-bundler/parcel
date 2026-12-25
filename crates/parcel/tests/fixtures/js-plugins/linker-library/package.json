@@ -1,0 +1,5 @@
+{
+  "source": "index.js",
+  "main": "dist/main.cjs",
+  "module": "dist/module.mjs"
+}

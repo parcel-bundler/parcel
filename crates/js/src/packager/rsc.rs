@@ -42,12 +42,10 @@ fn is_rsc_boundary_candidate(
   bundle_index: Option<u32>,
   bundle_graph: &BundleGraph,
 ) -> bool {
-  !importer.target.flags.contains(EnvironmentFlags::IS_LIBRARY)
-    && matches!(
-      importer.target.environment,
-      Environment::ReactServer | Environment::ReactClient
-    )
-    && dependency.specifier_type != SpecifierType::Url
+  matches!(
+    importer.target.environment,
+    Environment::ReactServer | Environment::ReactClient
+  ) && dependency.specifier_type != SpecifierType::Url
     && dependency.bundle_behavior != BundleBehavior::Inline
     && !bundle_index.is_some_and(|bundle_index| {
       bundle_graph.bundles[bundle_index as usize].bundle_behavior == BundleBehavior::Inline

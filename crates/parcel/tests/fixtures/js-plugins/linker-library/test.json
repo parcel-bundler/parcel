@@ -1,0 +1,29 @@
+[
+  {
+    "description": "library targets diagnose resolver-generated modules at the import",
+    "input": ".",
+    "options": {"config": "generate.parcelrc"},
+    "diagnostics": [
+      {
+        "message": "Cannot generate a module for './value' in a library target",
+        "codeFrames": [{"codeHighlights": [{"start": {"line": 1, "column": 21}}]}]
+      },
+      {
+        "message": "Cannot generate a module for './value' in a library target",
+        "codeFrames": [{"codeHighlights": [{"start": {"line": 1, "column": 21}}]}]
+      }
+    ]
+  },
+  {
+    "description": "library targets preserve imports without running application linkers",
+    "input": ".",
+    "options": {"config": ".parcelrc"},
+    "bundles": [
+      {"name": "main.cjs", "assets": ["index.js"]},
+      {"name": "module.mjs", "assets": ["index.js"]},
+      {"outputFormat": "commonjs", "assets": ["value.js"]},
+      {"outputFormat": "esmodule", "assets": ["value.js"]}
+    ],
+    "output": {"result": 42}
+  }
+]

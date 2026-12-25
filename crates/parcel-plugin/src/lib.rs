@@ -2440,7 +2440,7 @@ pub enum ResolveResult {
   /// Exclude the dependency from the bundle.
   Excluded,
   /// A module this plugin generates once the bundle graph is complete ([`Plugin::generate`]), e.g.
-  /// one listing assets a framework found in it. There's no file.
+  /// one listing assets a framework found in it. There's no file. Only for application targets.
   Generated,
 }
 
@@ -2682,7 +2682,7 @@ pub trait Plugin: Sized + Send + Sync {
     Ok(())
   }
 
-  /// Called once the bundle graph is complete, for every dependency of every bundled asset that
+  /// Called once the application bundle graph is complete, for each dependency that
   /// resolves to an asset, in parallel. Return the module the importer sees in place of the
   /// asset, or `None` to leave the dependency to the next linker. Override when acting as a
   /// linker, and return quickly for dependencies the linker doesn't handle.
@@ -2695,7 +2695,7 @@ pub trait Plugin: Sized + Send + Sync {
     Ok(None)
   }
 
-  /// Called once the bundle graph is complete, for every dependency of every bundled asset that
+  /// Called once the application bundle graph is complete, for each dependency that
   /// this plugin resolved as [`ResolveResult::Generated`], in parallel. Return the module the
   /// importer sees, generated from the bundle graph. It's an error to return `None`. Override when
   /// acting as a resolver that resolves dependencies that way.
@@ -2708,7 +2708,7 @@ pub trait Plugin: Sized + Send + Sync {
     Ok(None)
   }
 
-  /// Called once for each bundle once the bundle graph is complete. Return a module that runs
+  /// Called for each application bundle once the bundle graph is complete. Return a module that runs
   /// when the bundle starts, before its entries, or `None`. Override when acting as a linker.
   fn link_entry(
     &self,

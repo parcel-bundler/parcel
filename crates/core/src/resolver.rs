@@ -27,6 +27,7 @@ pub trait Resolver: Send + Sync {
   ///
   /// It runs with the linkers (see [`crate::Linker`]): after bundling and naming, and before
   /// packaging. Generated modules may only require assets already in the graph.
+  /// Library targets cannot use [`ModuleGenerator`]. Resolve to a file or an external instead.
   #[allow(unused_variables)]
   fn generate(
     &self,

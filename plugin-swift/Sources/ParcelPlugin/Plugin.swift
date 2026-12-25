@@ -104,7 +104,8 @@ public protocol Resolver: Plugin {
   /// Returns the module for `dependency`, which this resolver resolved as
   /// ``ResolveResult/generated``, generated from the complete bundle graph. Called
   /// after bundling and before packaging, in parallel. It's an error to return
-  /// `nil`, as the default implementation does.
+  /// `nil`, as the default implementation does. Library targets cannot use
+  /// ``ResolveResult/generated``.
   func generate(_ dependency: GenerateDependency, in bundleGraph: BundleGraph, options: Options)
     async throws -> GeneratedModule?
 }
@@ -132,13 +133,13 @@ public protocol Linker: Plugin {
   /// Returns the module the importer of `dependency` sees in place of the asset it
   /// resolved to, or `nil` to leave the dependency to the next linker.
   ///
-  /// Called for every dependency of every bundled asset that resolves to an asset,
-  /// so return quickly for those the linker doesn't handle.
+  /// For application targets, called for each dependency that resolves to an
+  /// asset, so return quickly for those the linker doesn't handle.
   func link(_ dependency: LinkDependency, in bundleGraph: BundleGraph, options: Options)
     async throws -> GeneratedModule?
 
   /// Returns a module that runs when the bundle at index `bundle` starts, before
-  /// its entries, or `nil` for none. Called once for each bundle.
+  /// its entries, or `nil` for none. Called once for each application bundle.
   func linkEntry(_ bundle: BundleIndex, in bundleGraph: BundleGraph, options: Options)
     async throws -> GeneratedModule?
 }

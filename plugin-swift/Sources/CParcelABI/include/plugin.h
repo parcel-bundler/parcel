@@ -1579,8 +1579,8 @@ typedef struct GeneratedModule {
 /**
  * `parcel_plugin_link()`: decides what the importer of `dependency` sees in place of the asset it
  * resolved to, once the bundle graph is complete. Write a module into `*result`, whose `size`
- * Parcel set, and set `generated`, or leave it alone to let the next linker try. Called for every
- * dependency of every bundled asset that resolves to an asset, in parallel, so return quickly
+ * Parcel set, and set `generated`, or leave it alone to let the next linker try. For application
+ * targets, called in parallel for each dependency that resolves to an asset, so return quickly
  * when the dependency isn't one the linker handles. Fill in `diagnostic` to fail.
  */
 typedef void (*ParcelPluginLinkFn)(BundleGraph bundle_graph,
@@ -1594,7 +1594,8 @@ typedef void (*ParcelPluginLinkFn)(BundleGraph bundle_graph,
  * `parcel_plugin_generate()`: generates the module for a dependency this resolver resolved with
  * `PARCEL_RESOLUTION_GENERATED`, once the bundle graph is complete, e.g. one listing assets a
  * framework found in it. Write it into `*result`, whose `size` Parcel set, and set `generated`; it's
- * an error to leave it alone. Called in parallel. Fill in `diagnostic` to fail.
+ * an error to leave it alone. Library targets cannot use `PARCEL_RESOLUTION_GENERATED`.
+ * Called in parallel. Fill in `diagnostic` to fail.
  */
 typedef void (*ParcelPluginGenerateFn)(BundleGraph bundle_graph,
                                        const struct GenerateDependency *dependency,
@@ -1606,7 +1607,7 @@ typedef void (*ParcelPluginGenerateFn)(BundleGraph bundle_graph,
 /**
  * `parcel_plugin_link_entry()`: returns a module that runs when the bundle at `bundle` (an index
  * into the bundle graph) starts, before its entries, by writing it into `*result` and setting
- * `generated`. Called once for each bundle. Fill in `diagnostic` to fail.
+ * `generated`. Called once for each application bundle. Fill in `diagnostic` to fail.
  */
 typedef void (*ParcelPluginLinkEntryFn)(BundleGraph bundle_graph,
                                         BundleIndex bundle,
