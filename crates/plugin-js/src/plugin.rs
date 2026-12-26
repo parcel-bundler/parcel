@@ -9,7 +9,13 @@ use std::{
 
 use parcel_core::{
   Asset, AssetFlags, AssetIndex, AssetRequest, AssetTag, AssetTags, AssetType, BufferContent,
-  Bundle, BundleBehavior, BundleFlags, BundleGraph, BundleGraphDependencyResolution, CodePart, Content, ContentWithSourceMap, DependencyFlags, DependencyResolution, Entry, EntryResolver, Environment, EnvironmentFlags, ExportsCondition, FileContent, GenerateDependency, GeneratedCode, GeneratedFor, GeneratedModule, ImportType, LinkDependency, Linker, LogMessage, ModuleGenerator, Namer, Optimizer, OutputFormat, PathId, PluginContext, Priority, Reporter, ReporterEvent, Resolver, SourceLocation, SourceType, SourceUrl, SpecifierType, Target, TargetOptions, Transformer,
+  Bundle, BundleBehavior, BundleFlags, BundleGraph, BundleGraphDependencyResolution, CodePart,
+  Content, ContentWithSourceMap, DependencyFlags, DependencyResolution, Entry, EntryResolver,
+  Environment, EnvironmentFlags, ExportsCondition, FileContent, GenerateDependency, GeneratedCode,
+  GeneratedFor, GeneratedModule, ImportType, LinkDependency, Linker, LogMessage, ModuleGenerator,
+  Namer, Optimizer, OutputFormat, PathId, PluginContext, Priority, Reporter, ReporterEvent,
+  Resolver, SourceLocation, SourceType, SourceUrl, SpecifierType, Target, TargetOptions,
+  Transformer,
 };
 use rquickjs::{
   Class, Coerced, Ctx, FromJs, Function, IntoJs, JsLifetime, Object, Symbol, TypedArray,
@@ -1162,6 +1168,7 @@ fn import_type<'js>(
       Some("text") => ImportType::Text,
       Some("bytes") => ImportType::Bytes,
       Some("none") => ImportType::None,
+      Some("assets") => ImportType::Assets,
       Some(value) => {
         return Err(rquickjs::Exception::throw_type(
           ctx,
@@ -2200,6 +2207,7 @@ impl JsDependency {
       ImportType::Text => "text",
       ImportType::Bytes => "bytes",
       ImportType::None => "none",
+      ImportType::Assets => "assets",
     })
   }
 

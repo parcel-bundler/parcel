@@ -183,6 +183,11 @@ pub enum AssetType {
   Xml,
   Rss,
   Atom,
+  Woff,
+  Woff2,
+  Ttf,
+  Otf,
+  Eot,
 }
 
 impl Default for AssetType {
@@ -244,6 +249,11 @@ impl AssetType {
       AssetType::Bmp => "bmp",
       AssetType::Ico => "ico",
       AssetType::Avif => "avif",
+      AssetType::Woff => "woff",
+      AssetType::Woff2 => "woff2",
+      AssetType::Ttf => "ttf",
+      AssetType::Otf => "otf",
+      AssetType::Eot => "eot",
       AssetType::Other(s) => s,
     }
   }
@@ -281,6 +291,11 @@ impl AssetType {
       "bmp" => AssetType::Bmp,
       "ico" => AssetType::Ico,
       "avif" => AssetType::Avif,
+      "woff" => AssetType::Woff,
+      "woff2" => AssetType::Woff2,
+      "ttf" => AssetType::Ttf,
+      "otf" => AssetType::Otf,
+      "eot" => AssetType::Eot,
       ext => AssetType::Other(ext.into()),
     }
   }
@@ -338,6 +353,16 @@ impl AssetType {
       "image/bmp" => AssetType::Bmp,
       "image/x-icon" | "image/vnd.microsoft.icon" => AssetType::Ico,
       "image/avif" => AssetType::Avif,
+      "font/woff" => AssetType::Woff,
+      "font/woff2" => AssetType::Woff2,
+      "font/ttf" => AssetType::Ttf,
+      "application/x-font-ttf" => AssetType::Ttf,
+      "application/x-font-truetype" => AssetType::Ttf,
+      "font/otf" => AssetType::Otf,
+      "application/vnd.ms-opentype" => AssetType::Otf,
+      "application/x-font-opentype" => AssetType::Otf,
+      "application/x-font-otf" => AssetType::Otf,
+      "application/vnd.ms-fontobject" => AssetType::Eot,
       mime => AssetType::Other(
         mime
           .split('/')
@@ -377,6 +402,11 @@ impl AssetType {
       AssetType::Bmp => "image/bmp",
       AssetType::Ico => "image/x-icon",
       AssetType::Avif => "image/avif",
+      AssetType::Woff => "font/woff",
+      AssetType::Woff2 => "font/woff2",
+      AssetType::Ttf => "font/ttf",
+      AssetType::Otf => "font/otf",
+      AssetType::Eot => "application/vnd.ms-fontobject",
       AssetType::Other(_) => "application/octet-stream",
     }
   }

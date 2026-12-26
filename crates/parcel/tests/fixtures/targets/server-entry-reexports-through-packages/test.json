@@ -1,0 +1,13 @@
+[
+  {
+    "description": "a server entry's exports keep what they use through re-exports from packages without side effects",
+    "input": "index.mjs",
+    "options": {"mode": "production"},
+    "output": "uneval:undefined"
+  },
+  {
+    "description": "a server entry's exports keep what they use through re-exports from packages without side effects (in development)",
+    "input": "index.mjs",
+    "output": "uneval:undefined"
+  }
+]

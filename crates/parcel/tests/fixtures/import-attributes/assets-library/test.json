@@ -1,0 +1,19 @@
+{
+  "description": "should report importing assets in a library, whose consumer's bundler names the files",
+  "input": ".",
+  "diagnostics": [
+    {
+      "message": "Cannot import the assets of './client.js' in a library: the bundler that builds the library's consumer names its files.",
+      "origin": "@parcel/packager-js",
+      "codeFrames": [
+        {
+          "url": null,
+          "codeHighlights": [
+            {"message": null, "start": {"line": 1, "column": 20}, "end": {"line": 1, "column": 33}}
+          ]
+        }
+      ],
+      "hints": []
+    }
+  ]
+}
