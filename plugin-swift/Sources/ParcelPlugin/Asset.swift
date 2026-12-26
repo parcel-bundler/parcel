@@ -195,13 +195,14 @@ public struct Asset {
     bundleBehavior: BundleBehavior = .none,
     flags: DependencyFlags = [],
     conditions: ExportsConditions = [],
-    importType: ImportType = .javaScript
+    importType: ImportType = .javaScript,
+    environment: Environment? = nil
   ) throws(Diagnostic) {
     try addDependency(
       DependencyOptions(
         specifier, specifierType: specifierType, priority: priority,
         bundleBehavior: bundleBehavior, flags: flags, conditions: conditions,
-        importType: importType))
+        importType: importType, environment: environment))
   }
 
   /// Resolves `dependency` with the configured resolvers, exactly as if it had
@@ -237,6 +238,7 @@ public struct Asset {
         case 1: return filePath.map { .file($0, pipeline: pipeline) }
         case 2: return .external
         case 3: return .excluded
+        case 4: return .generated
         // A kind of resolution this SDK predates, which a plugin cannot act on.
         default: return nil
         }
@@ -260,6 +262,25 @@ public struct Asset {
   public func addExportSymbol(_ name: String) {
     guard !name.isEmpty else { return }
     host { withBytes(name) { parcel_asset_add_export_symbol(raw, $0, $1) } }
+  }
+
+  // ── Tags ─────────────────────────────────────────────────────────────────
+
+  /// Tags the asset with `tag`, for plugins to find it by later, e.g. a linker
+  /// with ``BundleGraph/assets(tagged:)``. Does nothing on a Parcel too old to
+  /// support tags.
+  public func addTag(_ tag: Tag) {
+    host { tag.withRaw { parcel_asset_add_tag(raw, $0) } }
+  }
+
+  /// Removes `tag` from the asset.
+  public func removeTag(_ tag: Tag) {
+    host { tag.withRaw { parcel_asset_remove_tag(raw, $0) } }
+  }
+
+  /// Whether the asset has `tag`.
+  public func hasTag(_ tag: Tag) -> Bool {
+    host { tag.withRaw { parcel_asset_has_tag(raw, $0) } }
   }
 
   // ── Custom content ───────────────────────────────────────────────────────

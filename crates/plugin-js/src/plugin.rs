@@ -8,12 +8,13 @@ use std::{
 };
 
 use parcel_core::{
-  Asset, AssetFlags, AssetIndex, AssetRequest, AssetType, BufferContent, Bundle, BundleBehavior,
-  BundleFlags, BundleGraph, BundleGraphDependencyResolution, Content, ContentWithSourceMap,
-  DependencyFlags, DependencyResolution, Environment, EnvironmentFlags, ExportsCondition,
-  FileContent, ImportType, LogMessage, Namer, Optimizer, OutputFormat, PathId, PluginContext,
-  Priority, Reporter, ReporterEvent, Resolver, SourceLocation, SourceType, SourceUrl,
-  SpecifierType, Target, Transformer,
+  Asset, AssetFlags, AssetIndex, AssetRequest, AssetTag, AssetTags, AssetType, BufferContent,
+  Bundle, BundleBehavior, BundleFlags, BundleGraph, BundleGraphDependencyResolution, CodePart,
+  Content, ContentWithSourceMap, DependencyFlags, DependencyResolution, Environment,
+  EnvironmentFlags, ExportsCondition, FileContent, GenerateDependency, GeneratedCode, GeneratedFor,
+  GeneratedModule, ImportType, LinkDependency, Linker, LogMessage, ModuleGenerator, Namer,
+  Optimizer, OutputFormat, PathId, PluginContext, Priority, Reporter, ReporterEvent, Resolver,
+  SourceLocation, SourceType, SourceUrl, SpecifierType, Target, Transformer,
 };
 use rquickjs::{
   Class, Coerced, Ctx, FromJs, Function, IntoJs, JsLifetime, Object, Symbol, TypedArray,
@@ -27,12 +28,18 @@ use crate::{
 };
 
 pub struct JsPlugin {
-  path: String,
+  path: PathId,
   /// The plugin's name in .parcelrc, which its diagnostics are attributed to.
   origin: String,
   config: Option<serde_json::Value>,
   reporter_methods: ReporterMethods,
+  tag_owner: Arc<str>,
 }
+
+/// The package whose namespace the running plugin's asset tags are in (see [`AssetTag::new`]), so
+/// plugins' tags never collide. Stored for the duration of each call into a JS plugin.
+#[derive(JsLifetime, Trace, Clone)]
+struct TagOwner(#[qjs(skip_trace)] Arc<str>);
 
 pub struct ReporterMethods(AtomicU8);
 
@@ -67,12 +74,18 @@ impl ReporterMethods {
 }
 
 impl JsPlugin {
-  pub fn new(path: PathId, origin: &str, config: Option<serde_json::Value>) -> JsPlugin {
+  pub fn new(
+    path: PathId,
+    origin: &str,
+    package_name: &str,
+    config: Option<serde_json::Value>,
+  ) -> JsPlugin {
     JsPlugin {
-      path: path.with_path(|path| path.to_str().unwrap().to_owned()),
-      origin: origin.to_owned(),
+      path,
+      origin: origin.into(),
       config,
       reporter_methods: ReporterMethods::new(),
+      tag_owner: package_name.into(),
     }
   }
 
@@ -84,7 +97,17 @@ impl JsPlugin {
   where
     F: FnOnce(&Ctx) -> rquickjs::Result<R>,
   {
-    with_named_plugin_env(options, Some(&self.origin), f)
+    let owner = self.tag_owner.clone();
+    with_named_plugin_env(options, Some(&self.origin), |ctx| {
+      // Called back from another plugin's JS: restore its owner afterwards.
+      let outer = ctx.store_userdata(TagOwner(owner))?;
+      let result = f(ctx);
+      ctx.remove_userdata::<TagOwner>()?;
+      if let Some(outer) = outer {
+        ctx.store_userdata(*outer)?;
+      }
+      result
+    })
   }
 
   fn config_to_js<'js>(&self, ctx: &Ctx<'js>) -> rquickjs::Result<rquickjs::Value<'js>> {
@@ -159,7 +182,14 @@ pub fn load_module<'js>(ctx: &Ctx<'js>, path: &str) -> rquickjs::Result<Object<'
 }
 
 /// The kinds of plugin `@parcel/plugin` registers, each under its own key.
-const PLUGIN_KINDS: [&str; 5] = ["transformer", "resolver", "namer", "optimizer", "reporter"];
+const PLUGIN_KINDS: [&str; 6] = [
+  "transformer",
+  "resolver",
+  "namer",
+  "optimizer",
+  "reporter",
+  "linker",
+];
 
 /// The object a plugin of `kind` registered (e.g. with `new Transformer({...})`) in the module
 /// itself or its default export.
@@ -184,7 +214,9 @@ impl JsPlugin {
   /// Loads the plugin and returns the object it registered as a plugin of `kind`, the one
   /// holding `transform`, `resolve`, `name`, `optimize` or the reporter methods.
   fn plugin_config<'js>(&self, ctx: &Ctx<'js>, kind: &str) -> rquickjs::Result<Object<'js>> {
-    let module = load_module(ctx, &self.path)?;
+    let module = self
+      .path
+      .with_path(|path| load_module(ctx, &path.to_string_lossy()))?;
     if let Some(plugin) = registered_plugin(ctx, &module, format!("parcel.plugin.v3.{kind}"))? {
       return Ok(plugin);
     }
@@ -447,6 +479,7 @@ fn resolve<'js>(
     Ok(DependencyResolution::None) => Ok(rquickjs::Value::new_null(ctx.clone())),
     Ok(DependencyResolution::External) => Ok(flag_object(&ctx, "isExternal")?),
     Ok(DependencyResolution::Excluded) => Ok(flag_object(&ctx, "isExcluded")?),
+    Ok(DependencyResolution::Generate(_)) => Ok(flag_object(&ctx, "generate")?),
     Ok(DependencyResolution::Deferred(req)) if req.loc.url.to_file_path().is_ok() => {
       let result = Object::new(ctx.clone())?;
       let path = req.loc.url.to_file_path().unwrap();
@@ -491,6 +524,7 @@ impl Resolver for JsPlugin {
     pipeline: Option<&str>,
     ctx: &parcel_core::PluginContext,
   ) -> Result<parcel_core::DependencyResolution, parcel_core::DiagnosticList> {
+    let context = ctx;
     let options = ctx.options;
     with_call_scope(|scope| {
       self.with_env(options, |ctx| {
@@ -529,6 +563,11 @@ impl Resolver for JsPlugin {
           if res.get::<_, Option<bool>>("isExternal")? == Some(true) {
             return Ok(DependencyResolution::External);
           }
+          if res.get::<_, Option<bool>>("generate")? == Some(true) {
+            return ModuleGenerator::new(context)
+              .map(DependencyResolution::Generate)
+              .map_err(|diagnostic| rquickjs::Exception::throw_message(ctx, &diagnostic.message));
+          }
 
           let file_path: Option<String> = res.get("filePath")?;
           if let Some(file_path) = file_path {
@@ -547,6 +586,7 @@ impl Resolver for JsPlugin {
             };
             let side_effects: Option<bool> = res.get("sideEffects")?;
             let code: Option<String> = res.get("code")?;
+            let tags = resolved_tags(ctx, res.get("tags")?, &self.tag_owner)?;
             let result_pipeline: rquickjs::Value = res.get("pipeline")?;
             let path = PathId::new(Path::new(&file_path));
             let url = SourceUrl::from_path_and_query(&path, query.as_ref().map(|s| s.as_str()));
@@ -572,11 +612,62 @@ impl Resolver for JsPlugin {
               ty,
               side_effects: side_effects.unwrap_or(true),
               unique_key: None,
+              tags,
             })));
           }
         }
 
         Ok(DependencyResolution::None)
+      })
+    })
+  }
+
+  fn generate(
+    &self,
+    dependency: &GenerateDependency,
+    bundle_graph: &BundleGraph,
+    options: &parcel_core::ParcelOptions,
+  ) -> Result<Option<GeneratedModule>, parcel_core::DiagnosticList> {
+    let generated_for = GeneratedFor::Importer(dependency.importer_index);
+    with_call_scope(|scope| {
+      let graph = Rc::new(scope.wrap_graph(bundle_graph, options));
+      self.with_env(options, |ctx| {
+        let config = self.plugin_config(ctx, "resolver")?;
+        let Some(generate) = config.get::<_, Option<Function>>("generate")? else {
+          return Ok(None);
+        };
+        let args = Object::new(ctx.clone())?;
+        args.set(
+          "dependency",
+          JsDependency {
+            dep: JsDependencyValue::Graph {
+              graph: graph.clone(),
+              asset: dependency.importer_index,
+              index: dependency.dependency_index,
+            },
+          },
+        )?;
+        args.set(
+          "importer",
+          JsAsset::from_graph(graph.clone(), dependency.importer_index),
+        )?;
+        args.set("bundleGraph", JsBundleGraph::new(graph.clone()))?;
+        args.set("config", self.config_to_js(ctx)?)?;
+        args.set(
+          "options",
+          JsOptions {
+            options: scope.wrap(options),
+          },
+        )?;
+        let result: rquickjs::Value = generate.call((This(config), args))?;
+        Self::generated_module_from_js(ctx, result, &graph, generated_for, || {
+          Ok(format!(
+            "{}_{}_{}",
+            self.link_id_prefix(),
+            graph.with(|graph| graph.asset_id(dependency.importer_index).to_owned())?,
+            dependency.dependency_index
+          ))
+        })
       })
     })
   }
@@ -672,8 +763,8 @@ impl JsPlugin {
       // rather than repeating this for every event of every build.
       return Err(with_origin(
         parcel_core::Diagnostic::from_message(format!(
-          "{} is configured as a reporter but exports none of {}",
-          self.path,
+          "{:?} is configured as a reporter but exports none of {}",
+          self.path.to_path_buf(),
           ReporterMethods::NAMES.join(", ")
         ))
         .into(),
@@ -878,6 +969,7 @@ fn import_type<'js>(
       Some("stylesheet") => ImportType::StyleSheet,
       Some("text") => ImportType::Text,
       Some("bytes") => ImportType::Bytes,
+      Some("none") => ImportType::None,
       Some(value) => {
         return Err(rquickjs::Exception::throw_type(
           ctx,
@@ -931,6 +1023,14 @@ fn dependency_from_js<'js>(
   let target = match options.get::<_, Option<Class<JsTarget>>>("target")? {
     Some(target) => target.borrow().target.clone(),
     None => asset.target.clone(),
+  };
+  // As the `with {env: '...'}` import attribute.
+  let target = match options.get::<_, Option<String>>("env")? {
+    Some(env) => target.with_environment(
+      Environment::try_from(env.as_str())
+        .map_err(|error| rquickjs::Exception::throw_type(ctx, &error.message))?,
+    ),
+    None => target,
   };
   let (conditions, custom_conditions) = package_conditions(
     options
@@ -1038,6 +1138,7 @@ fn dependency_from_js<'js>(
       side_effects: true,
       // Distinguishes the assets one asset emits, which share its file.
       unique_key: Some(dep.specifier.as_ref().into()),
+      tags: Default::default(),
     }));
   }
   dep.set_placeholder();
@@ -1173,6 +1274,22 @@ impl<'js> Trace<'js> for JsBundleGraph {
 
 #[methods(rename_all = "camelCase")]
 impl JsBundleGraph {
+  /// The assets with the tag `name` of the package `owner`, by default this plugin's own package.
+  fn get_assets_with_tag(
+    &self,
+    ctx: Ctx<'_>,
+    name: String,
+    owner: rquickjs::function::Opt<String>,
+  ) -> rquickjs::Result<Vec<JsAsset>> {
+    let tag = tag_id(&ctx, &name, owner.0)?;
+    self.graph.with(|graph| {
+      graph
+        .assets_with_tag(tag)
+        .map(|index| JsAsset::from_graph(self.graph.clone(), index))
+        .collect()
+    })
+  }
+
   fn get_bundles(&self) -> rquickjs::Result<Vec<JsBundle>> {
     let len = self.graph.with(|graph| graph.bundles.len())?;
     Ok(self.bundles(0..len))
@@ -1263,6 +1380,35 @@ impl JsBundleGraph {
     Ok(index.map(|index| JsAsset::from_graph(self.graph.clone(), index)))
   }
 
+  /// The names of the asset's exports, including those it re-exports.
+  fn get_exports(&self, asset: Class<'_, JsAsset>) -> rquickjs::Result<Vec<String>> {
+    let index = graph_asset_index(&self.graph, &asset.borrow())?;
+    self.graph.with(|graph| {
+      let environment = graph.asset_graph.asset(index).target.environment;
+      graph
+        .asset_graph
+        .get_exports(index, environment)
+        .into_iter()
+        .map(|(name, _)| name.as_str().to_owned())
+        .collect()
+    })
+  }
+
+  /// The names of the asset's exports that something in the graph uses.
+  fn get_used_exports(&self, asset: Class<'_, JsAsset>) -> rquickjs::Result<Vec<String>> {
+    let index = graph_asset_index(&self.graph, &asset.borrow())?;
+    self.graph.with(|graph| {
+      let environment = graph.asset_graph.asset(index).target.environment;
+      graph
+        .asset_graph
+        .get_exports(index, environment)
+        .into_iter()
+        .filter(|(_, resolution)| resolution.is_used(&graph.asset_graph))
+        .map(|(name, _)| name.as_str().to_owned())
+        .collect()
+    })
+  }
+
   /// The bundle that `dependency` references, if it resolves to a different bundle.
   fn get_referenced_bundle(
     &self,
@@ -1316,6 +1462,40 @@ impl JsBundleGraph {
       )),
     }
   }
+}
+
+/// The tag `name` of the package `owner`, or of the running plugin's own package.
+fn tag_id(ctx: &Ctx<'_>, name: &str, owner: Option<String>) -> rquickjs::Result<AssetTag> {
+  if name.is_empty() {
+    return Err(rquickjs::Exception::throw_type(
+      ctx,
+      "A tag's name must not be empty",
+    ));
+  }
+  if let Some(owner) = owner {
+    return Ok(AssetTag::new(&owner, name));
+  }
+  match ctx.userdata::<TagOwner>() {
+    Some(owner) => Ok(AssetTag::new(&owner.0, name)),
+    None => Err(rquickjs::Error::new_from_js_message(
+      "tag",
+      "tag",
+      "Tags can only be used during a plugin call",
+    )),
+  }
+}
+
+/// The tags a resolver returned, as an array of names, in the namespace of `owner`.
+fn resolved_tags(
+  ctx: &Ctx<'_>,
+  tags: Option<Vec<String>>,
+  owner: &str,
+) -> rquickjs::Result<AssetTags> {
+  let mut result = AssetTags::default();
+  for name in tags.unwrap_or_default() {
+    result.insert(tag_id(ctx, &name, Some(owner.to_owned()))?);
+  }
+  Ok(result)
 }
 
 #[derive(JsLifetime)]
@@ -1577,6 +1757,29 @@ impl JsAsset {
     })?
   }
 
+  /// Whether the asset has the tag `name` of the package `owner`, by default this plugin's own
+  /// package.
+  fn has_tag(
+    &self,
+    ctx: Ctx<'_>,
+    name: String,
+    owner: rquickjs::function::Opt<String>,
+  ) -> rquickjs::Result<bool> {
+    let tag = tag_id(&ctx, &name, owner.0)?;
+    self.with_asset(|asset| asset.tags.contains(&tag))
+  }
+
+  /// Tags the asset with this plugin's tag `name`.
+  fn add_tag(&mut self, ctx: Ctx<'_>, name: String) -> rquickjs::Result<()> {
+    let tag = tag_id(&ctx, &name, None)?;
+    self.with_asset_mut(|asset| asset.tags.insert(tag))
+  }
+
+  fn remove_tag(&mut self, ctx: Ctx<'_>, name: String) -> rquickjs::Result<()> {
+    let tag = tag_id(&ctx, &name, None)?;
+    self.with_asset_mut(|asset| asset.tags.remove(&tag))
+  }
+
   #[qjs(get)]
   fn pipeline(&self) -> rquickjs::Result<Option<String>> {
     self.with_asset(|asset| asset.pipeline.as_ref().map(|pipeline| pipeline.to_string()))
@@ -1804,6 +2007,7 @@ impl JsDependency {
       ImportType::Url => "url",
       ImportType::Text => "text",
       ImportType::Bytes => "bytes",
+      ImportType::None => "none",
     })
   }
 
@@ -2016,4 +2220,261 @@ fn js_location<'js>(ctx: &Ctx<'js>, line: u32, column: u32) -> rquickjs::Result<
   location.set("line", line)?;
   location.set("column", column)?;
   Ok(location)
+}
+
+/// The index of a graph asset passed back from JavaScript, which must belong to `graph`.
+fn graph_asset_index(graph: &Rc<ScopedGraph>, asset: &JsAsset) -> rquickjs::Result<AssetIndex> {
+  match &asset.asset {
+    JsAssetValue::Graph {
+      graph: asset_graph,
+      index,
+    } => {
+      same_graph(graph, asset_graph, "Asset")?;
+      Ok(*index)
+    }
+    JsAssetValue::Owned(_) => Err(rquickjs::Error::new_from_js_message(
+      "Asset",
+      "Asset",
+      "Asset belongs to a different BundleGraph",
+    )),
+  }
+}
+
+/// `Symbol.for(key)`.
+fn symbol_for<'js>(ctx: &Ctx<'js>, key: &str) -> rquickjs::Result<Symbol<'js>> {
+  let symbol: Object = ctx.globals().get("Symbol")?;
+  let symbol_for: Function = symbol.get("for")?;
+  symbol_for.call((key,))
+}
+
+fn link_error(message: impl Into<String>) -> rquickjs::Error {
+  rquickjs::Error::new_from_js_message("value", "generated code", message.into())
+}
+
+/// Converts generated code made with `code` from `@parcel/plugin` to core's parts. Its parts refer to
+/// assets and bundles of `graph`, which become their indices.
+fn generated_code_from_js<'js>(
+  ctx: &Ctx<'js>,
+  value: &rquickjs::Value<'js>,
+  graph: &Rc<ScopedGraph>,
+) -> rquickjs::Result<GeneratedCode> {
+  let code_key = symbol_for(ctx, "parcel.code")?;
+  let part_key = symbol_for(ctx, "parcel.code.part")?;
+  let mut code = GeneratedCode::default();
+  append_generated_code(ctx, value, graph, &code_key, &part_key, &mut code)?;
+  Ok(code)
+}
+
+fn append_generated_code<'js>(
+  ctx: &Ctx<'js>,
+  value: &rquickjs::Value<'js>,
+  graph: &Rc<ScopedGraph>,
+  code_key: &Symbol<'js>,
+  part_key: &Symbol<'js>,
+  code: &mut GeneratedCode,
+) -> rquickjs::Result<()> {
+  let parts: Option<rquickjs::Array> = value
+    .as_object()
+    .map(|object| object.get(code_key.clone()))
+    .transpose()?
+    .flatten();
+  let Some(parts) = parts else {
+    return Err(link_error(
+      "Expected generated code, created with the code`...` tag from @parcel/plugin",
+    ));
+  };
+  for part in parts.iter::<rquickjs::Value>() {
+    let part = part?;
+    if let Some(text) = part.as_string() {
+      code.push_str(&text.to_string()?);
+      continue;
+    }
+    let Some(entry) = part
+      .as_object()
+      .map(|object| object.get::<_, Option<rquickjs::Array>>(part_key.clone()))
+      .transpose()?
+      .flatten()
+    else {
+      return Err(link_error(
+        "Generated code contains a value that isn't text or a part",
+      ));
+    };
+    let kind: String = entry.get(0)?;
+    let value: rquickjs::Value = entry.get(1)?;
+    let asset = |value: &rquickjs::Value<'js>| -> rquickjs::Result<AssetIndex> {
+      graph_asset_index(
+        graph,
+        &Class::<JsAsset>::from_js(ctx, value.clone())?.borrow(),
+      )
+    };
+    let bundle = |value: &rquickjs::Value<'js>| -> rquickjs::Result<usize> {
+      let bundle = Class::<JsBundle>::from_js(ctx, value.clone())?;
+      let bundle = bundle.borrow();
+      same_graph(graph, &bundle.graph, "Bundle")?;
+      Ok(bundle.index)
+    };
+    code.push(match kind.as_str() {
+      "require" => CodePart::Require(asset(&value)?),
+      "assetId" => CodePart::AssetId(asset(&value)?),
+      "bundleName" => CodePart::BundleName(bundle(&value)?),
+      "bundleUrl" => CodePart::BundleUrl(bundle(&value)?),
+      "importMap" => {
+        let bundles = rquickjs::Array::from_js(ctx, value)?
+          .iter::<rquickjs::Value>()
+          .map(|value| bundle(&value?))
+          .collect::<rquickjs::Result<Vec<_>>>()?;
+        CodePart::ImportMap {
+          bundles: bundles.into(),
+          omit_empty_after: None,
+        }
+      }
+      "quote" => {
+        let mut quoted = GeneratedCode::default();
+        append_generated_code(ctx, &value, graph, code_key, part_key, &mut quoted)?;
+        CodePart::Quoted(quoted)
+      }
+      kind => return Err(link_error(format!("Unknown generated code part: {kind}"))),
+    });
+  }
+  Ok(())
+}
+
+impl JsPlugin {
+  /// A prefix for the ids of the modules this plugin generates, so two plugins' ids can't collide.
+  fn link_id_prefix(&self) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    self.origin.hash(&mut hasher);
+    format!("l{:06x}", hasher.finish() & 0xffffff)
+  }
+
+  /// Converts what a linker method or a resolver's `generate` returned: nullish for no module, or a
+  /// `GeneratedModule`.
+  fn generated_module_from_js<'js>(
+    ctx: &Ctx<'js>,
+    result: rquickjs::Value<'js>,
+    graph: &Rc<ScopedGraph>,
+    generated_for: GeneratedFor,
+    default_id: impl FnOnce() -> rquickjs::Result<String>,
+  ) -> rquickjs::Result<Option<GeneratedModule>> {
+    let result = await_promise(ctx, result)?;
+    if result.is_null() || result.is_undefined() {
+      return Ok(None);
+    }
+    let result = result.into_object().ok_or_else(|| {
+      rquickjs::Error::new_from_js_message("generated module", "object", "Expected an object")
+    })?;
+    let code = generated_code_from_js(ctx, &result.get("code")?, graph)?;
+    let id = match result.get::<_, Option<String>>("id")? {
+      Some(id) => id,
+      None => default_id()?,
+    };
+    graph.with(|graph| Some(GeneratedModule::from_code(id, code, generated_for, graph)))
+  }
+}
+
+impl Linker for JsPlugin {
+  fn link(
+    &self,
+    dependency: &LinkDependency,
+    bundle_graph: &BundleGraph,
+    options: &parcel_core::ParcelOptions,
+  ) -> Result<Option<GeneratedModule>, parcel_core::DiagnosticList> {
+    with_call_scope(|scope| {
+      let graph = Rc::new(scope.wrap_graph(bundle_graph, options));
+      self.with_env(options, |ctx| {
+        let config = self.plugin_config(ctx, "linker")?;
+        let Some(link) = config.get::<_, Option<Function>>("link")? else {
+          return Ok(None);
+        };
+        let args = Object::new(ctx.clone())?;
+        args.set(
+          "dependency",
+          JsDependency {
+            dep: JsDependencyValue::Graph {
+              graph: graph.clone(),
+              asset: dependency.importer_index,
+              index: dependency.dependency_index,
+            },
+          },
+        )?;
+        args.set(
+          "importer",
+          JsAsset::from_graph(graph.clone(), dependency.importer_index),
+        )?;
+        args.set(
+          "target",
+          JsAsset::from_graph(graph.clone(), dependency.target_index),
+        )?;
+        match dependency.bundle_index {
+          Some(index) => args.set("bundle", JsBundle::new(index as usize, graph.clone()))?,
+          None => args.set("bundle", rquickjs::Value::new_null(ctx.clone()))?,
+        }
+        args.set("bundleGraph", JsBundleGraph::new(graph.clone()))?;
+        args.set("config", self.config_to_js(ctx)?)?;
+        args.set(
+          "options",
+          JsOptions {
+            options: scope.wrap(options),
+          },
+        )?;
+        let result: rquickjs::Value = link.call((This(config), args))?;
+        Self::generated_module_from_js(
+          ctx,
+          result,
+          &graph,
+          GeneratedFor::Importer(dependency.importer_index),
+          || {
+            Ok(format!(
+              "{}_{}_{}",
+              self.link_id_prefix(),
+              graph.with(|graph| graph.asset_id(dependency.importer_index).to_owned())?,
+              dependency.dependency_index
+            ))
+          },
+        )
+      })
+    })
+  }
+
+  fn link_entry(
+    &self,
+    bundle_index: usize,
+    bundle_graph: &BundleGraph,
+    options: &parcel_core::ParcelOptions,
+  ) -> Result<Option<GeneratedModule>, parcel_core::DiagnosticList> {
+    with_call_scope(|scope| {
+      let graph = Rc::new(scope.wrap_graph(bundle_graph, options));
+      self.with_env(options, |ctx| {
+        let config = self.plugin_config(ctx, "linker")?;
+        let Some(link_entry) = config.get::<_, Option<Function>>("linkEntry")? else {
+          return Ok(None);
+        };
+        let args = Object::new(ctx.clone())?;
+        args.set("bundle", JsBundle::new(bundle_index, graph.clone()))?;
+        args.set("bundleGraph", JsBundleGraph::new(graph.clone()))?;
+        args.set("config", self.config_to_js(ctx)?)?;
+        args.set(
+          "options",
+          JsOptions {
+            options: scope.wrap(options),
+          },
+        )?;
+        let result: rquickjs::Value = link_entry.call((This(config), args))?;
+        Self::generated_module_from_js(
+          ctx,
+          result,
+          &graph,
+          GeneratedFor::Bundle(bundle_index),
+          || {
+            Ok(format!(
+              "{}_e{:x}",
+              self.link_id_prefix(),
+              graph.with(|graph| graph.bundles[bundle_index].id)?
+            ))
+          },
+        )
+      })
+    })
+  }
 }

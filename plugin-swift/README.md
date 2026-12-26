@@ -1,7 +1,7 @@
 # Parcel plugin SDK for Swift
 
-Write native Parcel transformers, resolvers, namers, optimizers, and reporters in
-Swift. Plugins are dynamic libraries that Parcel loads through its C plugin ABI,
+Write native Parcel transformers, resolvers, namers, linkers,
+optimizers, and reporters in Swift. Plugins are dynamic libraries that Parcel loads through its C plugin ABI,
 just like plugins built with the Rust (`crates/parcel-plugin`) and Go
 (`plugin-go`) SDKs.
 
@@ -62,8 +62,8 @@ Then build it with `swift build -c release`, and add `.build/release/libTxtTrans
 }
 ```
 
-A plugin conforms to one or more of `Transformer`, `Resolver`, `Namer`,
-`Optimizer`, and `Reporter`. Its `Config` is decoded from the plugin's options in
+A plugin conforms to one or more of `Transformer`, `Resolver`,
+`Namer`, `Linker`, `Optimizer`, and `Reporter`. Its `Config` is decoded from the plugin's options in
 the `.parcelrc` with `JSONDecoder`. A plugin without options declares
 `init(config: NoConfig, context: InitContext)`. `#parcelPlugin` exports the type, and must appear
 exactly once in a library.
@@ -71,6 +71,56 @@ exactly once in a library.
 The [examples](Examples/Sources) cover every kind of plugin, as well as custom
 asset content and async code. Parcel's integration tests build them all; see
 `crates/parcel-plugin/tests/swift_plugins.rs`.
+
+## Frameworks
+
+Several kinds of plugin work together to build a framework. The
+[ServerFunctionLinker example](Examples/Sources/ServerFunctionLinker) uses all of
+them in one plugin.
+
+### Linkers
+
+A `Linker` generates modules once the bundle graph is complete. All of its methods are
+optional, and return `nil` to leave a dependency to the next linker. Name it under
+`linkers` in the `.parcelrc`.
+
+- `link(_:in:options:)` replaces what an importer sees for a dependency.
+- `linkEntry(_:in:options:)` returns a module that runs when a bundle starts.
+
+A `Resolver` can generate modules from the bundle graph too, such as a list of every
+route: resolve the dependency as `.generated`, and implement `generate(_:in:options:)`.
+
+The code is `GeneratedCode`, a string literal that can refer to assets and bundles, whose
+final ids and names Parcel fills in later:
+
+```swift
+func link(_ dependency: LinkDependency, in bundleGraph: BundleGraph, options: Options)
+  async throws -> GeneratedModule?
+{
+  guard bundleGraph.asset(at: dependency.target)?.hasTag(Self.serverModule) == true else {
+    return nil
+  }
+  return GeneratedModule(
+    """
+    exports.id = \(assetID: dependency.target);
+    exports.call = (...args) => \(require: dependency.target).default(...args);
+    """)
+}
+```
+
+There are also `\(bundleName:)`, `\(bundleURL:)`, `\(importMap:)`, and `\(quote:)`,
+which makes a string literal of other `GeneratedCode`. Anything without a label is
+inserted as code, unescaped, so make a value a JavaScript string literal first.
+
+### Tags
+
+A `Tag` marks an asset for a plugin to find later. A transformer adds one with
+`asset.addTag(_:)`, or a resolver with the `tags` of its result, and a linker finds the
+assets with `bundleGraph.assets(tagged:)`, or checks one with `hasTag(_:)`.
+
+`Tag("server-module")` is namespaced by your module, so other plugins can use the same
+name. `Tag("route", owner: "some-router-plugin")` is another plugin's: `owner` is a JS
+plugin's package name, a Rust plugin's crate name, or a Swift plugin's module name.
 
 ## Concurrency
 

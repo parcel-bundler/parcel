@@ -72,6 +72,7 @@ impl MdxAsset {
       side_effects: true,
       target: config.target.clone(),
       unique_key: Some(unique_key.into()),
+      tags: Default::default(),
     }
   }
 }

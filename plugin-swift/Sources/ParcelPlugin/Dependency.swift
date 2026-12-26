@@ -9,6 +9,11 @@ public struct DependencyOptions: Hashable, Sendable {
   public var flags: DependencyFlags
   public var conditions: ExportsConditions
   public var importType: ImportType
+  /// The environment the dependency is resolved and built in, as with the
+  /// `with {env: '...'}` import attribute, or `nil` for the asset's. With
+  /// ``ImportType/none``, this includes code in another environment's build
+  /// without the asset loading it, e.g. a browser module's server functions.
+  public var environment: Environment?
 
   public init(
     _ specifier: String,
@@ -17,7 +22,8 @@ public struct DependencyOptions: Hashable, Sendable {
     bundleBehavior: BundleBehavior = .none,
     flags: DependencyFlags = [],
     conditions: ExportsConditions = [],
-    importType: ImportType = .javaScript
+    importType: ImportType = .javaScript,
+    environment: Environment? = nil
   ) {
     self.specifier = specifier
     self.specifierType = specifierType
@@ -26,6 +32,7 @@ public struct DependencyOptions: Hashable, Sendable {
     self.flags = flags
     self.conditions = conditions
     self.importType = importType
+    self.environment = environment
   }
 
   func withRaw<R>(_ body: (UnsafePointer<CParcelABI.DependencyOptions>) -> R) -> R {
@@ -39,6 +46,10 @@ public struct DependencyOptions: Hashable, Sendable {
         raw.pointee.flags = flags.rawValue
         raw.pointee.conditions = conditions.rawValue
         raw.pointee.import_type = importType.rawValue
+        if let environment {
+          raw.pointee.has_environment = true
+          raw.pointee.environment = environment.rawValue
+        }
         return body(raw)
       }
     }
@@ -58,11 +69,22 @@ public enum ResolveResult: Hashable, Sendable {
   case external
   /// Silently excluded from the bundle.
   case excluded
+  /// A module the resolver generates with ``Resolver/generate(_:in:options:)`` once
+  /// the bundle graph is complete, e.g. one listing assets a framework found in
+  /// it. There's no file.
+  case generated
 
   /// The file at the absolute `path`, optionally transformed with the named
-  /// `pipeline`.
-  public static func file(_ path: String, pipeline: String? = nil) -> Self {
-    .file(ResolvedFile(path: path, pipeline: pipeline))
+  /// `pipeline`, and tagged with `tags` (see ``Tag``).
+  ///
+  /// With `code`, it's a module the resolver generates, with that as its contents.
+  /// The path then only names it: Parcel takes its type from the extension and
+  /// resolves relative imports in it from its directory, but never reads it, so the
+  /// file need not exist.
+  public static func file(
+    _ path: String, pipeline: String? = nil, code: Content? = nil, tags: [Tag] = []
+  ) -> Self {
+    .file(ResolvedFile(path: path, pipeline: pipeline, code: code, tags: tags))
   }
 }
 
@@ -75,10 +97,23 @@ public struct ResolvedFile: Hashable, Sendable {
   public var path: String
   /// The named pipeline to transform the file with, if any.
   public var pipeline: String?
+  /// The file's contents, for a module the resolver generates, or `nil` to read
+  /// it. Always `nil` from
+  /// ``Asset/resolve(_:from:)-(DependencyOptions,_)``.
+  public var code: Content?
+  /// Tags for the resolved asset, e.g. to mark a module the resolver generates
+  /// for a linker to find. Always empty from
+  /// ``Asset/resolve(_:from:)-(DependencyOptions,_)``.
+  public var tags: [Tag]
 
-  public init(path: String, pipeline: String? = nil) {
+  public init(
+    path: String, pipeline: String? = nil, code: Content? = nil,
+    tags: [Tag] = []
+  ) {
     self.path = path
     self.pipeline = pipeline
+    self.code = code
+    self.tags = tags
   }
 }
 

@@ -1,0 +1,31 @@
+{
+  "description": "a linked module requires a module with top-level await from a bundle nothing else has loaded, which shares a bundle with another, with ES module output",
+  "options": {
+    "config": ".parcelrc"
+  },
+  "input": "index.js",
+  "output": "page shared",
+  "bundles": [
+    {
+      "assets": [
+        "index.js",
+        "registry.js"
+      ]
+    },
+    {
+      "assets": [
+        "page.js"
+      ]
+    },
+    {
+      "assets": [
+        "other.js"
+      ]
+    },
+    {
+      "assets": [
+        "shared.js"
+      ]
+    }
+  ]
+}

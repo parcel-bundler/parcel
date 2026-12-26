@@ -1,0 +1,101 @@
+//! What the SDKs' server-function-linker examples do in a build, so each SDK's is held to the same
+//! output.
+
+use std::{path::Path, sync::Arc};
+
+use parcel_core::{BuildOptions, FileSystem, LogLevel, OsFileSystem, OverlayFileSystem, PathId};
+
+/// A native linker's generated modules get asset ids, bundle URLs and quoted code filled in, with the
+/// example built as the library `plugin`.
+pub fn check_linker(plugin: &Path) {
+  let plugin_name = plugin.file_name().unwrap().to_str().unwrap();
+  let parcelrc_path = plugin.with_extension("check_linker.parcelrc");
+  let parcelrc = r#"{"extends":"@parcel/config-default","resolvers":["PLUGIN", "..."],"transformers":{"*.server.js":["PLUGIN", "..."]},"linkers":["PLUGIN", "..."]}"#.replace("PLUGIN", &format!("./{plugin_name}"));
+  std::fs::write(&parcelrc_path, parcelrc).expect("write parcelrc");
+
+  let fixture_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/native-linker");
+  let output_fs = Arc::new(OverlayFileSystem::new());
+  let bundle_graph = parcel::build(
+    &vec!["index.js".into()],
+    BuildOptions {
+      cwd: PathId::new(&fixture_dir),
+      config: Some(parcelrc_path.to_string_lossy().into_owned()),
+      input_fs: Arc::new(OsFileSystem {}),
+      output_fs: output_fs.clone(),
+      mode: parcel_core::BuildMode::Development,
+      optimize: None,
+      content_hash: None,
+      env: Default::default(),
+      log_level: LogLevel::Error,
+      source_map: None,
+      dist_dir: None,
+      public_url: Default::default(),
+      hmr: None,
+      reporters: Vec::new(),
+    },
+  )
+  .unwrap_or_else(|error| panic!("parcel build failed: {:?}", error));
+
+  let entry = bundle_graph
+    .bundles
+    .iter()
+    .find(|bundle| bundle.name() == "index.js")
+    .expect("no entry bundle in output");
+  let page = bundle_graph
+    .bundles
+    .iter()
+    .find(|bundle| bundle.name().starts_with("about"))
+    .expect("no page bundle in output");
+  let math = bundle_graph
+    .asset_graph
+    .assets
+    .iter()
+    .position(|asset| {
+      asset
+        .loc
+        .url
+        .to_file_path()
+        .is_ok_and(|path| path.to_path_buf().ends_with("math.server.js"))
+    })
+    .map(|index| {
+      bundle_graph
+        .asset_id(parcel_core::AssetIndex(index as u32))
+        .to_owned()
+    })
+    .expect("no math.server.js asset");
+
+  let code = output_fs
+    .read_to_string(entry.dist_path())
+    .expect("entry bundle was not written");
+  assert!(
+    code.contains(&format!(
+      r#"exports["add"] = {{id: "{math}", name: "add", call: (...args) => require("{math}")["add"](...args)}};"#
+    )),
+    "server function reference missing from:\n{code}"
+  );
+  assert!(
+    !code.contains(r#"exports["unused"]"#),
+    "unused export was linked:\n{code}"
+  );
+  let url = page.absolute_url();
+  assert!(
+    code.contains(&format!(r#"url: "{url}","#)),
+    "page URL missing from:\n{code}"
+  );
+  assert!(
+    code.contains(&format!(
+      r#"preload: "<link rel=\"modulepreload\" href=\"{url}\">","#
+    )),
+    "quoted preload tag missing from:\n{code}"
+  );
+  // A dependency the plugin resolved as generated gets the module it generated.
+  assert!(
+    code.contains(&format!(r#"exports.pages = ["{url}"];"#)),
+    "generated pages module missing from:\n{code}"
+  );
+  // The transformer's tag reaches the linker: the server module is found by it.
+  assert!(
+    code.contains(r#"exports.serverModules = ["math"];"#),
+    "tagged server modules missing from:\n{code}"
+  );
+}

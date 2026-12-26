@@ -28,6 +28,18 @@ func (*panickingPlugin) Optimize(*BundleGraph, *Bundle, []byte, string, *Options
 	panic("optimize panic")
 }
 
+func (*panickingPlugin) Link(*BundleGraph, *LinkDependency, *Options) (*GeneratedModule, error) {
+	panic("link panic")
+}
+
+func (*panickingPlugin) Generate(*BundleGraph, *GenerateDependency, *Options) (*GeneratedModule, error) {
+	panic("generate panic")
+}
+
+func (*panickingPlugin) LinkEntry(*BundleGraph, BundleIndex, *Options) (*GeneratedModule, error) {
+	panic("link entry panic")
+}
+
 type panickingContent struct{}
 
 func (*panickingContent) Read() (Content, error) {

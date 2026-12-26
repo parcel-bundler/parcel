@@ -140,6 +140,7 @@ impl AssetNode {
         content: asset.content.clone(),
         side_effects: asset.flags.contains(AssetFlags::SIDE_EFFECTS),
         unique_key: asset.unique_key.clone(),
+        tags: asset.tags.clone(),
       }),
       pending_symbols: Vec::new(),
       requested: true,
@@ -275,6 +276,7 @@ impl AssetGraphBuilder {
           // their requests carry the file's real side effects, which replace this one.
           side_effects: true,
           unique_key: None,
+          tags: Default::default(),
         });
 
         let node_index = AssetNodeIndex::from_index(self.asset_nodes.len());
@@ -827,6 +829,16 @@ fn finalize_import(
   let name = symbol.symbol.clone();
   let environment = asset.target.environment;
   let priority = dep.priority;
+  // Code the importer doesn't load (e.g. browser code imported from a server with
+  // `with {env: 'browser'}`, see `Dependency::is_loaded_by`) is never imported there. What the
+  // importer gets is up to a linker, so its names aren't resolved against the target's exports:
+  // the whole target is requested, so that it's built, and the importer reads names from what the
+  // dependency resolves to at runtime.
+  let resolved = asset_nodes[resolved_node_index.index()].asset;
+  let crosses_runtime = !dep.is_loaded_by(
+    environment,
+    resolved.map(|index| &*assets[index.index()].target),
+  );
   let requested = resolve_symbol(
     &mut RequestSymbols {
       asset_nodes,
@@ -835,7 +847,11 @@ fn finalize_import(
       missing: Some(missing_symbols),
     },
     resolved_node_index,
-    name.clone(),
+    if crosses_runtime {
+      SymbolName::Namespace
+    } else {
+      name.clone()
+    },
     Some(environment),
     Some((asset_index, dep_index)),
     // Only synchronous imports read symbols from where they resolve; other imports read them from
@@ -845,7 +861,15 @@ fn finalize_import(
   );
   // Lazy imports resolve at runtime, but the request above still marks the
   // target's symbols as used so its dependencies are packaged.
-  let resolution = if priority == Priority::Lazy
+  let resolution = if crosses_runtime {
+    match asset_nodes[resolved_node_index.index()].asset {
+      Some(target_index) => SymbolResolution::Runtime {
+        asset_index: target_index,
+        name,
+      },
+      None => requested,
+    }
+  } else if priority == Priority::Lazy
     && let Some(target_index) = asset_nodes[resolved_node_index.index()].asset
   {
     // The target's exports object must provide the name, including through
@@ -902,8 +926,15 @@ fn finalize_unneeded_import(
   let asset = &assets[asset_index.index()];
   let symbol = &asset.symbols.imports[import_index];
   let dep_index = symbol.dep_index;
-  if let DependencyResolution::Asset(resolved_node_index) =
-    asset.dependencies[dep_index as usize].resolution
+  let dep = &asset.dependencies[dep_index as usize];
+  // Names imported from code the importer doesn't load aren't checked (see `finalize_import`).
+  if let DependencyResolution::Asset(resolved_node_index) = dep.resolution
+    && dep.is_loaded_by(
+      asset.target.environment,
+      asset_nodes[resolved_node_index.index()]
+        .asset
+        .map(|index| &*assets[index.index()].target),
+    )
   {
     let name = symbol.symbol.clone();
     let environment = asset.target.environment;
@@ -1047,6 +1078,15 @@ trait SymbolGraph {
 
   fn asset(&self, asset_index: AssetIndex) -> &Asset;
 
+  /// Whether a re-export gets its exports from a linker because the target runs elsewhere.
+  fn crosses_runtime(&self, importer: &Asset, dep: &Dependency, target: AssetNodeIndex) -> bool {
+    let resolved = self
+      .asset_node(target)
+      .asset
+      .map(|index| &*self.asset(index).target);
+    dep.crosses_environments(importer.target.environment, resolved)
+  }
+
   /// Called when resolution reaches an asset that has not been transformed yet.
   fn resolve_deferred(&mut self, node_index: AssetNodeIndex, name: SymbolName) -> SymbolResolution;
 
@@ -1054,6 +1094,7 @@ trait SymbolGraph {
   fn visit_node(&mut self, _node_index: AssetNodeIndex) {}
   fn mark_export_requested(&mut self, _node_index: AssetNodeIndex, _export_index: usize) {}
   fn mark_indirect_requested(&mut self, _node_index: AssetNodeIndex, _indirect_index: usize) {}
+  fn mark_star_requested(&mut self, _node_index: AssetNodeIndex, _star_index: usize) {}
   fn request_all(&mut self, _node_index: AssetNodeIndex) {}
   /// Called when an importer requests a name through a dependency whose asset's exports are all
   /// known, but none of them provide it.
@@ -1115,6 +1156,11 @@ impl SymbolGraph for RequestSymbols<'_> {
     let asset_index = self.asset_nodes[node_index.index()].asset.unwrap();
     let asset = &mut self.assets[asset_index.index()];
     asset.symbols.indirect[indirect_index].requested = true;
+  }
+
+  fn mark_star_requested(&mut self, node_index: AssetNodeIndex, star_index: usize) {
+    let asset_index = self.asset_nodes[node_index.index()].asset.unwrap();
+    self.assets[asset_index.index()].symbols.star[star_index].requested = true;
   }
 
   fn request_all(&mut self, node_index: AssetNodeIndex) {
@@ -1280,23 +1326,26 @@ fn resolve_symbol<G: SymbolGraph>(
     let dep_index = export.dep_index;
     let imported = export.imported.clone();
 
-    let asset = graph.asset(asset_index);
-    if let DependencyResolution::Asset(resolved_asset_index) =
-      asset.dependencies[dep_index as usize].resolution
-    {
+    let dep = &asset.dependencies[dep_index as usize];
+    if let DependencyResolution::Asset(resolved_asset_index) = dep.resolution {
+      let crosses_runtime = graph.crosses_runtime(asset, dep, resolved_asset_index);
       let resolution = resolve_symbol(
         graph,
         resolved_asset_index,
-        imported,
+        if crosses_runtime {
+          SymbolName::Namespace
+        } else {
+          imported
+        },
         boundary_environment,
         Some((asset_index, dep_index)),
         keep_reexports,
         resolve_set,
       );
 
-      // Preserve the first module on the other side of an environment boundary. This is the
-      // public facade used by runtimes such as React client and server references.
-      if is_environment_boundary && resolution.asset_index().is_some() {
+      // Keep the module on this side that reads a linked dependency, or the public facade
+      // on the other side of an environment boundary (e.g. a React client reference).
+      if crosses_runtime || (is_environment_boundary && resolution.asset_index().is_some()) {
         graph.mark_indirect_requested(asset_node_index, indirect_index);
         return SymbolResolution::Runtime { asset_index, name };
       }
@@ -1311,13 +1360,16 @@ fn resolve_symbol<G: SymbolGraph>(
 
       return resolution;
     } else {
-      // Preserve the re-export when its dependency is external and cannot be followed.
+      // The dependency isn't an asset in the graph that the symbol can be followed into: it's
+      // external, or its resolver generates it. Preserve the re-export, and read the symbol from this
+      // module at runtime, so importers keep their dependency on it even without side effects.
       graph.mark_indirect_requested(asset_node_index, indirect_index);
-      return SymbolResolution::None;
+      return SymbolResolution::Runtime { asset_index, name };
     }
   }
 
   let mut star_resolution = SymbolResolution::None;
+  let mut linked_stars = Vec::new();
   // Whether an `export *` re-exports a module whose exports are unknown, e.g. an external one.
   let mut unresolved_star = false;
 
@@ -1328,6 +1380,12 @@ fn resolve_symbol<G: SymbolGraph>(
       let dep = &asset.dependencies[asset.symbols.star[i].dep_index as usize];
       unresolved_star |= !matches!(dep.resolution, DependencyResolution::Asset(_));
       if let DependencyResolution::Asset(resolved_asset_index) = dep.resolution {
+        // The linker decides what names this star provides. First try to resolve the name
+        // statically through the other stars, regardless of declaration order.
+        if graph.crosses_runtime(asset, dep, resolved_asset_index) {
+          linked_stars.push((i, resolved_asset_index));
+          continue;
+        }
         let res = resolve_symbol(
           graph,
           resolved_asset_index,
@@ -1354,6 +1412,22 @@ fn resolve_symbol<G: SymbolGraph>(
         }
       }
     }
+  }
+
+  if star_resolution == SymbolResolution::None && !linked_stars.is_empty() {
+    for (i, target) in linked_stars {
+      graph.mark_star_requested(asset_node_index, i);
+      resolve_symbol(
+        graph,
+        target,
+        SymbolName::Namespace,
+        boundary_environment,
+        None,
+        true,
+        resolve_set,
+      );
+    }
+    return SymbolResolution::Runtime { asset_index, name };
   }
 
   let flags = graph.asset(asset_index).flags;
@@ -1901,6 +1975,7 @@ mod tests {
       bundle_behavior: BundleBehavior::None,
       flags: AssetFlags::empty(),
       unique_key: None,
+      tags: Default::default(),
       dependencies,
       symbols: AssetSymbols {
         imports,

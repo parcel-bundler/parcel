@@ -1,0 +1,28 @@
+[
+  {
+    "description": "a dynamic import of browser code from a React server needs a linker",
+    "input": "index.js",
+    "diagnostics": [
+      {
+        "message": "'./client' is built for the browser environment, so ",
+        "codeFrames": [
+          {"codeHighlights": [{"start": {"line": 1, "column": 23}}]}
+        ]
+      }
+    ]
+  },
+  {
+    "description": "a linker after the RSC linker can handle a dynamic import of browser code",
+    "input": "index.js",
+    "options": {"config": "linked.parcelrc"},
+    "skipNodeModules": true,
+    "bundles": [
+      {
+        "assets": ["index.js"],
+        "context": "react-server",
+        "contains": ["Promise.resolve({url: \"/{{bundleName:client.js}}\"})"]
+      },
+      {"assets": ["client.js"], "context": "browser"}
+    ]
+  }
+]

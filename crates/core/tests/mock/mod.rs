@@ -22,11 +22,12 @@ use std::{
 
 use parcel_core::{
   Asset, AssetGraph, AssetIndex, AssetRequest, AssetType, BufferContent, BuildMode, BuildOptions,
-  Bundle, BundleBehavior, BundleFlags, BundleGraph, Bundler, Content, ContentType, Dependency,
-  DependencyFlags, DependencyResolution, Diagnostic, DiagnosticList, DirEntry, ExportsCondition,
-  FileKind, FileStat, FileSystem, ImportType, LogLevel, LogMessage, MemoryFileSystem, Namer,
-  Optimizer, ParcelConfig, ParcelOptions, PathId, PluginFactory, Priority, Reporter, ReporterEvent,
-  Resolver, SourceLocation, SourceUrl, SpecifierType, SubPath, Transformer,
+  Bundle, BundleBehavior, BundleFlags, BundleGraph, Bundler, CodePart, Content, ContentType,
+  Dependency, DependencyFlags, DependencyResolution, Diagnostic, DiagnosticList, DirEntry,
+  ExportsCondition, FileKind, FileStat, FileSystem, GeneratedFor, GeneratedModule, ImportType,
+  LinkDependency, Linker, LogLevel, LogMessage, MemoryFileSystem, Namer, Optimizer, ParcelConfig,
+  ParcelOptions, PathId, PluginFactory, Priority, Reporter, ReporterEvent, Resolver,
+  SourceLocation, SourceUrl, SpecifierType, SubPath, Transformer,
 };
 
 // ===========================================================================
@@ -213,12 +214,71 @@ impl Content for MockContent {
       let asset = &bundle_graph.asset_graph.asset(index);
       out.extend_from_slice(&asset.content.read()?);
       out.push(b'\n');
+      for (_, module) in bundle_graph.links().for_asset(index) {
+        let mut code = String::new();
+        for part in module.code.parts() {
+          if let CodePart::Text(text) = part {
+            code.push_str(text);
+          }
+        }
+        out.extend_from_slice(format!("@link {} {}\n", module.id, code).as_bytes());
+      }
     }
     Ok(Arc::new(BufferContent::new(out)))
   }
 
   fn ty(&self) -> ContentType {
     parcel_core::content_type!("MockContent")
+  }
+}
+
+// ===========================================================================
+// Mock linker
+// ===========================================================================
+
+/// Links each dependency on an asset with an `@export <text>` line to a module whose code is
+/// `<text>`, so importers' bundles embed content from the asset they depend on. With a
+/// `@require <path>` line instead, the module requires the asset at `<path>` by id, wherever it is.
+struct MockLinker;
+
+impl Linker for MockLinker {
+  fn link(
+    &self,
+    dependency: &LinkDependency,
+    bundle_graph: &BundleGraph,
+    _options: &ParcelOptions,
+  ) -> Result<Option<GeneratedModule>, DiagnosticList> {
+    let code = String::from_utf8(dependency.target.content.read()?).map_err(Diagnostic::from)?;
+    let id = format!(
+      "link_{}_{}",
+      bundle_graph.asset_id(dependency.importer_index),
+      dependency.dependency_index
+    );
+    if let Some(path) = code.lines().find_map(|line| line.strip_prefix("@require ")) {
+      let url = SourceUrl::from_path(&test_path_id(Path::new(path)));
+      let Some(index) = (0..bundle_graph.asset_graph.assets.len())
+        .map(|index| AssetIndex(index as u32))
+        .find(|&index| bundle_graph.asset_graph.asset(index).loc.url == url)
+      else {
+        return Ok(None);
+      };
+      let mut code = parcel_core::GeneratedCode::default();
+      code.push(CodePart::Require(index));
+      return Ok(Some(GeneratedModule::from_code(
+        id,
+        code,
+        GeneratedFor::Importer(dependency.importer_index),
+        bundle_graph,
+      )));
+    }
+    let Some(exported) = code.lines().find_map(|line| line.strip_prefix("@export ")) else {
+      return Ok(None);
+    };
+    Ok(Some(GeneratedModule {
+      id,
+      code: exported.to_owned().into(),
+      ..Default::default()
+    }))
   }
 }
 
@@ -399,6 +459,7 @@ impl Resolver for MockResolver {
       content,
       side_effects: true,
       unique_key: None,
+      tags: Default::default(),
     })))
   }
 }
@@ -605,6 +666,7 @@ pub const MOCK_CONFIG: &str = r#"{
   "transformers": { "*": ["@mock/transformer"] },
   "bundler": "@mock/bundler",
   "namers": ["@mock/namer"],
+  "linkers": ["@mock/linker"],
   "optimizers": {}
 }"#;
 
@@ -613,6 +675,7 @@ pub const MOCK_CONFIG_WITH_REPORTER: &str = r#"{
   "transformers": { "*": ["@mock/transformer"] },
   "bundler": "@mock/bundler",
   "namers": ["@mock/namer"],
+  "linkers": ["@mock/linker"],
   "optimizers": {},
   "reporters": ["@mock/reporter"]
 }"#;
@@ -724,6 +787,15 @@ impl PluginFactory for MockPluginFactory {
     _from: PathId,
   ) -> Result<Arc<dyn Namer>, DiagnosticList> {
     Ok(Arc::new(MockNamer))
+  }
+
+  fn linker(
+    &self,
+    _name: &str,
+    _config: Option<serde_json::Value>,
+    _from: PathId,
+  ) -> Result<Arc<dyn Linker>, DiagnosticList> {
+    Ok(Arc::new(MockLinker))
   }
 
   fn optimizer(

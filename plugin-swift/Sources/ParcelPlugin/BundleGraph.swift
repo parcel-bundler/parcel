@@ -1,7 +1,7 @@
 internal import CParcelABI
 
-/// Read-only access to the bundle graph while naming, optimizing, packaging, or
-/// reporting.
+/// Read-only access to the bundle graph while naming, linking, optimizing,
+/// packaging, or reporting.
 ///
 /// It and everything obtained from it are valid only for the duration of the
 /// plugin call it was passed to. Reads are safe from several tasks at once, so a
@@ -36,6 +36,20 @@ public struct BundleGraph: Sendable {
     (0..<assetCount).compactMap { asset(at: AssetIndex($0)) }
   }
 
+  /// The bundled assets that have `tag`, in index order, e.g. those a transformer marked
+  /// for a linker to find. See ``Tag``.
+  public func assets(tagged tag: Tag) -> [AssetView] {
+    var buffer = CParcelABI.Buffer()
+    guard host({ tag.withRaw { parcel_bundle_graph_get_assets_with_tag(&buffer, raw, $0) } }),
+      let bytes = host({ takeBytes(&buffer) })
+    else { return [] }
+    return bytes.withUnsafeBytes { bytes in
+      stride(from: 0, to: bytes.count - 3, by: 4).compactMap {
+        asset(at: AssetIndex(littleEndian: bytes.loadUnaligned(fromByteOffset: $0, as: UInt32.self)))
+      }
+    }
+  }
+
   public var bundleCount: Int {
     host { Int(parcel_bundle_graph_get_bundle_count(raw)) }
   }
@@ -51,6 +65,46 @@ public struct BundleGraph: Sendable {
   /// Every bundle in the graph.
   public var bundles: [OutputBundle] {
     (0..<bundleCount).compactMap { bundle(at: $0) }
+  }
+
+  /// The indices of the bundles that loading the bundle at index `bundle` loads:
+  /// `bundle` itself first, then those it references, transitively, in pre-order.
+  /// Siblings keep their reference order, which is cascade order for CSS. Empty
+  /// for an index out of range, and on a Parcel too old to provide it.
+  public func referencedBundles(of bundle: BundleIndex) -> [BundleIndex] {
+    guard bundle >= 0 else { return [] }
+    var buffer = CParcelABI.Buffer()
+    guard host({ parcel_bundle_graph_get_referenced_bundles(&buffer, raw, UInt(bundle)) }),
+      let bytes = host({ takeBytes(&buffer) })
+    else { return [] }
+    return bytes.withUnsafeBytes { bytes in
+      stride(from: 0, to: bytes.count - 7, by: 8).map {
+        BundleIndex(UInt64(littleEndian: bytes.loadUnaligned(fromByteOffset: $0, as: UInt64.self)))
+      }
+    }
+  }
+
+  /// The names of the exports of the asset at index `asset` that something in the
+  /// graph uses, including those it re-exports. Empty for an index out of range,
+  /// and on a Parcel too old to provide it.
+  public func usedExports(of asset: AssetIndex) -> [String] {
+    var buffer = CParcelABI.Buffer()
+    guard host({ parcel_bundle_graph_get_used_exports(&buffer, raw, asset) }),
+      let bytes = host({ takeBytes(&buffer) })
+    else { return [] }
+    // Each is its length, then its bytes.
+    var exports: [String] = []
+    var offset = 0
+    while offset + 4 <= bytes.count {
+      let length = bytes.withUnsafeBytes {
+        Int(UInt32(littleEndian: $0.loadUnaligned(fromByteOffset: offset, as: UInt32.self)))
+      }
+      offset += 4
+      guard length <= bytes.count - offset else { break }
+      exports.append(String(decoding: bytes[offset..<offset + length], as: UTF8.self))
+      offset += length
+    }
+    return exports
   }
 
   /// What the dependency at `dependencyIndex` of the asset at `asset` resolved to.
@@ -77,6 +131,7 @@ public struct BundleGraph: Sendable {
       return BundleIndex(exactly: resolution.bundle).map { .bundle($0, asset: resolution.asset) }
         ?? .invalid
     case 7: return .internalized(resolution.asset)
+    case 8: return .generated
     default: return .invalid
     }
   }
@@ -170,6 +225,9 @@ public enum DependencyResolution: Hashable, Sendable {
   case bundle(BundleIndex, asset: AssetIndex)
   /// An asset in a bundle that was inlined into this one.
   case internalized(AssetIndex)
+  /// A module its resolver generates (see ``Resolver/generate(_:in:options:)``). There's
+  /// no asset.
+  case generated
 }
 
 /// Read-only access to an asset in a ``BundleGraph``.
@@ -242,6 +300,11 @@ public struct AssetView: Sendable {
 
   public var uniqueKey: String? {
     host { hostString { parcel_asset_get_unique_key($0, raw) } }
+  }
+
+  /// Whether the asset has `tag`. See ``Tag``.
+  public func hasTag(_ tag: Tag) -> Bool {
+    host { tag.withRaw { parcel_asset_has_tag(raw, $0) } }
   }
 
   public var target: Target {

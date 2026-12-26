@@ -26,10 +26,10 @@ private func record(
   }
 }
 
-/// A host table implementing just the content setters. The SDK accepts one
+/// A host table implementing the functions the tests use. The SDK accepts one
 /// table per process, so every test shares this one, and tells its calls apart
 /// by asset handle.
-nonisolated(unsafe) private let mockAPI: UnsafeMutablePointer<ParcelApi> = {
+nonisolated(unsafe) let mockAPI: UnsafeMutablePointer<ParcelApi> = {
   let api = UnsafeMutablePointer<ParcelApi>.allocate(capacity: 1)
   api.initialize(to: ParcelApi())
   api.pointee.header.size = UInt(MemoryLayout<ParcelApi>.size)
@@ -40,15 +40,7 @@ nonisolated(unsafe) private let mockAPI: UnsafeMutablePointer<ParcelApi> = {
   }
   api.pointee.asset_get_map = { buffer, asset in
     guard let buffer, let map = sourceMaps.withLock({ $0[asset] }) else { return }
-    let bytes = Array(map.utf8)
-    let data = UnsafeMutablePointer<UInt8>.allocate(capacity: bytes.count)
-    data.initialize(from: bytes, count: bytes.count)
-    buffer.pointee = Buffer(data: data, len: UInt(bytes.count), cap: UInt(bytes.count), is_utf8: true)
-  }
-  api.pointee.buffer_free = { buffer in
-    guard let buffer else { return }
-    buffer.pointee.data?.deallocate()
-    buffer.pointee = Buffer()
+    buffer.pointee = hostBuffer(map)
   }
   // Like Parcel, rejects a dependency with an unset size, or one using an option
   // it "does not support", here spelled as the specifier "unsupported".
@@ -117,6 +109,7 @@ nonisolated(unsafe) private let mockAPI: UnsafeMutablePointer<ParcelApi> = {
     cursor.pointee += 1
     return true
   }
+  mockEntryPointFunctions(&api.pointee)
   return api
 }()
 
@@ -136,14 +129,6 @@ private let resolveFailure = "the resolver failed"
 /// How many dependencies the mock host gives each asset handle.
 private let dependencyCounts = Mutex<[UInt64: Int]>([:])
 
-/// A buffer holding `string`, which the mock host's `buffer_free` frees.
-private func hostBuffer(_ string: String) -> Buffer {
-  let bytes = Array(string.utf8)
-  let data = UnsafeMutablePointer<UInt8>.allocate(capacity: bytes.count)
-  data.initialize(from: bytes, count: bytes.count)
-  return Buffer(data: data, len: UInt(bytes.count), cap: UInt(bytes.count), is_utf8: true)
-}
-
 private func rawBytes<T>(of pointer: UnsafePointer<T>) -> [UInt8] {
   Array(UnsafeRawBufferPointer(start: pointer, count: MemoryLayout<T>.size))
 }
@@ -155,7 +140,7 @@ private func rawBytes<T>(of pointer: UnsafeMutablePointer<T>) -> [UInt8] {
 /// The source map the mock host returns for each asset handle; none for the rest.
 private let sourceMaps = Mutex<[UInt64: String]>([:])
 
-private let nextHandle = Atomic<UInt64>(1)
+let nextHandle = Atomic<UInt64>(1)
 
 /// Runs `body` with an asset backed by the mock host, whose source map is
 /// `sourceMap`, and returns what it returns.
@@ -302,6 +287,9 @@ private func setContent(_ body: (ParcelPlugin.Asset) -> Void) -> SetContentCall?
     #expect(matches(CParcelABI.ResolvedDependency.self))
     #expect(matches(CParcelABI.Engines.self))
     #expect(matches(CParcelABI.ReportEvent.self))
+    #expect(matches(CParcelABI.LinkDependency.self))
+    #expect(matches(CParcelABI.GenerateDependency.self))
+    #expect(matches(CParcelABI.GeneratedModule.self))
     #if arch(arm64) || arch(x86_64)
       #expect(MemoryLayout<CParcelABI.DependencyOptions>.size == 40)
     #endif
@@ -318,9 +306,22 @@ private func setContent(_ body: (ParcelPlugin.Asset) -> Void) -> SetContentCall?
     #expect(raw.priority == ParcelPlugin.Priority.lazy.rawValue)
     #expect(raw.flags == DependencyFlags.optional.rawValue)
     #expect(raw.import_type == ImportType.url.rawValue)
-    // The tail padding, where a field a newer header adds would go.
+    // Everything left unset is zero, padding included, where a field a newer
+    // header adds would go.
     let end = MemoryLayout<CParcelABI.DependencyOptions>.offset(of: \.import_type)! + 1
     #expect(bytes[end...].allSatisfy { $0 == 0 })
+  }
+
+  @Test func addDependencyPassesItsEnvironment() throws {
+    let bytes = try withAssetHandle { asset, handle in
+      try asset.addDependency("./a.js", importType: .none, environment: .browser)
+      return sizedStructs.withLock { $0[handle] } ?? []
+    }
+    let raw = bytes.withUnsafeBytes { $0.loadUnaligned(as: CParcelABI.DependencyOptions.self) }
+    #expect(raw.import_type == ImportType.none.rawValue)
+    // The browser is 0, so whether it is set is separate.
+    #expect(raw.has_environment)
+    #expect(raw.environment == Environment.browser.rawValue)
   }
 
   @Test func addDependencyThrowsWhenParcelRejectsIt() {
@@ -341,6 +342,14 @@ private func setContent(_ body: (ParcelPlugin.Asset) -> Void) -> SetContentCall?
     #expect(result == .external)
     let size = bytes.withUnsafeBytes { $0.loadUnaligned(as: UInt.self) }
     #expect(size == UInt(MemoryLayout<CParcelABI.ResolveResult>.size))
+  }
+
+  @Test func resolveReportsLinked() {
+    let result = withAssetHandle { asset, handle in
+      resolutionTypes.withLock { $0[handle] = UInt8(PARCEL_RESOLUTION_GENERATED.rawValue) }
+      return try? asset.resolve("virtual:pages")
+    }
+    #expect(result == .generated)
   }
 
   /// A kind of resolution this SDK predates, which a plugin cannot act on.
@@ -380,7 +389,9 @@ private func setContent(_ body: (ParcelPlugin.Asset) -> Void) -> SetContentCall?
     let scope = CallScope("resolve")
     defer { scope.close() }
     let options = ParcelPlugin.Options(raw: 1, scope: scope)
-    for importType in [ImportType.javaScript, .styleSheet, .url, .text, .bytes] {
+    for importType in [
+      ImportType.javaScript, .styleSheet, .url, .text, .bytes, .none,
+    ] {
       let dependency = ParcelPlugin.Dependency(raw: UInt64(importType.rawValue), options: options)
       #expect(dependency.importType == importType)
     }
@@ -415,6 +426,8 @@ private func setContent(_ body: (ParcelPlugin.Asset) -> Void) -> SetContentCall?
 
     let asset = Int(PARCEL_BUNDLE_GRAPH_RESOLUTION_ASSET.rawValue)
     #expect(graph.resolution(ofDependency: asset, of: 3) == .asset(3))
+    let generated = Int(PARCEL_BUNDLE_GRAPH_RESOLUTION_GENERATED.rawValue)
+    #expect(graph.resolution(ofDependency: generated, of: 3) == .generated)
     let size = sizedStructs.withLock { $0[handle] }?.withUnsafeBytes {
       $0.loadUnaligned(as: UInt.self)
     }

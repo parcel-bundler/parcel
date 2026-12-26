@@ -1583,6 +1583,49 @@ fn many_modules(source: &str) -> Vec<(String, String)> {
 }
 
 #[test]
+fn tagged_assets_follow_removed_and_restored_imports() {
+  let with_route = "import 'route:home'; console.log(require('virtual:routes'));";
+  let mut test = IncrementalTest::new(&[
+    ("/project/package.json", r#"{"name":"routes"}"#),
+    (
+      "/project/.parcelrc",
+      r#"{"extends":"@parcel/config-default","resolvers":["./routes.cjs","..."]}"#,
+    ),
+    (
+      "/project/routes.cjs",
+      r#"const path = require('path');
+module.exports = {[Symbol.for('parcel.plugin.v3.resolver')]: {
+  resolve({dependency, specifier}) {
+    if (specifier === 'virtual:routes') return {generate: true};
+    if (specifier === 'route:home') {
+      const filePath = path.join(path.dirname(dependency.resolveFrom), 'home.js');
+      return {filePath, tags: ['route']};
+    }
+  },
+  generate({bundleGraph}) {
+    const count = bundleGraph.getAssetsWithTag('route').length;
+    return {code: {[Symbol.for('parcel.code')]: ['module.exports = "routes:' + count + '";']}};
+  }
+}};"#,
+    ),
+    ("/project/index.js", with_route),
+    ("/project/home.js", "console.log('home');"),
+  ]);
+  let out = test.find_output_ext("js");
+  assert!(test.output(&out).contains("routes:1"));
+  test.change(
+    &[(
+      "/project/index.js",
+      "console.log(require('virtual:routes'));",
+    )],
+    &[],
+  );
+  assert!(test.output(&out).contains("routes:0"));
+  test.change(&[("/project/index.js", with_route)], &[]);
+  assert!(test.output(&out).contains("routes:1"));
+}
+
+#[test]
 fn js_plugin_change_reloads_plugin() {
   let plugin = |prefix: &str| {
     format!(
@@ -2807,7 +2850,10 @@ fn private_module_becomes_referenced_by_another_bundle() {
       "/project/index.js",
       "import {helper} from './helper.js';\noutput(helper());\nimport('./lazy.js').then(l => output(l.value));",
     ),
-    ("/project/helper.js", "export function helper() { return 'helper'; }"),
+    (
+      "/project/helper.js",
+      "export function helper() { return 'helper'; }",
+    ),
     ("/project/lazy.js", "export const value = 'lazy';"),
   ]);
 

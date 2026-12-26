@@ -11,7 +11,9 @@
 /// ``PluginExports``.
 @freestanding(
   declaration, names: named(__parcel_plugin_init2), named(__parcel_plugin_deinit),
-  named(__parcel_plugin_transform), named(__parcel_plugin_resolve), named(__parcel_plugin_name),
-  named(__parcel_plugin_optimize), named(__parcel_plugin_report))
+  named(__parcel_plugin_transform), named(__parcel_plugin_resolve),
+  named(__parcel_plugin_name), named(__parcel_plugin_link), named(__parcel_plugin_generate),
+  named(__parcel_plugin_link_entry), named(__parcel_plugin_optimize),
+  named(__parcel_plugin_report))
 public macro parcelPlugin<P: Plugin>(_ type: P.Type) =
   #externalMacro(module: "ParcelPluginMacros", type: "ParcelPluginMacro")

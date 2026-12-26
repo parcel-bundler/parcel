@@ -47,6 +47,7 @@ func TestResolveSetsSizesAndRejectsUnknownKinds(t *testing.T) {
 			{1, true, func(r ResolveResult) bool { path, file := r.FilePath(); return file && path == "/a.js" }},
 			{2, true, ResolveResult.IsExternal},
 			{3, true, ResolveResult.IsExcluded},
+			{4, true, ResolveResult.IsGenerated},
 			// A kind of resolution a newer Parcel added.
 			{200, false, nil},
 		} {
@@ -67,7 +68,7 @@ func TestResolveSetsSizesAndRejectsUnknownKinds(t *testing.T) {
 func TestDependencyResolutionMapsUnknownTypesToInvalid(t *testing.T) {
 	withSizedStructHost(func(host sizedHost) {
 		graph := &BundleGraph{}
-		for ty := BundleGraphResolutionNone; ty <= BundleGraphResolutionInternalized; ty++ {
+		for ty := BundleGraphResolutionNone; ty <= BundleGraphResolutionGenerated; ty++ {
 			resolution := graph.DependencyResolution(AssetIndex(ty), 0)
 			if resolution.Type != ty || resolution.Asset != 5 || resolution.Bundle != 6 {
 				t.Fatalf("type %d: unexpected resolution %+v", ty, resolution)

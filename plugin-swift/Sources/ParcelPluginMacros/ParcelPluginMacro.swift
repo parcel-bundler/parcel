@@ -84,6 +84,45 @@ public struct ParcelPluginMacro: DeclarationMacro {
       }
       """,
       """
+      @_cdecl("parcel_plugin_link")
+      public func __parcel_plugin_link(
+        _ bundleGraph: UInt64,
+        _ dependency: UnsafeRawPointer?,
+        _ options: UInt64,
+        _ result: UnsafeMutableRawPointer?,
+        _ state: UnsafeMutableRawPointer?,
+        _ diagnostic: UnsafeMutableRawPointer?
+      ) {
+        \(raw: exports).link(bundleGraph, dependency, options, result, state, diagnostic)
+      }
+      """,
+      """
+      @_cdecl("parcel_plugin_generate")
+      public func __parcel_plugin_generate(
+        _ bundleGraph: UInt64,
+        _ dependency: UnsafeRawPointer?,
+        _ options: UInt64,
+        _ result: UnsafeMutableRawPointer?,
+        _ state: UnsafeMutableRawPointer?,
+        _ diagnostic: UnsafeMutableRawPointer?
+      ) {
+        \(raw: exports).generate(bundleGraph, dependency, options, result, state, diagnostic)
+      }
+      """,
+      """
+      @_cdecl("parcel_plugin_link_entry")
+      public func __parcel_plugin_link_entry(
+        _ bundleGraph: UInt64,
+        _ bundle: Int,
+        _ options: UInt64,
+        _ result: UnsafeMutableRawPointer?,
+        _ state: UnsafeMutableRawPointer?,
+        _ diagnostic: UnsafeMutableRawPointer?
+      ) {
+        \(raw: exports).linkEntry(bundleGraph, bundle, options, result, state, diagnostic)
+      }
+      """,
+      """
       @_cdecl("parcel_plugin_optimize")
       public func __parcel_plugin_optimize(
         _ bundleGraph: UInt64,

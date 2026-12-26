@@ -147,3 +147,41 @@ pub extern "C" fn parcel_fs_canonicalize(
     Err(err) => unsafe { write_error(buf, format!("Could not canonicalize {:?}: {err}", path)) },
   }
 }
+
+/// Writes the paths matching the absolute glob `pattern` (e.g. `/app/routes/**/*.{js,jsx}`) into
+/// `*buf`, as absolute paths each followed by a NUL byte, sorted within each directory. `*buf` is
+/// left empty when nothing matches.
+///
+/// Tracked like the other functions here, but for the pattern rather than each path: a new file
+/// matching it re-runs the call that globbed, as does deleting a match.
+///
+/// Caller must `parcel_buffer_free(buf)`.
+pub extern "C" fn parcel_fs_glob(
+  buf: *mut Buffer,
+  options: Options,
+  pattern: *const u8,
+  pattern_len: usize,
+) -> IoStatus {
+  if buf.is_null() || options == 0 {
+    return IoStatus::PARCEL_IO_ERROR;
+  }
+  let Some(fs) = unsafe { options_context(options) }.fs() else {
+    return unsafe { write_error(buf, NO_FS.into()) };
+  };
+  let Some(pattern) = (unsafe { plugin_str(pattern, pattern_len) }) else {
+    return unsafe { write_error(buf, "Expected a UTF-8 pattern".into()) };
+  };
+  if !std::path::Path::new(pattern).is_absolute() {
+    return unsafe { write_error(buf, "Expected an absolute pattern".into()) };
+  }
+
+  let mut paths = Vec::new();
+  for path in fs.glob(pattern, PathId::new(std::path::Path::new("/"))) {
+    path.with_path(|path| paths.extend_from_slice(path.to_string_lossy().as_bytes()));
+    paths.push(0);
+  }
+  if !paths.is_empty() {
+    unsafe { write_buffer(buf, paths, true) };
+  }
+  IoStatus::PARCEL_IO_OK
+}

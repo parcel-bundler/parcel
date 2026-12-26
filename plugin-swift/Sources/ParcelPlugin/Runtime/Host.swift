@@ -89,6 +89,12 @@ func readSized<T>(_ raw: UnsafeRawPointer, as type: T.Type, minSize: Int) -> T? 
   }
 }
 
+/// A 16-byte id, as the ABI's `const uint8_t (*)[16]` points to.
+typealias RawID = (
+  UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8,
+  UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8
+)
+
 // ── Buffers ─────────────────────────────────────────────────────────────────
 
 /// Calls `fill` with an empty host buffer, and copies out and frees whatever the

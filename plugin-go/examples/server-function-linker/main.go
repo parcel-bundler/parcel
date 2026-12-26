@@ -1,0 +1,144 @@
+// server-function-linker is a Parcel plugin written in Go that plays several
+// roles at once:
+//
+//   - As a transformer (configured for *.server.js), it tags each module as a
+//     server module.
+//   - As a linker, it links two kinds of dependency. Each export of a server
+//     module that the importer uses becomes a reference that knows the module's
+//     ID, and calls the original. And a lazy import of a page resolves to its
+//     bundle's URL, and a tag that preloads it.
+//   - As a resolver, it resolves virtual:pages as generated, and generates it:
+//     the URLs of the bundles of every page, and the names of the server
+//     modules.
+//
+// Build with:
+//
+//	go build -buildmode=c-shared -o server-function-linker.dylib .
+package main
+
+import (
+	"fmt"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	parcel "github.com/parcel-bundler/parcel/plugin-go/v3"
+)
+
+// pagesSpecifier is the module listing every page's URL and every server module,
+// which only the complete bundle graph knows.
+const pagesSpecifier = "virtual:pages"
+
+// serverModule marks a module whose exports are server functions.
+var serverModule = parcel.NewTag("server-module")
+
+type ServerFunctionLinker struct{}
+
+// Fails to compile if ServerFunctionLinker stops implementing one of its roles,
+// which would otherwise only show up when Parcel calls it, or for the optional
+// ones, not at all.
+var _ interface {
+	parcel.Transformer
+	parcel.Resolver
+	parcel.Linker
+	parcel.ModuleGenerator
+} = (*ServerFunctionLinker)(nil)
+
+func (*ServerFunctionLinker) Transform(asset *parcel.Asset, _ *parcel.Options) error {
+	if strings.HasSuffix(asset.FilePath(), ".server.js") {
+		asset.AddTag(serverModule)
+	}
+	return nil
+}
+
+func (*ServerFunctionLinker) Resolve(_ *parcel.Dependency, specifier, _ string, _ *parcel.Options) (parcel.ResolveResult, error) {
+	if specifier == pagesSpecifier {
+		return parcel.Generated(), nil
+	}
+	return parcel.ResolveResult{}, nil
+}
+
+// Generate generates virtual:pages, the only module Resolve resolves as generated.
+func (*ServerFunctionLinker) Generate(graph *parcel.BundleGraph, _ *parcel.GenerateDependency, _ *parcel.Options) (*parcel.GeneratedModule, error) {
+	type page struct {
+		path   string
+		bundle parcel.BundleIndex
+	}
+	var pages []page
+	for index, bundle := range graph.Bundles() {
+		entry, ok := bundle.MainEntryAsset()
+		if !ok {
+			continue
+		}
+		if asset, ok := graph.Asset(entry); ok && isPage(asset.FilePath()) {
+			pages = append(pages, page{asset.FilePath(), parcel.BundleIndex(index)})
+		}
+	}
+	sort.Slice(pages, func(i, j int) bool { return pages[i].path < pages[j].path })
+
+	var code parcel.GeneratedCode
+	code.WriteString("exports.pages = [")
+	for i, page := range pages {
+		if i > 0 {
+			code.WriteString(", ")
+		}
+		code.WriteBundleURL(page.bundle)
+	}
+	code.WriteString("];\n")
+
+	var serverModules []string
+	for _, asset := range graph.AssetsTagged(serverModule) {
+		name := strings.TrimSuffix(filepath.Base(asset.FilePath()), ".server.js")
+		serverModules = append(serverModules, fmt.Sprintf("%q", name))
+	}
+	sort.Strings(serverModules)
+	fmt.Fprintf(&code, "exports.serverModules = [%s];\n", strings.Join(serverModules, ", "))
+	return &parcel.GeneratedModule{Code: &code}, nil
+}
+
+func (*ServerFunctionLinker) Link(graph *parcel.BundleGraph, dependency *parcel.LinkDependency, _ *parcel.Options) (*parcel.GeneratedModule, error) {
+	target, ok := graph.Asset(dependency.Target)
+	if !ok {
+		return nil, nil
+	}
+
+	if target.HasTag(serverModule) {
+		var code parcel.GeneratedCode
+		for _, name := range graph.UsedExports(dependency.Target) {
+			fmt.Fprintf(&code, "exports[%q] = {id: ", name)
+			code.WriteAssetID(dependency.Target)
+			fmt.Fprintf(&code, ", name: %q, call: (...args) => ", name)
+			code.WriteRequire(dependency.Target)
+			fmt.Fprintf(&code, "[%q](...args)};\n", name)
+		}
+		return &parcel.GeneratedModule{Code: &code}, nil
+	}
+
+	if dependency.Bundle != parcel.InvalidBundleIndex && isPage(target.FilePath()) {
+		var preload parcel.GeneratedCode
+		preload.WriteString(`<link rel="modulepreload" href=`)
+		preload.WriteBundleURL(dependency.Bundle)
+		preload.WriteString(">")
+
+		var code parcel.GeneratedCode
+		code.WriteString("module.exports = Promise.resolve({\n  __esModule: true,\n  url: ")
+		code.WriteBundleURL(dependency.Bundle)
+		code.WriteString(",\n  preload: ")
+		code.WriteQuoted(&preload)
+		code.WriteString(",\n});\n")
+		return &parcel.GeneratedModule{Code: &code}, nil
+	}
+	return nil, nil
+}
+
+func isPage(path string) bool {
+	return strings.Contains(filepath.ToSlash(path), "/pages/")
+}
+
+func init() {
+	parcel.RegisterPlugin(func(_ *parcel.Config, _ *parcel.Options) (any, error) {
+		return &ServerFunctionLinker{}, nil
+	})
+}
+
+func main() {}

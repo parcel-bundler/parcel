@@ -29,7 +29,7 @@ pub use dependencies::asset_dependencies;
 use dependencies::{awaited_bundles, manifest_entries, static_import_ids, static_imports};
 pub(crate) use dependencies::{bundle_dependencies, embedded_assets, embedded_css_modules};
 pub use local_modules::LocalModules;
-pub use rsc::RscModule;
+pub use rsc::RscLinker;
 use synthetic::AsyncRegistration;
 pub use synthetic::{BundleShim, SyntheticAsset};
 pub use tree_shake::{ModuleId, Resolution, tree_shake};
@@ -224,6 +224,7 @@ impl JsContent {
       used_helpers |= content.used_esm_helpers;
     }
 
+    let setup_modules = bundle_graph.links().for_bundle(bundle.id);
     let script = match script {
       Some(asset_index) => {
         let asset = bundle_graph.asset_graph.asset(asset_index);
@@ -232,7 +233,7 @@ impl JsContent {
         };
         let script = package_script(content, asset, bundle, script_dependencies, options)?;
         // Without a module table, the script is the whole bundle.
-        if synthetic_assets.is_empty() {
+        if synthetic_assets.is_empty() && setup_modules.is_empty() {
           return Ok(match script.1 {
             Some(map) => Arc::new(ContentWithSourceMap::new(script.0, map.into_bytes())),
             None => Arc::new(BufferContent::new(script.0)),
@@ -258,13 +259,16 @@ impl JsContent {
       }
     }
 
-    let rsc_server_entry = if let Some(module) = rsc::server_entry(bundle, bundle_graph)? {
-      let id = module.id(bundle_graph);
-      synthetic_assets.insert(SyntheticAsset::Rsc(module));
-      Some(id)
-    } else {
-      None
-    };
+    // Linked modules that run before the bundle's entries (see `Linker::link_entry`).
+    for (index, module) in setup_modules.iter().enumerate() {
+      if module.code.evaluates_async() {
+        synthetic_assets.insert(SyntheticAsset::AsyncEvaluator);
+      }
+      synthetic_assets.insert(SyntheticAsset::Link(LinkKey::Entry {
+        bundle: bundle.id,
+        index: index as u32,
+      }));
+    }
 
     let mut printer = Printer::new(should_build_source_map, should_optimize);
     if let Some(main) = bundle.main_entry_asset {
@@ -358,7 +362,7 @@ impl JsContent {
       &mut printer,
       bundle_graph,
       bundle,
-      rsc_server_entry,
+      setup_modules,
       &externals,
       &sync_bundles,
       &options.project_root,
@@ -373,8 +377,18 @@ impl JsContent {
     } else {
       write!(
         printer,
-        "var {RUNTIME_REQUIRE};(globalThis[{RUNTIME_PARCEL_REQUIRE_NAME}]=globalThis[{RUNTIME_PARCEL_REQUIRE_NAME}]||[]).push(g=>{{{RUNTIME_REQUIRE}=g({RUNTIME_MODULES},{RUNTIME_LOCAL_MODULES},{RUNTIME_EXTERNALS},{RUNTIME_MANIFEST})}})"
+        "var {RUNTIME_REQUIRE};(globalThis[{RUNTIME_PARCEL_REQUIRE_NAME}]=globalThis[{RUNTIME_PARCEL_REQUIRE_NAME}]||[]).push(g=>{{{RUNTIME_REQUIRE}=g({RUNTIME_MODULES},{RUNTIME_LOCAL_MODULES},{RUNTIME_EXTERNALS},{RUNTIME_MANIFEST})"
       )?;
+      // Bundles without their own runtime register immediately or queue until a root loads.
+      // Run setup inside the callback, once this bundle's require is available.
+      for module in setup_modules {
+        write!(
+          printer,
+          ";{RUNTIME_REQUIRE}({})",
+          serde_json::to_string(&module.id)?
+        )?;
+      }
+      printer.write_str("})")?;
     }
     if is_global {
       printer.write_str("\n})();")?;
@@ -1087,7 +1101,7 @@ fn write_synthetic_module(
   should_optimize: bool,
 ) -> Result<(), DiagnosticList> {
   let id = synthetic_asset.id(bundle_graph, project_root);
-  let registration = synthetic_asset.async_registration(bundle_graph);
+  let registration = synthetic_asset.async_registration(bundle_graph, bundle)?;
   printer.write_module_header(&id.into())?;
   if should_optimize {
     printer.write_str("function(module,exports){")?;
@@ -1139,7 +1153,7 @@ fn write_runtime_globals(
   printer: &mut Printer,
   bundle_graph: &BundleGraph,
   bundle: &Bundle,
-  rsc_server_entry: Option<String>,
+  setup_modules: &[Arc<GeneratedModule>],
   externals: &IndexSet<String>,
   sync_bundles: &IndexSet<u32>,
   project_root: &PathId,
@@ -1248,8 +1262,8 @@ fn write_runtime_globals(
       "[",
       false,
     )?;
-    if let Some(entry) = rsc_server_entry {
-      write!(printer, "'{}',", entry)?;
+    for module in setup_modules {
+      write!(printer, "{},", serde_json::to_string(&module.id)?)?;
     }
     // A classic script's entry runs after the module table rather than from it.
     let is_script = bundle.target.source_type == SourceType::Script;

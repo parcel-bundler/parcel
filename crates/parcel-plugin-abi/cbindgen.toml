@@ -32,9 +32,17 @@ include_guard = "PARCEL_PLUGIN_H"
 cpp_compat = true
 no_includes = true
 sys_includes = ["stddef.h", "stdint.h", "stdbool.h"]
+# cbindgen can't write `usize::MAX`.
+after_includes = """
+
+/**
+ * A bundle index no bundle has, where there is no bundle to point at. Index 0 is
+ * a valid bundle, so it can't serve.
+ */
+#define PARCEL_INVALID_BUNDLE_INDEX SIZE_MAX"""
 
 [export]
-include = ["ParcelApi", "InitStatus", "DiagnosticOptions", "DiagnosticSeverity", "ResolveResult", "ResolutionType", "OptimizeResult", "ReportEvent", "ReportEventType", "LogLevel", "SpecifierType", "Priority", "BundleBehavior", "ImportType", "DependencyFlags", "ExportsConditions", "AssetFlags", "EnvironmentFlags", "BundleFlags", "FileKind", "BundleGraphDependencyResolution", "ResolvedDependency", "Engines", "PARCEL_INVALID_ASSET_INDEX", "AssetRef", "InitArgs", "ParcelPluginInitFn", "ParcelPluginInit2Fn", "ParcelPluginDeinitFn", "ParcelPluginTransformFn", "ParcelPluginResolveFn", "ParcelPluginNameFn", "ParcelPluginOptimizeFn", "ParcelPluginReportFn"]
+include = ["ParcelApi", "InitStatus", "DiagnosticOptions", "DiagnosticSeverity", "ResolveResult", "ResolutionType", "OptimizeResult", "ReportEvent", "ReportEventType", "LogLevel", "SpecifierType", "Priority", "BundleBehavior", "ImportType", "DependencyFlags", "ExportsConditions", "AssetFlags", "EnvironmentFlags", "BundleFlags", "FileKind", "BundleGraphDependencyResolution", "ResolvedDependency", "Engines", "PARCEL_INVALID_ASSET_INDEX", "AssetRef", "InitArgs", "ParcelPluginInitFn", "ParcelPluginInit2Fn", "ParcelPluginDeinitFn", "ParcelPluginTransformFn", "ParcelPluginResolveFn", "ParcelPluginNameFn", "ParcelPluginOptimizeFn", "ParcelPluginReportFn", "LinkDependency", "GenerateDependency", "GeneratedModule", "ParcelPluginLinkFn", "ParcelPluginGenerateFn", "ParcelPluginLinkEntryFn"]
 exclude = ["CPlugin", "AssetFlagsFFI", "DependencyFlagsFFI", "ExportsConditionsFFI", "EnvironmentFlagsFFI", "BundleFlagsFFI", "FileKindFFI", "SpecifierTypeFFI", "PriorityFFI", "BundleBehaviorFFI", "ImportTypeFFI", "DiagnosticSeverityFFI", "ResolutionTypeFFI", "LogLevelFFI", "InitStatusFFI"]
 
 [export.rename]

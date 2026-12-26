@@ -1,8 +1,11 @@
 use std::{path::Path, sync::Arc};
 
+use serde::Serialize;
+
 use crate::{
-  CodeFrame, Dependency, DependencyFlags, DependencyResolution, Diagnostic, DiagnosticList,
-  PluginContext, transformer::relative_path,
+  BundleGraph, CodeFrame, Dependency, DependencyFlags, DependencyResolution, Diagnostic,
+  DiagnosticList, GenerateDependency, GeneratedModule, ParcelOptions, PluginContext,
+  transformer::relative_path,
 };
 
 pub trait Resolver: Send + Sync {
@@ -17,6 +20,74 @@ pub trait Resolver: Send + Sync {
     pipeline: Option<&str>,
     ctx: &PluginContext,
   ) -> Result<DependencyResolution, DiagnosticList>;
+
+  /// Generates the module for a dependency this resolver resolved with [`ModuleGenerator`], from
+  /// the complete bundle graph. Called once for each such dependency of each bundled asset, in
+  /// parallel, so it must be a pure function of the graph. It's an error to return `None`.
+  ///
+  /// It runs with the linkers (see [`crate::Linker`]): after bundling and naming, and before
+  /// packaging. Generated modules may only require assets already in the graph.
+  /// Library targets cannot use [`ModuleGenerator`]. Resolve to a file or an external instead.
+  #[allow(unused_variables)]
+  fn generate(
+    &self,
+    dependency: &GenerateDependency,
+    bundle_graph: &BundleGraph,
+    options: &ParcelOptions,
+  ) -> Result<Option<GeneratedModule>, DiagnosticList> {
+    Ok(None)
+  }
+}
+
+/// Generates the module for a dependency with the resolver that resolved it, through
+/// [`Resolver::generate`], once the bundle graph is complete.
+#[derive(Clone)]
+pub struct ModuleGenerator {
+  resolver: Arc<dyn Resolver>,
+}
+
+impl ModuleGenerator {
+  /// A generator that calls the resolver `ctx` was given to. Fails outside of
+  /// [`Resolver::resolve`].
+  pub fn new(ctx: &PluginContext) -> Result<ModuleGenerator, Diagnostic> {
+    match ctx.resolver() {
+      Some(resolver) => Ok(ModuleGenerator {
+        resolver: resolver.clone(),
+      }),
+      None => Err(Diagnostic::from_message(
+        "ModuleGenerator can only be created by a resolver, while it resolves".into(),
+      )),
+    }
+  }
+
+  pub(crate) fn generate(
+    &self,
+    dependency: &GenerateDependency,
+    bundle_graph: &BundleGraph,
+    options: &ParcelOptions,
+  ) -> Result<Option<GeneratedModule>, DiagnosticList> {
+    self.resolver.generate(dependency, bundle_graph, options)
+  }
+}
+
+impl PartialEq for ModuleGenerator {
+  fn eq(&self, other: &Self) -> bool {
+    Arc::ptr_eq(&self.resolver, &other.resolver)
+  }
+}
+
+impl Eq for ModuleGenerator {}
+
+impl std::fmt::Debug for ModuleGenerator {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.write_str("ModuleGenerator")
+  }
+}
+
+impl Serialize for ModuleGenerator {
+  fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_unit()
+  }
 }
 
 /// Runs `dep` through the resolvers in `ctx`, in order, until one resolves it.
@@ -181,6 +252,7 @@ mod tests {
           side_effects: false,
           target: Default::default(),
           unique_key: None,
+          tags: Default::default(),
         })))
       } else {
         Ok(DependencyResolution::None)
@@ -212,6 +284,7 @@ mod tests {
           side_effects: false,
           target: Default::default(),
           unique_key: None,
+          tags: Default::default(),
         })))
       } else {
         Ok(DependencyResolution::None)
