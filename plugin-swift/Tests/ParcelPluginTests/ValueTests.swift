@@ -336,10 +336,17 @@ import Testing
 }
 
 @Suite struct ResolveResultTests {
-  @Test func filesTheResolverGenerates() {
+  @Test func virtualModulesAreFilesTheLoaderGenerates() {
+    #expect(
+      ResolveResult.virtual("/a.js", pipeline: "url")
+        == .file(ResolvedFile(path: "/a.js", pipeline: "url", isVirtual: true)))
+    #expect(ResolveResult.file("/a.js") == .file(ResolvedFile(path: "/a.js", isVirtual: false)))
     let tag = Tag("generated")
     #expect(
       ResolveResult.file("/a.js", code: .string("1;"), tags: [tag])
         == .file(ResolvedFile(path: "/a.js", code: .string("1;"), tags: [tag])))
+    #expect(
+      ResolveResult.virtual("/a.js", tags: [tag])
+        == .file(ResolvedFile(path: "/a.js", isVirtual: true, tags: [tag])))
   }
 }

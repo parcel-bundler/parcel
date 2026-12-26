@@ -11,11 +11,11 @@ use parcel_core::{
   Asset, AssetFlags, AssetIndex, AssetRequest, AssetTag, AssetTags, AssetType, BufferContent,
   Bundle, BundleBehavior, BundleFlags, BundleGraph, BundleGraphDependencyResolution, CodePart,
   Content, ContentWithSourceMap, DependencyFlags, DependencyResolution, Entry, EntryResolver,
-  Environment, EnvironmentFlags, ExportsCondition, FileContent, GenerateDependency, GeneratedCode,
-  GeneratedFor, GeneratedModule, ImportType, LinkDependency, Linker, LogMessage, ModuleGenerator,
-  Namer, Optimizer, OutputFormat, PathId, PluginContext, Priority, Reporter, ReporterEvent,
-  Resolver, SourceLocation, SourceType, SourceUrl, SpecifierType, Target, TargetOptions,
-  Transformer,
+  Environment, EnvironmentFlags, ExportsCondition, FileContent, FileSystem, GenerateDependency,
+  GeneratedCode, GeneratedFor, GeneratedModule, ImportType, LinkDependency, Linker, LoadContent,
+  LogMessage, ModuleGenerator, Namer, Optimizer, OutputFormat, PathId, PluginContext, Priority,
+  Reporter, ReporterEvent, Resolver, SourceLocation, SourceType, SourceUrl, SpecifierType, Target,
+  TargetOptions, Transformer,
 };
 use rquickjs::{
   Class, Coerced, Ctx, FromJs, Function, IntoJs, JsLifetime, Object, Symbol, TypedArray,
@@ -137,6 +137,7 @@ impl Optimizer for JsPlugin {
       .map(|contents| contents.source_map().to_vec());
     let contents = contents.read()?;
 
+    let fs = options.bundle_fs();
     with_call_scope(|scope| {
       let graph = Rc::new(scope.wrap_graph(bundle_graph, options));
 
@@ -160,6 +161,7 @@ impl Optimizer for JsPlugin {
             options: scope.wrap(options),
           },
         )?;
+        args.set("fs", plugin_fs(ctx, scope.wrap(&fs))?)?;
 
         let result: rquickjs::Value = optimize.call((This(config), args))?;
         let result = await_promise(ctx, result)?;
@@ -414,6 +416,7 @@ impl Transformer for JsPlugin {
             options: scope.wrap(options),
           },
         )?;
+        opts.set("fs", plugin_fs(ctx, scope.wrap(context.fs))?)?;
         let context = scope.wrap_context(context);
         opts.set(
           "resolve",
@@ -432,6 +435,89 @@ impl Transformer for JsPlugin {
       Ok(asset)
     })
   }
+}
+
+/// The methods of Node's `fs` module that only read, which `plugin_fs` provides.
+const PLUGIN_FS_METHODS: &[&str] = &[
+  "existsSync",
+  "readFileSync",
+  "readFile",
+  "statSync",
+  "lstatSync",
+  "stat",
+  "lstat",
+  "realpathSync",
+  "realpath",
+  "readlinkSync",
+  "readlink",
+  "readdirSync",
+  "readdir",
+  "globSync",
+  "glob",
+];
+
+/// The methods of `fs.promises` that only read.
+const PLUGIN_FS_PROMISES_METHODS: &[&str] = &[
+  "readFile", "stat", "lstat", "realpath", "readlink", "readdir", "glob",
+];
+
+/// The `fs` handed to a JS plugin call: Node's `fs` read methods (and `promises`), reading through
+/// `fs`, the file system of the call. What a plugin reads through the `fs` module invalidates the
+/// whole build, since the plugin may keep state derived from it (see
+/// `ParcelOptions::plugin_tracker`). Reads through this one only invalidate what the call's
+/// result is part of: for transformers and resolvers, the asset (see `PluginContext::fs`); for
+/// namers, linkers and optimizers, the bundles (see `ParcelOptions::bundle_tracker`); and for entry
+/// resolvers, the entries, which is no narrower than the `fs` module. It can't be used after the
+/// call.
+fn plugin_fs<'js>(
+  ctx: &Ctx<'js>,
+  fs: ScopedRef<Arc<dyn FileSystem>>,
+) -> rquickjs::Result<Object<'js>> {
+  let result = wrap_fs_methods(ctx, false, PLUGIN_FS_METHODS, &fs)?;
+  result.set(
+    "promises",
+    wrap_fs_methods(ctx, true, PLUGIN_FS_PROMISES_METHODS, &fs)?,
+  )?;
+  Ok(result)
+}
+
+/// An object with `names` from the `fs` module (or `fs.promises`), each calling the method while
+/// the module reads through `fs`. Every method reads synchronously, even those returning promises
+/// or taking callbacks, so the file system is only swapped during the call. The functions capture
+/// no JS values, which QuickJS can't trace through Rust closures.
+fn wrap_fs_methods<'js>(
+  ctx: &Ctx<'js>,
+  promises: bool,
+  names: &'static [&'static str],
+  fs: &ScopedRef<Arc<dyn FileSystem>>,
+) -> rquickjs::Result<Object<'js>> {
+  let result = Object::new(ctx.clone())?;
+  for &name in names {
+    let fs = fs.clone();
+    result.set(
+      name,
+      Function::new(
+        ctx.clone(),
+        move |ctx: Ctx<'js>, args: rquickjs::function::Rest<rquickjs::Value<'js>>| {
+          let fs = fs.with(|fs| fs.clone())?;
+          let module = if promises {
+            Class::instance(ctx.clone(), crate::fs::FsPromises {})?.into_inner()
+          } else {
+            Class::instance(ctx.clone(), crate::fs::Fs {})?.into_inner()
+          };
+          let method: Function<'js> = module.get(name)?;
+          let outer = ctx.store_userdata(crate::fs::FileSystemData(fs))?;
+          let result: rquickjs::Result<rquickjs::Value<'js>> = method.call((This(module), args));
+          ctx.remove_userdata::<crate::fs::FileSystemData>()?;
+          if let Some(outer) = outer {
+            ctx.store_userdata(*outer)?;
+          }
+          result
+        },
+      )?,
+    )?;
+  }
+  Ok(result)
 }
 
 /// The `resolve(from, specifier, options)` function handed to a JS transformer: resolves with the
@@ -524,10 +610,10 @@ impl Resolver for JsPlugin {
     dep: &parcel_core::Dependency,
     specifier: &str,
     pipeline: Option<&str>,
-    ctx: &parcel_core::PluginContext,
+    ctx_plugin: &parcel_core::PluginContext,
   ) -> Result<parcel_core::DependencyResolution, parcel_core::DiagnosticList> {
-    let context = ctx;
-    let options = ctx.options;
+    let options = ctx_plugin.options;
+    let fs = ctx_plugin.fs;
     with_call_scope(|scope| {
       self.with_env(options, |ctx| {
         let config = self.plugin_config(ctx, "resolver")?;
@@ -546,8 +632,9 @@ impl Resolver for JsPlugin {
             options: scope.wrap(options),
           },
         )?;
+        opts.set("fs", plugin_fs(ctx, scope.wrap(fs))?)?;
 
-        let res: rquickjs::Value = resolve.call((This(config), opts))?;
+        let res: rquickjs::Value = resolve.call((This(config.clone()), opts))?;
         let res = await_promise(ctx, res)?;
         if res.is_null() || res.is_undefined() {
           return Ok(DependencyResolution::None);
@@ -566,7 +653,7 @@ impl Resolver for JsPlugin {
             return Ok(DependencyResolution::External);
           }
           if res.get::<_, Option<bool>>("generate")? == Some(true) {
-            return ModuleGenerator::new(context)
+            return ModuleGenerator::new(ctx_plugin)
               .map(DependencyResolution::Generate)
               .map_err(|diagnostic| rquickjs::Exception::throw_message(ctx, &diagnostic.message));
           }
@@ -588,6 +675,19 @@ impl Resolver for JsPlugin {
             };
             let side_effects: Option<bool> = res.get("sideEffects")?;
             let code: Option<String> = res.get("code")?;
+            let load = res.get::<_, Option<bool>>("load")? == Some(true);
+            if load && code.is_some() {
+              return Err(rquickjs::Exception::throw_type(
+                ctx,
+                "A resolver can't return both `code` and `load: true`",
+              ));
+            }
+            if load && config.get::<_, Option<Function>>("load")?.is_none() {
+              return Err(rquickjs::Exception::throw_type(
+                ctx,
+                "A resolver that returns `load: true` must have a `load` method",
+              ));
+            }
             let tags = resolved_tags(ctx, res.get("tags")?, &self.tag_owner)?;
             let result_pipeline: rquickjs::Value = res.get("pipeline")?;
             let path = PathId::new(Path::new(&file_path));
@@ -600,6 +700,11 @@ impl Resolver for JsPlugin {
               },
               content: if let Some(code) = code {
                 Arc::new(BufferContent::new_string(code))
+              } else if load {
+                Arc::new(
+                  LoadContent::new(ctx_plugin)
+                    .map_err(|err| rquickjs::Exception::throw_message(ctx, &err.message))?,
+                )
               } else {
                 Arc::new(FileContent::new(path, options.input_fs.clone()))
               },
@@ -624,12 +729,59 @@ impl Resolver for JsPlugin {
     })
   }
 
+  /// Calls the resolver's `load({asset, config, options, fs})`, which returns the asset's code, or
+  /// `{code, map}`, or sets them on the asset itself.
+  fn load(
+    &self,
+    asset: Asset,
+    context: &PluginContext,
+  ) -> Result<Asset, parcel_core::DiagnosticList> {
+    let options = context.options;
+    with_call_scope(|scope| {
+      self.with_env(options, |ctx| {
+        let config = self.plugin_config(ctx, "resolver")?;
+        let load: Function = config.get("load")?;
+        let value = JsAsset::owned(asset).into_js(&ctx)?;
+        let opts = Object::new(ctx.clone())?;
+        opts.set("asset", value.clone())?;
+        opts.set("config", self.config_to_js(ctx)?)?;
+        opts.set(
+          "options",
+          JsOptions {
+            options: scope.wrap(options),
+          },
+        )?;
+        opts.set("fs", plugin_fs(ctx, scope.wrap(context.fs))?)?;
+        let res: rquickjs::Value = load.call((This(config), opts))?;
+        let res = await_promise(ctx, res)?;
+        let obj = Class::<JsAsset>::from_js(&ctx, value)?;
+        let mut asset = obj.borrow_mut().take_owned().expect("Asset already taken");
+        if let Some(code) = res.as_string() {
+          asset.content = Arc::new(BufferContent::new_string(code.to_string()?));
+        } else if let Some(res) = res.as_object() {
+          let code: String = res.get("code")?;
+          asset.content = match source_map_to_bytes(&ctx, res.get("map")?)? {
+            Some(map) => Arc::new(ContentWithSourceMap::new_string(code, map)),
+            None => Arc::new(BufferContent::new_string(code)),
+          };
+        } else if !res.is_undefined() && !res.is_null() {
+          return Err(rquickjs::Exception::throw_type(
+            ctx,
+            "`load` must return a string, an object with `code`, or nothing",
+          ));
+        }
+        Ok(asset)
+      })
+    })
+  }
+
   fn generate(
     &self,
     dependency: &GenerateDependency,
     bundle_graph: &BundleGraph,
     options: &parcel_core::ParcelOptions,
   ) -> Result<Option<GeneratedModule>, parcel_core::DiagnosticList> {
+    let fs = options.bundle_fs();
     let generated_for = GeneratedFor::Importer(dependency.importer_index);
     with_call_scope(|scope| {
       let graph = Rc::new(scope.wrap_graph(bundle_graph, options));
@@ -661,6 +813,7 @@ impl Resolver for JsPlugin {
             options: scope.wrap(options),
           },
         )?;
+        args.set("fs", plugin_fs(ctx, scope.wrap(&fs))?)?;
         let result: rquickjs::Value = generate.call((This(config), args))?;
         Self::generated_module_from_js(ctx, result, &graph, generated_for, || {
           Ok(format!(
@@ -816,6 +969,8 @@ impl EntryResolver for JsPlugin {
             options: scope.wrap(options),
           },
         )?;
+        // Entries are resolved while the configuration loads, which tracks `input_fs`.
+        args.set("fs", plugin_fs(ctx, scope.wrap(&options.input_fs))?)?;
         let result: rquickjs::Value = resolve.call((This(config), args))?;
         let result = await_promise(ctx, result)?;
         if result.is_null() || result.is_undefined() {
@@ -867,6 +1022,7 @@ impl Namer for JsPlugin {
       .iter()
       .position(|candidate| std::ptr::eq(candidate, bundle))
       .expect("Bundle passed to namer must belong to the bundle graph");
+    let fs = options.bundle_fs();
     let name = with_call_scope(|scope| {
       let graph = Rc::new(scope.wrap_graph(bundle_graph, options));
 
@@ -883,6 +1039,7 @@ impl Namer for JsPlugin {
             options: scope.wrap(options),
           },
         )?;
+        args.set("fs", plugin_fs(ctx, scope.wrap(&fs))?)?;
         let result: rquickjs::Value = name.call((This(config), args))?;
         let result = await_promise(ctx, result)?;
         Option::<String>::from_js(ctx, result)
@@ -2586,6 +2743,7 @@ impl Linker for JsPlugin {
     bundle_graph: &BundleGraph,
     options: &parcel_core::ParcelOptions,
   ) -> Result<Option<GeneratedModule>, parcel_core::DiagnosticList> {
+    let fs = options.bundle_fs();
     with_call_scope(|scope| {
       let graph = Rc::new(scope.wrap_graph(bundle_graph, options));
       self.with_env(options, |ctx| {
@@ -2624,6 +2782,7 @@ impl Linker for JsPlugin {
             options: scope.wrap(options),
           },
         )?;
+        args.set("fs", plugin_fs(ctx, scope.wrap(&fs))?)?;
         let result: rquickjs::Value = link.call((This(config), args))?;
         Self::generated_module_from_js(
           ctx,
@@ -2649,6 +2808,7 @@ impl Linker for JsPlugin {
     bundle_graph: &BundleGraph,
     options: &parcel_core::ParcelOptions,
   ) -> Result<Option<GeneratedModule>, parcel_core::DiagnosticList> {
+    let fs = options.bundle_fs();
     with_call_scope(|scope| {
       let graph = Rc::new(scope.wrap_graph(bundle_graph, options));
       self.with_env(options, |ctx| {
@@ -2666,6 +2826,7 @@ impl Linker for JsPlugin {
             options: scope.wrap(options),
           },
         )?;
+        args.set("fs", plugin_fs(ctx, scope.wrap(&fs))?)?;
         let result: rquickjs::Value = link_entry.call((This(config), args))?;
         Self::generated_module_from_js(
           ctx,

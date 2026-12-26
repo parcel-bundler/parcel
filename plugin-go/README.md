@@ -17,7 +17,7 @@ plugin:
 | `.parcelrc` | Interfaces |
 | --- | --- |
 | `transformers` | `parcel.Transformer` |
-| `resolvers` | `parcel.Resolver`, and `parcel.ModuleGenerator` if it generates modules from the bundle graph |
+| `resolvers` | `parcel.Resolver`, `parcel.Loader` if it returns `parcel.Virtual` results, whose `Load` generates each virtual module's contents when it's transformed, and `parcel.ModuleGenerator` if it returns `parcel.Generated` results, whose `Generate` generates each module from the bundle graph |
 | `namers` | `parcel.Namer` |
 | `optimizers` | `parcel.Optimizer` |
 | `reporters` | One per kind of event it handles: any of `parcel.BuildStartReporter`, `parcel.BuildSuccessReporter`, `parcel.BuildFailureReporter` and `parcel.LogReporter` |

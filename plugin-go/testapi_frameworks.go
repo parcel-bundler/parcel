@@ -348,7 +348,7 @@ func callLinkEntry(plugin any, bundle uintptr) linkOutcome {
 type writtenResult struct {
 	kind                 uint8
 	filePath, code, tags string
-	hasCode              bool
+	load, hasCode        bool
 }
 
 // writtenResolveResult writes result into a zeroed ResolveResult of size bytes,
@@ -363,6 +363,7 @@ func writtenResolveResult(size uintptr, result ResolveResult) (writtenResult, er
 		filePath: string(bufferBytes(&raw.file_path)),
 		code:     string(bufferBytes(&raw.code)),
 		tags:     string(bufferBytes(&raw.tags)),
+		load:     bool(raw.load),
 		hasCode:  bool(raw.has_code),
 	}, err
 }

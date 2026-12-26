@@ -44,6 +44,12 @@ pub struct ParcelOptions {
   /// they load). Runtimes cache modules and whatever state they hold, so a change to anything
   /// read here requires a full rebuild. `None` leaves reads untracked, using `input_fs`.
   pub plugin_tracker: Option<Arc<TrackingFileSystem>>,
+  /// Tracks the files that plugins running on the bundle graph (namers, linkers and optimizers)
+  /// read through the file system of their call (see [`ParcelOptions::bundle_fs`]). Bundling,
+  /// naming and linking run again on every build, so a change to one of these files only needs
+  /// them to run again, and every bundle to be packaged again: no asset is transformed again.
+  /// `None` leaves reads untracked, using `input_fs`.
+  pub bundle_tracker: Option<Arc<TrackingFileSystem>>,
   /// What the build was given to construct entries' targets from, for options a target doesn't
   /// set itself.
   pub default_target_options: DefaultTargetOptions,
@@ -89,6 +95,7 @@ impl Default for ParcelOptions {
       reporters: Reporters::none(),
       content_hash: false,
       plugin_tracker: None,
+      bundle_tracker: None,
       default_target_options: Default::default(),
     }
   }
@@ -153,6 +160,15 @@ impl ParcelOptions {
   /// The file system JS runtimes read through. See [`ParcelOptions::plugin_tracker`].
   pub fn plugin_fs(&self) -> Arc<dyn FileSystem> {
     match &self.plugin_tracker {
+      Some(tracker) => tracker.clone(),
+      None => self.input_fs.clone(),
+    }
+  }
+
+  /// The file system for namers, linkers and optimizers to read files their result depends on.
+  /// See [`ParcelOptions::bundle_tracker`].
+  pub fn bundle_fs(&self) -> Arc<dyn FileSystem> {
+    match &self.bundle_tracker {
       Some(tracker) => tracker.clone(),
       None => self.input_fs.clone(),
     }

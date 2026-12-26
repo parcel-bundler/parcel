@@ -66,7 +66,7 @@ use packaging::{Packaged, PrevBundle, bundle_content};
 pub use parcel_sourcemap::SourceMap as InputSourceMap;
 pub use path::{PathId, SubPath};
 pub use reporter::*;
-pub use resolver::{ModuleGenerator, Resolver};
+pub use resolver::{LoadContent, ModuleGenerator, Resolver};
 pub use source_map::{bundle_source_root, compose_source_map, input_source_map};
 pub use target::*;
 pub use transformer::Transformer;
@@ -103,6 +103,11 @@ pub struct Parcel {
   /// runtimes since. A change to any of them requires a full rebuild rather than an incremental
   /// one.
   config_invalidations: InvalidationMap,
+  /// Files read by namers, linkers and optimizers through `options.bundle_fs()`. A change to any
+  /// of them names, links and packages every bundle again, without transforming any asset again.
+  bundle_invalidations: InvalidationMap,
+  /// Whether the next build packages every bundle again, because of `bundle_invalidations`.
+  repackage: bool,
 }
 
 #[derive(Debug)]
@@ -111,6 +116,9 @@ pub struct BuildResult<'a> {
   pub changed_assets: Vec<AssetIndex>,
   /// True when the set of bundle output paths changed compared with the previous build.
   pub output_paths_changed: bool,
+  /// True when every bundle was packaged again because a file read by a namer, linker or optimizer
+  /// changed. Which assets that affects isn't known, so there is no incremental update.
+  pub repackaged: bool,
 }
 
 impl<'a> BuildResult<'a> {
@@ -131,12 +139,15 @@ pub struct InvalidateResult {
   /// True if a configuration file changed and the `Parcel` was rebuilt from scratch. In that case
   /// `affected` is empty and the next `build()` performs a full build.
   pub config_changed: bool,
+  /// True if a file read by a namer, linker or optimizer changed, so the next `build()` names, links
+  /// and packages every bundle again.
+  pub repackage: bool,
 }
 
 impl InvalidateResult {
   /// Whether the next `build()` will produce different output (and is therefore worth running).
   pub fn needs_rebuild(&self) -> bool {
-    self.config_changed || !self.affected.is_empty()
+    self.config_changed || self.repackage || !self.affected.is_empty()
   }
 }
 
@@ -189,6 +200,7 @@ impl Parcel {
       reporters: config_reporters.clone(),
       content_hash,
       plugin_tracker: None,
+      bundle_tracker: None,
       default_target_options: default_target_options.clone(),
     });
     config_reporters.attach(Arc::downgrade(&config_options));
@@ -254,6 +266,7 @@ impl Parcel {
       reporters: reporters.clone(),
       content_hash,
       plugin_tracker: Some(Arc::new(TrackingFileSystem::new(cached_fs.clone()))),
+      bundle_tracker: Some(Arc::new(TrackingFileSystem::new(cached_fs.clone()))),
       default_target_options,
     });
 
@@ -280,6 +293,8 @@ impl Parcel {
       build_options,
       make_factory,
       config_invalidations,
+      bundle_invalidations: InvalidationMap::default(),
+      repackage: false,
     })
   }
 
@@ -320,7 +335,26 @@ impl Parcel {
       return Ok(InvalidateResult {
         affected: HashSet::new(),
         config_changed: true,
+        repackage: false,
       });
+    }
+
+    // Unlike configuration, these reads don't rebuild from scratch. Once they match, the map starts
+    // over: namers and linkers run on every build, and the next build packages, so optimizes, every
+    // bundle, so they read all they depend on again.
+    if let Some(tracker) = &self.options.bundle_tracker {
+      self
+        .bundle_invalidations
+        .add(AssetNodeIndex(0), tracker.take());
+      self.bundle_invalidations.dedup();
+    }
+    if !self
+      .bundle_invalidations
+      .invalidate(changed, created, deleted)
+      .is_empty()
+    {
+      self.repackage = true;
+      self.bundle_invalidations = InvalidationMap::default();
     }
 
     let paths: Vec<PathId> = changed
@@ -337,6 +371,7 @@ impl Parcel {
     Ok(InvalidateResult {
       affected: affected.into_iter().collect(),
       config_changed: false,
+      repackage: self.repackage,
     })
   }
 
@@ -401,20 +436,25 @@ impl Parcel {
   fn build_uninstrumented(&mut self) -> Result<BuildResult<'_>, DiagnosticList> {
     let result = self.asset_graph_builder.build_with_changes()?;
     let changed_assets = result.changed_assets;
+    let repackaged = self.repackage;
     let (bundle_graph, output_paths_changed) = bundle_and_package(
       result.asset_graph,
       &self.config,
       &self.options,
       &changed_assets,
       &result.changed_requests,
+      repackaged,
       &mut self.prev_bundles,
       &mut self.prev_inline_bundles,
     )?;
+    // Cleared once packaging succeeds, so the build after a failed one still packages every bundle.
+    self.repackage = false;
 
     Ok(BuildResult {
       bundle_graph,
       changed_assets,
       output_paths_changed,
+      repackaged,
     })
   }
 
@@ -446,6 +486,7 @@ impl Parcel {
       &options,
       &result.changed_assets,
       &result.changed_requests,
+      false,
       &mut prev_bundles,
       &mut prev_inline_bundles,
     ) {
@@ -472,6 +513,7 @@ fn bundle_and_package<'a>(
   options: &ParcelOptions,
   changed_assets: &[AssetIndex],
   changed_requests: &[AssetIndex],
+  repackage: bool,
   prev_bundles: &mut HashMap<PathId, PrevBundle>,
   prev_inline_bundles: &mut HashMap<u64, Vec<AssetIndex>>,
 ) -> Result<(BundleGraph<'a>, bool), DiagnosticList> {
@@ -583,7 +625,7 @@ fn bundle_and_package<'a>(
     || prev_bundles
       .keys()
       .any(|template| !template_paths.contains(template));
-  if output_paths_changed {
+  if output_paths_changed || repackage {
     dirty.fill(true);
   }
 
