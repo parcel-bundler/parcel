@@ -1146,6 +1146,14 @@ fn write_modules(
   Ok(!first)
 }
 
+/// Node and Electron's main process resolve bundle URLs on disk relative to the runtime.
+fn uses_file_urls(bundle: &Bundle) -> bool {
+  matches!(
+    bundle.target.environment,
+    Environment::Node | Environment::ElectronMain
+  )
+}
+
 fn write_runtime_globals(
   printer: &mut Printer,
   bundle_graph: &BundleGraph,
@@ -1238,15 +1246,12 @@ fn write_runtime_globals(
     // In Node, URLs to other bundles (e.g. `new URL('./file.txt', import.meta.url)`) refer to their
     // files rather than public URLs, so the runtime resolves them against this bundle's file URL.
     // Any bundle that joins this root's runtime may reference URLs, so roots always set it.
-    let bundle_url = match bundle.target.environment {
-      Environment::Node | Environment::ElectronMain => {
-        if bundle.target.output_format == OutputFormat::Esmodule {
-          "import.meta.url"
-        } else {
-          "module.require('url').pathToFileURL(__filename).href"
-        }
-      }
-      _ => "null",
+    let bundle_url = if !uses_file_urls(bundle) {
+      "null"
+    } else if bundle.target.output_format == OutputFormat::Esmodule {
+      "import.meta.url"
+    } else {
+      "module.require('url').pathToFileURL(__filename).href"
     };
     printer.write_var(
       runtime_name(should_optimize, "bundleUrl", RUNTIME_BUNDLE_URL),

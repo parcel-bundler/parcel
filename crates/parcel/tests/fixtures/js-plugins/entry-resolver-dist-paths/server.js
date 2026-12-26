@@ -1,2 +1,5 @@
+import {existsSync} from 'fs';
+import {fileURLToPath} from 'url';
 import client from './client.js' with {type: 'url', env: 'browser'};
-output = typeof client;
+
+output = existsSync(fileURLToPath(client));

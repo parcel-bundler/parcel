@@ -243,8 +243,8 @@ fn js_closure(bundle_graph: &BundleGraph, bundle: &Bundle) -> Vec<usize> {
   closure
 }
 
-/// The manifest a context root's runtime starts with: the final names of content hashed bundles
-/// its context loads by stable key. Sorted by key, so the output is deterministic.
+/// The manifest a context root's runtime starts with: the names its context loads by stable key.
+/// Sorted by key, so the output is deterministic.
 pub(super) fn manifest_entries(
   bundle_graph: &BundleGraph,
   bundle: &Bundle,
@@ -252,12 +252,25 @@ pub(super) fn manifest_entries(
   if !holds_manifest(bundle_graph, bundle) {
     return Vec::new();
   }
+  let file_urls = super::uses_file_urls(bundle);
   let mut entries: Vec<(String, String)> = bundle_graph
     .context_closure(bundle)
     .iter()
-    .map(|&index| &bundle_graph.bundles[index])
-    .filter(|target| target.has_final_path())
-    .map(|target| (target.stable_key(), target.name()))
+    .filter_map(|&index| {
+      let referenced = &bundle_graph.bundles[index];
+      // Stable keys are relative to each bundle's own dist directory. File URLs resolve
+      // from the runtime's dist directory, so even an unhashed file may need a mapping.
+      let name = if file_urls && referenced.target.dist_dir != bundle.target.dist_dir {
+        referenced
+          .dist_path()
+          .relative_url_from_dir(&bundle.target.dist_dir)
+      } else if referenced.has_final_path() {
+        referenced.name()
+      } else {
+        return None;
+      };
+      Some((referenced.stable_key(), name))
+    })
     .filter(|(stable_key, name)| stable_key != name)
     .collect();
   entries.sort_unstable();

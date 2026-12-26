@@ -1,10 +1,18 @@
-{
-  "description": "a JS entry resolver names its entry's bundle, and the client code's own dist directory holds its bundles directly, rather than in a `client` folder",
-  "options": {"config": ".parcelrc"},
-  "input": ".",
-  "bundles": [
-    {"assets": ["server.js"], "context": "node", "name": "app.js", "distDir": "dist"},
-    {"assets": ["client.js"], "context": "browser", "name": "client-f0e1ef62f863eaa1.js", "distDir": "dist/public"}
-  ],
-  "output": "string"
-}
+[
+  {
+    "description": "a server entry resolves the URL of a client bundle written directly into its own dist directory",
+    "options": {"config": ".parcelrc", "contentHash": false},
+    "input": ".",
+    "bundles": [
+      {"assets": ["server.js"], "context": "node", "name": "app.js", "distDir": "dist"},
+      {"assets": ["client.js"], "context": "browser", "name": "client-f0e1ef62f863eaa1.js", "distDir": "dist/public"}
+    ],
+    "output": true
+  },
+  {
+    "description": "a server entry resolves a content-hashed client URL across dist directories",
+    "options": {"config": ".parcelrc", "mode": "production"},
+    "input": ".",
+    "output": true
+  }
+]
