@@ -39,10 +39,12 @@ private struct FrameworkPlugin: EntryResolver, Linker, Resolver {
             includeNodeModules: true,
             shouldOptimize: false,
             defines: ["__DEV__": "false", "VERSION": "\"1.2.3\""],
+            conditions: .reactServer,
+            customConditions: ["my-framework"],
             isLibrary: true,
             environments: [
               TargetOptions(.browser, publicURL: "/client/"),
-              TargetOptions(.reactServer, defines: [:]),
+              TargetOptions(.reactServer, defines: [:], customConditions: []),
             ]),
           code: .string(""),
           distEntry: "/out/main.js"),
@@ -147,6 +149,8 @@ private struct RecordedTarget: Equatable {
   var distDir: String?
   var publicURL: String?
   var defines: [String: String]?
+  var conditions: UInt32
+  var customConditions: [String]
   var environments: [RecordedTarget]
 }
 
@@ -209,6 +213,13 @@ private func string(_ data: UnsafePointer<UInt8>?, _ count: UInt) -> String? {
   data.map { String(decoding: UnsafeBufferPointer(start: $0, count: Int(count)), as: UTF8.self) }
 }
 
+func readConditions(_ conditions: UnsafePointer<CustomCondition>?, _ count: UInt) -> [String] {
+  #expect((conditions == nil) == (count == 0))
+  return UnsafeBufferPointer(start: conditions, count: Int(count)).map {
+    string($0.name, $0.name_len) ?? "null"
+  }
+}
+
 /// Reads a target as Parcel does, or nil for one it rejects: one with a wrong size,
 /// or anything but zeros in its padding, where a newer field may go.
 private func readTarget(_ raw: UnsafePointer<CParcelABI.TargetOptions>) -> RecordedTarget? {
@@ -218,6 +229,7 @@ private func readTarget(_ raw: UnsafePointer<CParcelABI.TargetOptions>) -> Recor
   let bytes = UnsafeRawBufferPointer(start: raw, count: MemoryLayout<Raw>.size)
   let padding = [
     offset(\.is_library) + 1..<offset(\.engines),
+    offset(\.conditions) + 4..<offset(\.custom_conditions),
   ]
   guard target.size == UInt(MemoryLayout<Raw>.size),
     padding.allSatisfy({ bytes[$0].allSatisfy { $0 == 0 } })
@@ -246,6 +258,8 @@ private func readTarget(_ raw: UnsafePointer<CParcelABI.TargetOptions>) -> Recor
         uniqueKeysWithValues: UnsafeBufferPointer(
           start: target.defines, count: Int(target.defines_len)
         ).map { (string($0.name, $0.name_len)!, string($0.value, $0.value_len)!) }),
+    conditions: target.conditions,
+    customConditions: readConditions(target.custom_conditions, target.custom_conditions_len),
     environments: others)
 }
 
@@ -433,7 +447,7 @@ private func linkOutcome(
         == RecordedTarget(
           environment: 0, flags: 0, outputFormat: 0, sourceType: 0, shouldOptimize: false,
           includeNodeModules: false, isLibrary: false, safari: 15 << 8 | 4, distDir: nil,
-          publicURL: "", defines: nil, environments: []))
+          publicURL: "", defines: nil, conditions: 0, customConditions: [], environments: []))
 
     let server = entries[1]
     #expect(server.filePath == "/app/server.js")
@@ -441,7 +455,7 @@ private func linkOutcome(
     #expect(server.distEntry == "/out/main.js")
     let target = server.target
     #expect(target.environment == Environment.node.rawValue)
-    #expect(target.flags == 0b1_1111)
+    #expect(target.flags == 0b11_1111)
     #expect(target.outputFormat == OutputFormat.commonJS.rawValue)
     #expect(target.sourceType == SourceType.script.rawValue)
     #expect(!target.shouldOptimize && target.includeNodeModules && target.isLibrary)
@@ -449,6 +463,8 @@ private func linkOutcome(
     #expect(target.distDir == "/out")
     #expect(target.publicURL == "/static/")
     #expect(target.defines == ["__DEV__": "false", "VERSION": "\"1.2.3\""])
+    #expect(target.conditions == ExportsConditions.reactServer.rawValue)
+    #expect(target.customConditions == ["my-framework"])
 
     try #require(target.environments.count == 2)
     #expect(target.environments[0].environment == Environment.browser.rawValue)
@@ -457,7 +473,9 @@ private func linkOutcome(
     // Set, but empty: none, rather than the entry's.
     #expect(target.environments[1].environment == Environment.reactServer.rawValue)
     #expect(target.environments[1].defines == [:])
-    #expect(target.environments[1].flags == UInt8(PARCEL_TARGET_HAS_DEFINES.rawValue))
+    #expect(
+      target.environments[1].flags
+        == UInt8(PARCEL_TARGET_HAS_DEFINES.rawValue | PARCEL_TARGET_HAS_CONDITIONS.rawValue))
   }
 
   @Test func leavesOtherPathsToTheNextResolver() {

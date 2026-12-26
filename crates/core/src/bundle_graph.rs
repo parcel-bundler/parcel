@@ -58,6 +58,9 @@ bitflags::bitflags! {
     const ELECTRON_RENDERER = 1 << 6;
     const REACT_CLIENT = 1 << 7;
     const REACT_SERVER = 1 << 8;
+    const BUN = 1 << 9;
+    const DENO = 1 << 10;
+    const WORKERD = 1 << 11;
   }
 }
 
@@ -73,6 +76,9 @@ impl From<Environment> for BundleEnvironments {
       Environment::ElectronRenderer => BundleEnvironments::ELECTRON_RENDERER,
       Environment::ReactClient => BundleEnvironments::REACT_CLIENT,
       Environment::ReactServer => BundleEnvironments::REACT_SERVER,
+      Environment::Bun => BundleEnvironments::BUN,
+      Environment::Deno => BundleEnvironments::DENO,
+      Environment::Workerd => BundleEnvironments::WORKERD,
     }
   }
 }
@@ -87,7 +93,11 @@ impl BundleEnvironments {
 
   /// Environments whose bundles run on a server. Electron is neither: its main process and
   /// renderers ship together in the app, and nothing is served publicly.
-  pub const SERVER: Self = Self::NODE.union(Self::REACT_SERVER);
+  pub const SERVER: Self = Self::NODE
+    .union(Self::REACT_SERVER)
+    .union(Self::BUN)
+    .union(Self::DENO)
+    .union(Self::WORKERD);
 
   pub fn has_client(&self) -> bool {
     self.intersects(Self::CLIENT)

@@ -87,6 +87,13 @@ public struct TargetOptions: Hashable, Sendable {
   /// `["__DEV__": "false", "VERSION": "\"1.2.3\""]`. Code for other environments
   /// derived from this target has them too, unless their own targets set theirs.
   public var defines: [String: String]?
+  /// Conditions to resolve packages' `exports` with, besides the environment's, e.g.
+  /// ``ExportsConditions/reactServer``. Code for other environments of the same kind
+  /// (server or browser) derived from this target has them too, unless their own
+  /// targets set theirs, or ``customConditions``.
+  public var conditions: ExportsConditions?
+  /// Conditions like ``conditions`` that have no flag, e.g. a framework's.
+  public var customConditions: [String]?
   public var isLibrary: Bool
   /// The targets of other environments the entry's code switches to, e.g. the
   /// browser target of a server entry's client components:
@@ -107,6 +114,8 @@ public struct TargetOptions: Hashable, Sendable {
     includeNodeModules: Bool? = nil,
     shouldOptimize: Bool? = nil,
     defines: [String: String]? = nil,
+    conditions: ExportsConditions? = nil,
+    customConditions: [String]? = nil,
     isLibrary: Bool = false,
     environments: [TargetOptions] = []
   ) {
@@ -119,6 +128,8 @@ public struct TargetOptions: Hashable, Sendable {
     self.includeNodeModules = includeNodeModules
     self.shouldOptimize = shouldOptimize
     self.defines = defines
+    self.conditions = conditions
+    self.customConditions = customConditions
     self.isLibrary = isLibrary
     self.environments = environments
   }
@@ -151,6 +162,13 @@ public struct TargetOptions: Hashable, Sendable {
           let (name, value) = (memory.bytes(name), memory.bytes(value))
           return TargetDefine(name: name.0, name_len: name.1, value: value.0, value_len: value.1)
         })
+    }
+    // One flag covers both kinds of condition.
+    if conditions != nil || customConditions != nil {
+      flags.insert(.conditions)
+      raw.pointee.conditions = conditions?.rawValue ?? 0
+      (raw.pointee.custom_conditions, raw.pointee.custom_conditions_len) =
+        memory.customConditions(customConditions ?? [])
     }
     raw.pointee.flags = flags.rawValue
     raw.pointee.is_library = isLibrary
@@ -185,4 +203,5 @@ struct TargetOptionFlags: OptionSet {
   static let shouldOptimize = Self(rawValue: 1 << 2)
   static let includeNodeModules = Self(rawValue: 1 << 3)
   static let defines = Self(rawValue: 1 << 4)
+  static let conditions = Self(rawValue: 1 << 5)
 }

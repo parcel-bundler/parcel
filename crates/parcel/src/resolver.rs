@@ -74,36 +74,51 @@ impl Resolver for DefaultResolver {
 
     let fs = ctx.fs;
     let resolve_from = dep.resolve_from.as_ref().unwrap();
-    let mut conditions = ExportsCondition::SOURCE;
+    let target = &dep.target;
+    let environment = target.environment;
+    // workerd code is resolved as wrangler bundles it: like a browser's web worker, rather than
+    // like Node.
+    let workerd = environment == Environment::Workerd;
+    let resolves_as_browser = environment.is_browser() || workerd;
+    // The target's own conditions, and the environment's and mode's.
+    let mut conditions = target.conditions.clone();
+    conditions.flags |= ExportsCondition::SOURCE;
 
-    if dep.target.environment.is_browser() {
-      conditions |= ExportsCondition::BROWSER;
+    if resolves_as_browser {
+      conditions.flags |= ExportsCondition::BROWSER;
     }
 
-    if dep.target.environment.is_worker() {
-      conditions |= ExportsCondition::WORKER;
+    if environment.is_worker() || workerd {
+      conditions.flags |= ExportsCondition::WORKER;
     }
 
-    if dep.target.environment == Environment::Worklet {
-      conditions |= ExportsCondition::WORKLET;
+    if environment == Environment::Worklet {
+      conditions.flags |= ExportsCondition::WORKLET;
     }
 
-    if dep.target.environment.is_electron() {
-      conditions |= ExportsCondition::ELECTRON;
+    if environment.is_electron() {
+      conditions.flags |= ExportsCondition::ELECTRON;
     }
 
-    if dep.target.environment.is_node() {
-      conditions |= ExportsCondition::NODE;
+    if environment.is_node() && !workerd {
+      conditions.flags |= ExportsCondition::NODE;
     }
 
-    if dep.target.environment == Environment::ReactServer {
-      conditions |= ExportsCondition::REACT_SERVER;
+    match environment {
+      Environment::Bun => conditions.insert("bun"),
+      Environment::Deno => conditions.insert("deno"),
+      Environment::Workerd => conditions.insert("workerd"),
+      _ => {}
+    }
+
+    if environment == Environment::ReactServer {
+      conditions.flags |= ExportsCondition::REACT_SERVER;
     }
 
     if options.mode == BuildMode::Production {
-      conditions |= ExportsCondition::PRODUCTION;
+      conditions.flags |= ExportsCondition::PRODUCTION;
     } else if options.mode == BuildMode::Development {
-      conditions |= ExportsCondition::DEVELOPMENT;
+      conditions.flags |= ExportsCondition::DEVELOPMENT;
     }
 
     // Resolve through the per-request tracking file system so every file consulted (package.json,
@@ -111,8 +126,9 @@ impl Resolver for DefaultResolver {
     // per-resolve; the underlying metadata/parse caching is shared via the wrapped CachedFileSystem.
     let mut resolver = parcel_resolver::Resolver::parcel(options.project_root);
     resolver.conditions = conditions;
-    // The package.json browser field (entry point and alias map) only applies to browsers.
-    if !dep.target.environment.is_browser() {
+    // The package.json browser field (entry point and alias map) only applies to code resolved as
+    // a browser's.
+    if !resolves_as_browser {
       resolver.entries.remove(Fields::BROWSER);
     }
     if dep.conditions.contains(ExportsCondition::TYPES) {
@@ -147,9 +163,8 @@ impl Resolver for DefaultResolver {
       },
       &**fs,
       ResolveOptions {
-        conditions: dep.conditions,
-        // Only allocates when there are any.
-        custom_conditions: dep.custom_conditions.to_vec(),
+        // Only allocates when there are custom ones.
+        conditions: dep.conditions.clone(),
       },
     );
 

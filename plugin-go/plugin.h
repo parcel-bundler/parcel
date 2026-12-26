@@ -294,6 +294,12 @@ enum Environment
   PARCEL_ENV_ELECTRON_RENDERER = 6,
   PARCEL_ENV_REACT_CLIENT = 7,
   PARCEL_ENV_REACT_SERVER = 8,
+  PARCEL_ENV_BUN = 9,
+  PARCEL_ENV_DENO = 10,
+  /**
+   * Cloudflare Workers.
+   */
+  PARCEL_ENV_WORKERD = 11,
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L
@@ -616,6 +622,10 @@ enum TargetOptionFlags
    * `defines` is set, even when it's empty.
    */
   PARCEL_TARGET_HAS_DEFINES = (1 << 4),
+  /**
+   * `conditions` is set, even when it's empty.
+   */
+  PARCEL_TARGET_HAS_CONDITIONS = (1 << 5),
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L
@@ -832,6 +842,15 @@ typedef uint64_t Dependency;
 typedef uint8_t EnvironmentFFI;
 
 /**
+ * The name of a package `exports` condition without a `PARCEL_EXPORTS_CONDITION_*` flag, e.g. a
+ * runtime's (`workerd`) or a framework's. Not NUL-terminated.
+ */
+typedef struct CustomCondition {
+  const uint8_t *name;
+  uintptr_t name_len;
+} CustomCondition;
+
+/**
  * Dependency descriptor passed to `parcel_asset_add_dependency()` and `parcel_asset_resolve()`.
  *
  * Initialize it as `DependencyOptions dep = {.size = sizeof(DependencyOptions)};`, which zeroes the rest:
@@ -887,6 +906,13 @@ typedef struct DependencyOptions {
    * `with {env: '...'}` import attribute, e.g. to include server code from a browser module.
    */
   EnvironmentFFI environment;
+  /**
+   * Conditions without a `PARCEL_EXPORTS_CONDITION_*` flag to resolve the dependency with, besides
+   * `conditions`: an array of `custom_conditions_len`. Check
+   * `PARCEL_HAS_FIELD(dep, custom_conditions_len)` before setting them.
+   */
+  const struct CustomCondition *custom_conditions;
+  uintptr_t custom_conditions_len;
 } DependencyOptions;
 
 /**
@@ -1236,6 +1262,17 @@ typedef struct TargetOptions {
    */
   const struct TargetDefine *defines;
   uintptr_t defines_len;
+  /**
+   * `PARCEL_EXPORTS_CONDITION_*` bits, and `custom_conditions`, an array of
+   * `custom_conditions_len` for those without a flag: conditions to resolve packages' `exports`
+   * with, besides the environment's (e.g. `react-server`), when
+   * `PARCEL_TARGET_HAS_CONDITIONS` is set. Otherwise, none, or for the target of another
+   * environment of the same kind (server or browser), the entry's. Check
+   * `PARCEL_HAS_FIELD(target, custom_conditions_len)` before setting them.
+   */
+  ExportsConditions conditions;
+  const struct CustomCondition *custom_conditions;
+  uintptr_t custom_conditions_len;
 } TargetOptions;
 
 /**
@@ -1451,6 +1488,11 @@ typedef struct ParcelApi {
   void (*options_get_dist_dir)(struct Buffer *buf, Options options);
   void (*options_get_public_url)(struct Buffer *buf, Options options);
   bool (*options_get_should_optimize)(Options options);
+  ExportsConditions (*target_get_conditions)(Target target);
+  uintptr_t (*target_get_custom_condition_count)(Target target);
+  void (*target_get_custom_condition)(struct Buffer *buf, Target target, uintptr_t index);
+  uintptr_t (*dep_get_custom_condition_count)(Dependency dep);
+  void (*dep_get_custom_condition)(struct Buffer *buf, Dependency dep, uintptr_t index);
 } ParcelApi;
 
 /**
@@ -2475,6 +2517,74 @@ static inline bool parcel_options_get_should_optimize(Options options) {
     return zero;
   }
   return parcel_api->options_get_should_optimize(options);
+}
+
+/** Appended after the first layout: check `parcel_api_has_target_get_conditions()`. */
+static inline bool parcel_api_has_target_get_conditions(void) {
+  return PARCEL_API_HAS(target_get_conditions);
+}
+
+/** Does nothing and returns zero when Parcel is too old to provide it. */
+static inline ExportsConditions parcel_target_get_conditions(Target target) {
+  if (!PARCEL_API_HAS(target_get_conditions)) {
+    ExportsConditions zero = {0};
+    return zero;
+  }
+  return parcel_api->target_get_conditions(target);
+}
+
+/** Appended after the first layout: check `parcel_api_has_target_get_custom_condition_count()`. */
+static inline bool parcel_api_has_target_get_custom_condition_count(void) {
+  return PARCEL_API_HAS(target_get_custom_condition_count);
+}
+
+/** Does nothing and returns zero when Parcel is too old to provide it. */
+static inline uintptr_t parcel_target_get_custom_condition_count(Target target) {
+  if (!PARCEL_API_HAS(target_get_custom_condition_count)) {
+    uintptr_t zero = {0};
+    return zero;
+  }
+  return parcel_api->target_get_custom_condition_count(target);
+}
+
+/** Appended after the first layout: check `parcel_api_has_target_get_custom_condition()`. */
+static inline bool parcel_api_has_target_get_custom_condition(void) {
+  return PARCEL_API_HAS(target_get_custom_condition);
+}
+
+/** Does nothing when Parcel is too old to provide it. */
+static inline void parcel_target_get_custom_condition(struct Buffer *buf, Target target, uintptr_t index) {
+  if (!PARCEL_API_HAS(target_get_custom_condition)) {
+    return;
+  }
+  parcel_api->target_get_custom_condition(buf, target, index);
+}
+
+/** Appended after the first layout: check `parcel_api_has_dep_get_custom_condition_count()`. */
+static inline bool parcel_api_has_dep_get_custom_condition_count(void) {
+  return PARCEL_API_HAS(dep_get_custom_condition_count);
+}
+
+/** Does nothing and returns zero when Parcel is too old to provide it. */
+static inline uintptr_t parcel_dep_get_custom_condition_count(Dependency dep) {
+  if (!PARCEL_API_HAS(dep_get_custom_condition_count)) {
+    uintptr_t zero = {0};
+    return zero;
+  }
+  return parcel_api->dep_get_custom_condition_count(dep);
+}
+
+/** Appended after the first layout: check `parcel_api_has_dep_get_custom_condition()`. */
+static inline bool parcel_api_has_dep_get_custom_condition(void) {
+  return PARCEL_API_HAS(dep_get_custom_condition);
+}
+
+/** Does nothing when Parcel is too old to provide it. */
+static inline void parcel_dep_get_custom_condition(struct Buffer *buf, Dependency dep, uintptr_t index) {
+  if (!PARCEL_API_HAS(dep_get_custom_condition)) {
+    return;
+  }
+  parcel_api->dep_get_custom_condition(buf, dep, index);
 }
 
 /**

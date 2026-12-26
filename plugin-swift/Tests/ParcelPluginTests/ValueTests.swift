@@ -36,6 +36,9 @@ import Testing
     #expect(Environment.electronRenderer.rawValue == PARCEL_ENV_ELECTRON_RENDERER.rawValue)
     #expect(Environment.reactClient.rawValue == PARCEL_ENV_REACT_CLIENT.rawValue)
     #expect(Environment.reactServer.rawValue == PARCEL_ENV_REACT_SERVER.rawValue)
+    #expect(Environment.bun.rawValue == PARCEL_ENV_BUN.rawValue)
+    #expect(Environment.deno.rawValue == PARCEL_ENV_DENO.rawValue)
+    #expect(Environment.workerd.rawValue == PARCEL_ENV_WORKERD.rawValue)
 
     #expect(OutputFormat.global.rawValue == PARCEL_OUTPUT_FORMAT_GLOBAL.rawValue)
     #expect(OutputFormat.commonJS.rawValue == PARCEL_OUTPUT_FORMAT_COMMONJS.rawValue)
@@ -126,6 +129,7 @@ import Testing
       TargetOptionFlags.includeNodeModules.rawValue
         == PARCEL_TARGET_HAS_INCLUDE_NODE_MODULES.rawValue)
     #expect(TargetOptionFlags.defines.rawValue == PARCEL_TARGET_HAS_DEFINES.rawValue)
+    #expect(TargetOptionFlags.conditions.rawValue == PARCEL_TARGET_HAS_CONDITIONS.rawValue)
   }
 
   /// Raw values the SDK writes or switches on without a Swift type.

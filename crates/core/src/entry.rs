@@ -7,8 +7,8 @@ use std::{
 use serde_json::Value;
 
 use crate::{
-  AssetNodeIndex, AssetRequest, AssetType, BuildOptions, Content, DefaultTargetOptions, Defines,
-  Diagnostic, DiagnosticList, Engines, EntryTargets, Environment, EnvironmentFlags,
+  AssetNodeIndex, AssetRequest, AssetType, BuildOptions, Conditions, Content, DefaultTargetOptions,
+  Defines, Diagnostic, DiagnosticList, Engines, EntryTargets, Environment, EnvironmentFlags,
   ExportsCondition, FileContent, FileKind, FileSystem, IncludeNodeModules, OutputFormat,
   ParcelOptions, PathId, SourceLocation, SourceType, SourceUrl, SubPath, Target, TargetConfig,
   Version, is_glob,
@@ -186,8 +186,8 @@ pub fn expand_entries(
 #[derive(Debug, Clone, Default)]
 pub struct TargetOptions {
   pub environment: Environment,
-  /// Default: per the entry's extension (`.mjs`, `.cjs`), else ES modules for React clients, and
-  /// for servers per the package.json `type`.
+  /// Default: per the entry's extension (`.mjs`, `.cjs`), else ES modules for React clients, Deno
+  /// and workerd, and for other servers per the package.json `type`.
   pub output_format: Option<OutputFormat>,
   pub source_type: Option<SourceType>,
   /// For every kind of environment the entry's code switches to: browsers for browser code, and the
@@ -206,6 +206,10 @@ pub struct TargetOptions {
   /// global or `import.meta` (`import.meta.env.VERSION`). Default: none, or for the target of
   /// another environment, the entry's.
   pub defines: Option<HashMap<String, String>>,
+  /// Conditions to resolve packages' `exports` with, besides the environment's, e.g.
+  /// `react-server`. Default: none, or for the target of another environment of the same kind
+  /// (server or browser), the entry's.
+  pub conditions: Option<Conditions>,
   pub is_library: bool,
   /// The targets of other environments the entry's code switches to, e.g. the browser target of a
   /// server entry's client components. What they leave unset is that of the target derived from
@@ -283,6 +287,7 @@ fn resolve_target_in(
       .unwrap_or_else(|| defaults.public_url.clone()),
     source_map: defaults.source_map.clone(),
     defines: options.defines.map_or_else(Defines::empty, Defines::new),
+    conditions: options.conditions.unwrap_or_default(),
   };
   let mut others: Vec<TargetConfig> = Vec::with_capacity(options.environments.len());
   for other in options.environments {
@@ -303,6 +308,28 @@ fn resolve_target_in(
     others.push(configure(entry.derive(environment), other));
   }
   Ok(EntryTargets::new(entry, others).entry_target())
+}
+
+/// The `conditions` option of a package.json target.
+fn package_conditions(
+  target: &serde_json::Map<String, Value>,
+) -> Result<Option<Conditions>, Diagnostic> {
+  let not_strings = || {
+    Diagnostic::from_message(
+      "A package.json target's \"conditions\" must be an array of strings".into(),
+    )
+  };
+  let conditions = match target.get("conditions") {
+    Some(Value::Array(conditions)) => Some(Conditions::from_names(
+      conditions
+        .iter()
+        .map(|condition| condition.as_str().ok_or_else(not_strings))
+        .collect::<Result<Vec<_>, _>>()?,
+    )),
+    Some(_) => return Err(not_strings()),
+    None => None,
+  };
+  Ok(conditions)
 }
 
 /// The targets a package.json target configures for other environments its code switches to, in
@@ -338,9 +365,11 @@ fn package_environments(
         Some(Value::String(format)) => Some(OutputFormat::try_from(format.as_str())?),
         _ => None,
       };
+      let conditions = package_conditions(options)?;
       Ok(TargetOptions {
         environment,
         output_format,
+        conditions,
         engines: options.get("engines").map(|engines| {
           // Browser code switched to is an ES module unless it says otherwise.
           let format = output_format.unwrap_or(OutputFormat::Esmodule);
@@ -394,6 +423,9 @@ fn configure(mut target: TargetConfig, options: TargetOptions) -> TargetConfig {
   if let Some(defines) = options.defines {
     target.defines = Defines::new(defines);
   }
+  if let Some(conditions) = options.conditions {
+    target.conditions = conditions;
+  }
   target
 }
 
@@ -408,9 +440,14 @@ fn default_output_format(
     Some("cjs") => OutputFormat::Commonjs,
     _ => match environment {
       Environment::ReactClient => OutputFormat::Esmodule,
-      // Node loads `.js` files in `"type": "module"` packages as ES modules, and others as
+      // workerd only runs ES modules, and Deno only runs CommonJS in npm packages.
+      Environment::Deno | Environment::Workerd => OutputFormat::Esmodule,
+      // Node (and Bun) load `.js` files in `"type": "module"` packages as ES modules, and others as
       // CommonJS.
-      Environment::Node | Environment::ElectronMain | Environment::ReactServer => {
+      Environment::Node
+      | Environment::ElectronMain
+      | Environment::ReactServer
+      | Environment::Bun => {
         if pkg.and_then(|pkg| pkg.get("type")).and_then(Value::as_str) == Some("module") {
           OutputFormat::Esmodule
         } else {
@@ -555,6 +592,10 @@ impl EntryCollector {
         Some(Value::String(format)) => Some(OutputFormat::try_from(format.as_str())?),
         _ => None,
       };
+      let conditions = match target {
+        Some(target) => package_conditions(target)?,
+        None => None,
+      };
 
       // A target's own engines replace the package's.
       let engines = target
@@ -583,6 +624,7 @@ impl EntryCollector {
           output_format,
           engines,
           dist_dir,
+          conditions,
           include_node_modules: target
             .and_then(|t| t.get("includeNodeModules"))
             .and_then(|t| serde_json::from_value(t.clone()).ok()),
@@ -1008,6 +1050,7 @@ impl<'a> ExportsContext<'a> {
       dist_dir: dir,
       public_url: options.public_url.clone(),
       defines: Defines::empty(),
+      conditions: Conditions::default(),
     })
   }
 }
@@ -2591,6 +2634,109 @@ mod tests {
       r#"{"targets": {"server": {"context": "node", "environments": {"nowhere": {}}}}}"#,
       r#"{"targets": {"server": {"context": "node", "environments": {"node": {}}}}}"#,
       r#"{"targets": {"server": {"context": "node", "environments": {"browser": true}}}}"#,
+    ] {
+      assert!(entries(pkg).is_err(), "{pkg} should be rejected");
+    }
+  }
+
+  #[test]
+  fn targets_set_conditions() {
+    let fs = MemoryFileSystem::new();
+    fs.create_dir_all(PathId::new(&test_path("/root/src")))
+      .unwrap();
+    // No `type`, so Node code is CommonJS by default.
+    fs.write(PathId::new(&test_path("/root/package.json")), b"{}")
+      .unwrap();
+    let options = parcel_options(
+      &memory_options(Arc::new(fs), "/root"),
+      PathId::new(&test_path("/root")),
+    );
+    let path = PathId::new(&test_path("/root/src/server.js"));
+    let resolve = |environment| {
+      super::resolve_target(
+        path,
+        super::TargetOptions {
+          environment,
+          conditions: Some(crate::Conditions::from_names(["custom", "react-server"])),
+          ..Default::default()
+        },
+        &options,
+      )
+    };
+
+    let node = resolve(Environment::Node).unwrap();
+    assert_eq!(node.output_format, crate::OutputFormat::Commonjs);
+    assert_eq!(node.conditions.custom(), ["custom"]);
+    assert!(
+      node
+        .conditions
+        .contains(crate::ExportsCondition::REACT_SERVER)
+    );
+    assert_eq!(
+      resolve(Environment::Bun).unwrap().output_format,
+      crate::OutputFormat::Commonjs
+    );
+
+    // Deno and workerd run ES modules.
+    assert_eq!(
+      resolve(Environment::Deno).unwrap().output_format,
+      crate::OutputFormat::Esmodule
+    );
+    let workerd = Arc::new(resolve(Environment::Workerd).unwrap());
+    assert_eq!(workerd.output_format, crate::OutputFormat::Esmodule);
+    // Other server environments have the same conditions; browser code doesn't.
+    let react_server = workerd.with_environment(Environment::ReactServer);
+    assert_eq!(react_server.conditions, workerd.conditions);
+    let browser = workerd.with_environment(Environment::Browser);
+    assert!(browser.conditions.is_empty());
+    assert_ne!(*workerd, node);
+  }
+
+  #[test]
+  fn package_targets_set_conditions() {
+    let entries = |pkg: &str| {
+      let fs = MemoryFileSystem::new();
+      fs.create_dir(PathId::new(&test_path("/root"))).unwrap();
+      fs.write(
+        PathId::new(&test_path("/root/package.json")),
+        pkg.as_bytes(),
+      )
+      .unwrap();
+      fs.write(PathId::new(&test_path("/root/server.js")), b"")
+        .unwrap();
+      resolve_entries(
+        &vec![test_path("/root/server.js").to_string_lossy().into_owned()],
+        &memory_options(Arc::new(fs), "/root"),
+      )
+      .map(|(entries, _)| entries)
+    };
+
+    let resolved = entries(
+      r#"{"targets": {"worker": {
+        "context": "workerd",
+        "conditions": ["custom"],
+        "environments": {"browser": {"conditions": ["client"]}}
+      }}}"#,
+    )
+    .unwrap();
+    let [worker] = &resolved[..] else {
+      panic!("expected one entry, got {resolved:?}");
+    };
+    assert_eq!(worker.target.environment, Environment::Workerd);
+    assert_eq!(
+      worker.target.conditions,
+      crate::Conditions::from_names(["custom"])
+    );
+    assert_eq!(worker.target.output_format, crate::OutputFormat::Esmodule);
+    let browser = worker.target.with_environment(Environment::Browser);
+    assert_eq!(
+      browser.conditions,
+      crate::Conditions::from_names(["client"])
+    );
+
+    for pkg in [
+      r#"{"targets": {"worker": {"context": "lambda"}}}"#,
+      r#"{"targets": {"worker": {"context": "node", "conditions": "custom"}}}"#,
     ] {
       assert!(entries(pkg).is_err(), "{pkg} should be rejected");
     }

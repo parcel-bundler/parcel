@@ -82,6 +82,10 @@ public struct Environment: RawRepresentable, Hashable, Sendable {
   public static let electronRenderer = Self(rawValue: 6)
   public static let reactClient = Self(rawValue: 7)
   public static let reactServer = Self(rawValue: 8)
+  public static let bun = Self(rawValue: 9)
+  public static let deno = Self(rawValue: 10)
+  /// Cloudflare Workers.
+  public static let workerd = Self(rawValue: 11)
 }
 
 /// The module format a target outputs.

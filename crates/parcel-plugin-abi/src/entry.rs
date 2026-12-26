@@ -10,9 +10,10 @@ use parcel_core::{
 };
 
 use crate::{
-  Engines, Entries, Environment, EnvironmentFFI, OutputFormat, SourceType,
+  CustomCondition, Engines, Entries, Environment, EnvironmentFFI, ExportsConditionsFFI,
+  OutputFormat, SourceType,
   extensible::{read_extensible, unknown_fields_are_zero},
-  plugin_bytes, plugin_str,
+  plugin_bytes, plugin_str, read_conditions,
 };
 
 pub type OutputFormatFFI = u8;
@@ -28,6 +29,8 @@ pub enum TargetOptionFlags {
   PARCEL_TARGET_HAS_INCLUDE_NODE_MODULES = 1 << 3,
   /// `defines` is set, even when it's empty.
   PARCEL_TARGET_HAS_DEFINES = 1 << 4,
+  /// `conditions` is set, even when it's empty.
+  PARCEL_TARGET_HAS_CONDITIONS = 1 << 5,
 }
 
 pub type TargetOptionFlagsFFI = u8;
@@ -36,7 +39,8 @@ const KNOWN_TARGET_FLAGS: u8 = TargetOptionFlags::PARCEL_TARGET_HAS_OUTPUT_FORMA
   | TargetOptionFlags::PARCEL_TARGET_HAS_SOURCE_TYPE as u8
   | TargetOptionFlags::PARCEL_TARGET_HAS_SHOULD_OPTIMIZE as u8
   | TargetOptionFlags::PARCEL_TARGET_HAS_INCLUDE_NODE_MODULES as u8
-  | TargetOptionFlags::PARCEL_TARGET_HAS_DEFINES as u8;
+  | TargetOptionFlags::PARCEL_TARGET_HAS_DEFINES as u8
+  | TargetOptionFlags::PARCEL_TARGET_HAS_CONDITIONS as u8;
 
 /// A name and its expression, in `TargetOptions`' `defines`. Neither is NUL-terminated.
 #[repr(C)]
@@ -94,6 +98,15 @@ pub struct TargetOptions {
   /// entry's. Check `PARCEL_HAS_FIELD(target, defines_len)` before setting it.
   pub defines: *const TargetDefine,
   pub defines_len: usize,
+  /// `PARCEL_EXPORTS_CONDITION_*` bits, and `custom_conditions`, an array of
+  /// `custom_conditions_len` for those without a flag: conditions to resolve packages' `exports`
+  /// with, besides the environment's (e.g. `react-server`), when
+  /// `PARCEL_TARGET_HAS_CONDITIONS` is set. Otherwise, none, or for the target of another
+  /// environment of the same kind (server or browser), the entry's. Check
+  /// `PARCEL_HAS_FIELD(target, custom_conditions_len)` before setting them.
+  pub conditions: ExportsConditionsFFI,
+  pub custom_conditions: *const CustomCondition,
+  pub custom_conditions_len: usize,
 }
 
 impl_extensible!(
@@ -273,6 +286,16 @@ impl TargetOptions {
       is_library: options.is_library,
       defines: match has(TargetOptionFlags::PARCEL_TARGET_HAS_DEFINES) {
         true => Some(unsafe { read_defines(options.defines, options.defines_len) }?),
+        false => None,
+      },
+      conditions: match has(TargetOptionFlags::PARCEL_TARGET_HAS_CONDITIONS) {
+        true => Some(unsafe {
+          read_conditions(
+            options.conditions,
+            options.custom_conditions,
+            options.custom_conditions_len,
+          )
+        }?),
         false => None,
       },
       environments,
