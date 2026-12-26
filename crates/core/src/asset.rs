@@ -98,7 +98,7 @@ impl AssetTags {
   }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AssetKey {
   pub loc: SourceLocation,
   pub ty: AssetType,
@@ -107,19 +107,6 @@ pub struct AssetKey {
   pub bundle_behavior: BundleBehavior,
   pub unique_key: Option<Arc<str>>,
 }
-
-impl PartialEq for AssetKey {
-  fn eq(&self, other: &Self) -> bool {
-    self.loc == other.loc
-      && self.ty == other.ty
-      && self.target.eq_for_asset(&other.target, &self.ty)
-      && self.pipeline == other.pipeline
-      && self.bundle_behavior == other.bundle_behavior
-      && self.unique_key == other.unique_key
-  }
-}
-
-impl Eq for AssetKey {}
 
 impl std::hash::Hash for AssetKey {
   fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
@@ -147,9 +134,7 @@ impl Asset {
   pub fn stable_hash<H: Hasher>(&self, project_root: &PathId, state: &mut H) {
     self.loc.stable_hash(project_root, state);
     self.ty.hash(state);
-    self
-      .target
-      .stable_hash_for_asset(&self.ty, project_root, state);
+    self.target.stable_hash(project_root, state);
     self.pipeline.hash(state);
     self.bundle_behavior.hash(state);
     self.unique_key.hash(state);
@@ -226,49 +211,6 @@ impl<'de> Deserialize<'de> for AssetType {
 }
 
 impl AssetType {
-  /// Whether code of this type may switch environments, e.g. JavaScript with a "use client"
-  /// directive, or an HTML page's scripts. Only types known not to, like stylesheets, data, images,
-  /// fonts and media, can't: other types may be compiled to JavaScript, e.g. `.vue` files.
-  pub fn can_switch_environments(&self) -> bool {
-    use AssetType::*;
-    if let Other(ext) = self {
-      return !matches!(
-        &**ext,
-        "woff"
-          | "woff2"
-          | "ttf"
-          | "otf"
-          | "eot"
-          | "wasm"
-          | "mp3"
-          | "mp4"
-          | "ogg"
-          | "wav"
-          | "webm"
-          | "txt"
-      );
-    }
-    !matches!(
-      self,
-      Css
-        | StyleAttribute
-        | Sass
-        | Scss
-        | Json
-        | Jsonld
-        | Toml
-        | Yaml
-        | Png
-        | Jpeg
-        | Gif
-        | WebP
-        | Tiff
-        | Bmp
-        | Ico
-        | Avif
-    )
-  }
-
   pub fn is_xml(&self) -> bool {
     matches!(self, AssetType::Xml | AssetType::Rss | AssetType::Atom)
   }
@@ -437,13 +379,6 @@ impl AssetType {
       AssetType::Avif => "image/avif",
       AssetType::Other(_) => "application/octet-stream",
     }
-  }
-
-  pub fn is_js(&self) -> bool {
-    use AssetType::*;
-    // SVG is included because it can be compiled to a React component (JSX),
-    // in which case its output format matters for dep propagation.
-    matches!(self, Js | Jsx | Ts | Tsx | Mdx | Json | Toml | Yaml | Svg)
   }
 
   pub fn is_binary(&self) -> bool {

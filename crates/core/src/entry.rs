@@ -500,11 +500,6 @@ impl EntryCollector {
       return Ok(());
     };
 
-    let is_non_js = path
-      .extension()
-      .map(|ext| AssetType::from_extension(ext))
-      .is_some_and(|ty| !ty.is_js() || ty == AssetType::Svg);
-
     // Targets set to `false` are skipped.
     let targets: Vec<_> = pkg
       .get("targets")
@@ -530,12 +525,8 @@ impl EntryCollector {
         if let Some(Value::String(context)) = target.and_then(|target| target.get("context")) {
           Environment::try_from(context.as_str())?
         } else if engines.and_then(|e| e.get("electron")).is_some() {
-          if is_non_js {
-            Environment::ElectronRenderer
-          } else {
-            Environment::ElectronMain
-          }
-        } else if !is_non_js && engines.and_then(|e| e.get("node")).is_some() {
+          Environment::ElectronMain
+        } else if engines.and_then(|e| e.get("node")).is_some() {
           Environment::Node
         } else {
           Environment::Browser
@@ -1177,7 +1168,7 @@ mod tests {
     entries
       .into_iter()
       .map(|mut entry| {
-        entry.target = Arc::new((*entry.target).clone().into_entry());
+        entry.target = Arc::new(entry.target.as_entry_targets().entry_target());
         entry
       })
       .collect()
@@ -2061,10 +2052,11 @@ mod tests {
       Some(Version::new(NonZero::new(60).unwrap(), 0))
     );
 
-    // A target's engines also determine its context.
+    // A custom language can compile to JavaScript. Infer the environment from engines
+    // even when the entry's extension is unknown.
     let targets = file_entry_targets(
       r#"{"targets": {"server": {"engines": {"node": ">= 20"}}}}"#,
-      "index.js",
+      "index.custom",
       None,
     );
     assert_eq!(targets.len(), 1);

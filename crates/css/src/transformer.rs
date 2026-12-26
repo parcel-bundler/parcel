@@ -112,7 +112,7 @@ impl Transformer for CssTransformer {
     mut asset: Asset,
     ctx: &parcel_core::PluginContext,
   ) -> Result<Asset, DiagnosticList> {
-    asset.target = Target::normalize(&asset.target, &asset.ty);
+    asset.target = asset.target.for_static();
     let options = ctx.options;
     let code = asset.content.read()?;
     let code = std::str::from_utf8(&code)?;
@@ -364,7 +364,7 @@ impl Transformer for CssTransformer {
 
 /// The importing asset's target without any style condition, for dependencies
 /// on other asset types: conditions only apply along the stylesheet `@import`
-/// chain, and `Target::normalize` strips them from other types as a backstop.
+/// chain.
 fn unconditional(target: &Arc<Target>) -> Arc<Target> {
   if target.style_condition.is_some() {
     Arc::new(Target {
@@ -635,7 +635,7 @@ impl Transformer for StyleAttrTransformer {
     mut asset: Asset,
     ctx: &parcel_core::PluginContext,
   ) -> Result<Asset, DiagnosticList> {
-    asset.target = Target::normalize(&asset.target, &asset.ty);
+    asset.target = asset.target.for_static();
     let options = ctx.options;
     let code = asset.content.read()?;
     let code = std::str::from_utf8(&code)?;

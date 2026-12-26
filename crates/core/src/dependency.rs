@@ -348,7 +348,7 @@ impl PartialEq for AssetRequest {
     self.loc == other.loc
       && self.ty == other.ty
       && self.pipeline == other.pipeline
-      && self.target.eq_for_asset(&other.target, &self.ty)
+      && self.target == other.target
       && self.content.eq(&*other.content)
       && self.side_effects == other.side_effects
       && self.unique_key == other.unique_key
@@ -362,7 +362,10 @@ impl Eq for AssetRequest {}
 /// requests with the same key refer to the same logical asset (and asset graph node); a
 /// difference between them means that asset needs re-transformation, not that a separate
 /// asset exists.
-#[derive(Debug, Clone)]
+///
+/// Keep the full target until transformation. A plugin can compile any input to code that
+/// switches environments. The resulting assets can still share an [`crate::AssetKey`].
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AssetRequestKey {
   pub loc: SourceLocation,
   pub ty: AssetType,
@@ -370,18 +373,6 @@ pub struct AssetRequestKey {
   pub target: Arc<Target>,
   pub unique_key: Option<Arc<str>>,
 }
-
-impl PartialEq for AssetRequestKey {
-  fn eq(&self, other: &Self) -> bool {
-    self.loc == other.loc
-      && self.ty == other.ty
-      && self.pipeline == other.pipeline
-      && self.target.eq_for_asset(&other.target, &self.ty)
-      && self.unique_key == other.unique_key
-  }
-}
-
-impl Eq for AssetRequestKey {}
 
 impl std::hash::Hash for AssetRequestKey {
   fn hash<H: std::hash::Hasher>(&self, state: &mut H) {

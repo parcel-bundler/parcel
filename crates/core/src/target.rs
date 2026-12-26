@@ -1,17 +1,16 @@
 use std::{collections::BTreeMap, hash::Hash, num::NonZeroU16, str::FromStr, sync::Arc};
 
-use crate::{AssetType, Diagnostic, PathId, SourceUrl, impl_bitflags_serde};
+use crate::{Diagnostic, PathId, SourceUrl, impl_bitflags_serde};
 use bitflags::bitflags;
 use browserslist::Distrib;
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
 pub struct Target {
   pub environment: Environment,
-  /// The targets the entry resolver configured for the entry this target derives from. They never
-  /// change after the entry is resolved, and are only read to switch environments (see
-  /// [`Target::with_environment`]).
-  pub entry_targets: Arc<EntryTargets>,
+  /// Targets available for environment switches. Static resources and their dependencies
+  /// are independent of the entry that requested them.
+  pub entry_targets: Option<Arc<EntryTargets>>,
   pub output_format: OutputFormat,
   pub source_type: SourceType,
   pub flags: EnvironmentFlags,
@@ -185,7 +184,7 @@ impl EntryTargets {
   fn build(self: &Arc<Self>, config: &TargetConfig) -> Target {
     Target {
       environment: config.environment,
-      entry_targets: self.clone(),
+      entry_targets: Some(self.clone()),
       output_format: config.output_format,
       source_type: config.source_type,
       flags: config.flags,
@@ -210,54 +209,26 @@ impl EntryTargets {
   }
 }
 
-#[cfg(test)]
 impl Target {
-  /// This target as the target of an entry that configures no other environments.
-  pub(crate) fn into_entry(self) -> Target {
+  /// A standalone target has no configured environments to switch to. Derive them
+  /// from its own settings if a descendant explicitly requests one.
+  pub(crate) fn as_entry_targets(&self) -> Arc<EntryTargets> {
     EntryTargets::new(
       TargetConfig {
         environment: self.environment,
         output_format: self.output_format,
         source_type: self.source_type,
         flags: self.flags,
-        source_map: self.source_map,
-        include_node_modules: self.include_node_modules,
-        engines: self.engines,
+        source_map: self.source_map.clone(),
+        include_node_modules: self.include_node_modules.clone(),
+        engines: self.engines.clone(),
         dist_dir: self.dist_dir,
-        public_url: self.public_url,
+        public_url: self.public_url.clone(),
       },
       [],
     )
-    .entry_target()
   }
-}
 
-impl Hash for Target {
-  fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-    self.environment.hash(state);
-    self.entry_targets.hash(state);
-    self.output_format.hash(state);
-    self.source_type.hash(state);
-    self.flags.hash(state);
-    self.source_map.hash(state);
-    self.include_node_modules.hash(state);
-    // Only those for its own environment, as in `stable_hash`. Targets that differ in the others
-    // still compare unequal.
-    self
-      .engines
-      .clone()
-      .for_context(self.environment)
-      .hash(state);
-    self.dist_dir.hash(state);
-    self.public_url.hash(state);
-    // Only hashed when present so unconditioned targets keep their identity.
-    if let Some(condition) = &self.style_condition {
-      condition.hash(state);
-    }
-  }
-}
-
-impl Target {
   /// Whether the public URL is relative to the page, e.g. `./`, rather than empty (the root), a
   /// path, or an absolute URL.
   pub fn has_relative_public_url(&self) -> bool {
@@ -270,41 +241,40 @@ impl Target {
     self.flags.contains(EnvironmentFlags::SHOULD_SCOPE_HOIST)
   }
 
-  /// The target of an asset of the given type, imported with the given target.
-  ///
-  /// The output format and environment only apply to JavaScript-based languages, and style
-  /// conditions only apply to stylesheets. Other asset types are normalized to the environment
-  /// of the document that loads them, so that they aren't duplicated, and so that they and their
-  /// dependencies are built for a browser even when imported from server code. They're written to
-  /// the dist dir, and served from the public URL, the entry resolver configured for the document's
-  /// environment, if any, e.g. a platform's static files directory.
-  pub fn normalize(target: &Arc<Target>, ty: &AssetType) -> Arc<Target> {
-    let normalize_js = *ty != AssetType::Js
-      && (matches!(
-        target.output_format,
-        OutputFormat::Esmodule | OutputFormat::Commonjs
-      ) || target.environment.document_environment() != target.environment);
-    let strip_condition = *ty != AssetType::Css && target.style_condition.is_some();
-    if !normalize_js && !strip_condition {
-      return target.clone();
-    }
-    let mut normalized = (**target).clone();
-    if normalize_js {
-      normalized.environment = target.environment.document_environment();
-      normalized.output_format = OutputFormat::Global;
-      normalized.flags = target
+  /// Documents and static resources use the entry's document environment, regardless of
+  /// the importing script's environment or module format. Keep the entry's other targets
+  /// so scripts in a document can switch environments.
+  pub fn for_document(self: &Arc<Self>) -> Arc<Target> {
+    let mut target = self.with_environment(self.environment.document_environment());
+    if target.output_format == OutputFormat::Global
+      && target.source_type == SourceType::Module
+      && !target
         .flags
-        .difference(EnvironmentFlags::MODULE_TYPE_EXTENSION);
-      normalized.include_node_modules = target.client_include_node_modules();
-      if let Some(document) = target.entry_targets.get(normalized.environment) {
-        normalized.dist_dir = document.dist_dir;
-        normalized.public_url = document.public_url.clone();
-      }
+        .contains(EnvironmentFlags::MODULE_TYPE_EXTENSION)
+    {
+      return target;
     }
-    if strip_condition {
-      normalized.style_condition = None;
+
+    let document = Arc::make_mut(&mut target);
+    document.output_format = OutputFormat::Global;
+    document.source_type = SourceType::Module;
+    document
+      .flags
+      .remove(EnvironmentFlags::MODULE_TYPE_EXTENSION);
+    target
+  }
+
+  /// Static resources use the document's settings without inheriting its entry group.
+  /// Do this before collecting dependencies so the entire stylesheet, including its
+  /// imports and URLs, can be shared by entries such as a library's main and module.
+  pub fn for_static(self: &Arc<Self>) -> Arc<Target> {
+    let mut target = self.for_document();
+    if target.entry_targets.is_some() {
+      let resource = Arc::make_mut(&mut target);
+      resource.entry_targets = None;
+      resource.engines = resource.engines.clone().for_context(resource.environment);
     }
-    Arc::new(normalized)
+    target
   }
 
   /// The target of code in `environment`, imported from code with this target, e.g. with
@@ -323,37 +293,11 @@ impl Target {
     if self.environment == environment {
       return self.clone();
     }
-    Arc::new(self.entry_targets.target(environment))
-  }
-
-  /// Whether this and `other` are the same target for an asset of type `ty`. Asset types whose
-  /// code can't switch environments don't depend on the entry's targets, so these are ignored for
-  /// them, sharing e.g. stylesheets and images between entries with different targets.
-  pub fn eq_for_asset(&self, other: &Target, ty: &AssetType) -> bool {
-    if ty.can_switch_environments() {
-      self == other
-    } else {
-      self.environment == other.environment
-        && self.output_format == other.output_format
-        && self.source_type == other.source_type
-        && self.flags == other.flags
-        && self.source_map == other.source_map
-        && self.include_node_modules == other.include_node_modules
-        && self.engines == other.engines
-        && self.dist_dir == other.dist_dir
-        && self.public_url == other.public_url
-        && self.style_condition == other.style_condition
-    }
-  }
-
-  /// Like [`Target::stable_hash`], for an asset of type `ty`: see [`Target::eq_for_asset`].
-  pub fn stable_hash_for_asset<H: std::hash::Hasher>(
-    &self,
-    ty: &AssetType,
-    project_root: &PathId,
-    state: &mut H,
-  ) {
-    self.stable_hash_with(ty.can_switch_environments(), project_root, state);
+    let targets = self
+      .entry_targets
+      .clone()
+      .unwrap_or_else(|| self.as_entry_targets());
+    Arc::new(targets.target(environment))
   }
 
   /// Whether code with this target can use `feature`. Only browsers' support is known: elsewhere,
@@ -362,33 +306,16 @@ impl Target {
     !self.environment.is_browser() || self.engines.supports(feature)
   }
 
-  /// Which node_modules to bundle for client code loaded from code with this target. Browsers
-  /// cannot load bare specifiers, so apps bundle all of a client's node_modules even when the
-  /// server code that loads it does not. Libraries keep their externals for the consumer's
-  /// bundler to resolve.
-  pub fn client_include_node_modules(&self) -> IncludeNodeModules {
-    if self.environment.is_browser() || self.flags.contains(EnvironmentFlags::IS_LIBRARY) {
-      self.include_node_modules.clone()
-    } else {
-      IncludeNodeModules::Bool(true)
-    }
-  }
-
   pub fn stable_hash<H: std::hash::Hasher>(&self, project_root: &PathId, state: &mut H) {
-    self.stable_hash_with(true, project_root, state);
-  }
-
-  fn stable_hash_with<H: std::hash::Hasher>(
-    &self,
-    entry_targets: bool,
-    project_root: &PathId,
-    state: &mut H,
-  ) {
     self.environment.hash(state);
     // Not when they're just this target's own, which these fields already hash, so that entries
     // that don't configure other environments keep their identity.
-    if entry_targets && !self.entry_targets.is_only(self) {
-      self.entry_targets.stable_hash(project_root, state);
+    match &self.entry_targets {
+      Some(targets) if !targets.is_only(self) => targets.stable_hash(project_root, state),
+      Some(_) => {}
+      // Distinguish a static resource from a document with a single matching target.
+      // The same SVG can be referenced from both CSS and HTML.
+      None => state.write_u8(0),
     }
     self.output_format.hash(state);
     self.source_type.hash(state);
@@ -1077,7 +1004,10 @@ mod tests {
     let client = server.with_environment(Environment::Browser);
     assert_eq!(client.output_format, OutputFormat::Esmodule);
     assert_eq!(client.include_node_modules, IncludeNodeModules::Bool(true));
-    assert!(Arc::ptr_eq(&client.entry_targets, &server.entry_targets));
+    assert!(Arc::ptr_eq(
+      client.entry_targets.as_ref().unwrap(),
+      server.entry_targets.as_ref().unwrap()
+    ));
     assert_eq!(client.with_environment(Environment::Node), server);
   }
 
@@ -1120,16 +1050,15 @@ mod tests {
   }
 
   #[test]
-  fn normalized_targets_keep_the_entry_targets() {
+  fn documents_keep_the_entry_targets() {
     let server = entry_target(Environment::ReactServer, vec![]);
-    // CSS imported from server components, and scripts in HTML pages imported from them.
-    let html = Target::normalize(&server, &AssetType::Html);
+    let html = server.for_document();
     assert_eq!(html.environment, Environment::ReactClient);
     assert_eq!(html.with_environment(Environment::ReactServer), server);
   }
 
   #[test]
-  fn normalized_targets_use_the_configured_document_dist_dir() {
+  fn static_assets_use_the_configured_document_dist_dir() {
     let static_dir = PathId::new(std::path::Path::new("/app/static"));
     let server = entry_target(
       Environment::Node,
@@ -1141,26 +1070,32 @@ mod tests {
       }],
     );
     // CSS imported from server code is written with the browser's files.
-    let css = Target::normalize(&server, &AssetType::Css);
+    let css = server.for_static();
     assert_eq!(css.environment, Environment::Browser);
     assert_eq!(css.dist_dir, static_dir);
     assert_eq!(css.public_url, "/assets/");
+    assert!(css.entry_targets.is_none());
+    assert_eq!(css.for_static(), css);
+    assert_eq!(
+      server.with_environment(Environment::Browser).for_static(),
+      css
+    );
     // Without a configured browser target, it stays in the entry's dist dir.
     let server = entry_target(Environment::Node, vec![]);
-    let css = Target::normalize(&server, &AssetType::Css);
+    let css = server.for_static();
     assert_eq!(css.dist_dir, server.dist_dir);
   }
 
   #[test]
-  fn leaf_assets_ignore_the_entry_targets() {
+  fn only_documents_keep_the_entry_group() {
     let root = PathId::new(std::path::Path::new("/"));
-    let hash = |target: &Target, ty: &AssetType| {
+    let hash = |target: &Target| {
       let mut hasher = std::hash::DefaultHasher::new();
-      target.stable_hash_for_asset(ty, &root, &mut hasher);
+      target.stable_hash(&root, &mut hasher);
       std::hash::Hasher::finish(&hasher)
     };
-    // Two server entries with different client targets: CSS they import is the same asset, but
-    // HTML isn't, since its scripts can switch to the client.
+    // The document settings agree after dropping the JS output format, but one entry
+    // configures a browser target explicitly and the other derives it.
     let a = entry_target(Environment::Node, vec![]);
     let b = entry_target(
       Environment::Node,
@@ -1170,18 +1105,15 @@ mod tests {
         ..Default::default()
       }],
     );
-    let css = |t| Target::normalize(t, &AssetType::Css);
-    assert!(css(&a).eq_for_asset(&css(&b), &AssetType::Css));
-    assert_eq!(
-      hash(&css(&a), &AssetType::Css),
-      hash(&css(&b), &AssetType::Css)
-    );
-    let html = |t| Target::normalize(t, &AssetType::Html);
-    assert!(!html(&a).eq_for_asset(&html(&b), &AssetType::Html));
-    assert_ne!(
-      hash(&html(&a), &AssetType::Html),
-      hash(&html(&b), &AssetType::Html)
-    );
+    assert_ne!(a.for_document(), b.for_document());
+    assert_ne!(hash(&a.for_document()), hash(&b.for_document()));
+    assert_eq!(a.for_static(), b.for_static());
+    assert_eq!(hash(&a.for_static()), hash(&b.for_static()));
+
+    // Even when the group consists only of the document itself, both kinds of SVG
+    // must have distinct ids.
+    let browser = entry_target(Environment::Browser, vec![]);
+    assert_ne!(hash(&browser.for_document()), hash(&browser.for_static()));
   }
 
   #[test]
@@ -1194,7 +1126,12 @@ mod tests {
     };
     let entry = entry_target(Environment::Node, vec![]);
     let mut hasher = std::hash::DefaultHasher::new();
-    entry.entry_targets.entry().stable_hash(&root, &mut hasher);
+    entry
+      .entry_targets
+      .as_ref()
+      .unwrap()
+      .entry()
+      .stable_hash(&root, &mut hasher);
     assert_eq!(hash(&entry), std::hash::Hasher::finish(&hasher));
     let other = entry_target(
       Environment::Node,

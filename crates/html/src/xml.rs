@@ -149,7 +149,7 @@ impl Transformer for XmlTransformer {
     mut asset: Asset,
     ctx: &parcel_core::PluginContext,
   ) -> Result<Asset, DiagnosticList> {
-    asset.target = Target::normalize(&asset.target, &asset.ty);
+    asset.target = asset.target.for_document();
     let result = transform_xml(TransformOptions {
       code: asset.content.read()?,
       url: asset.loc.url.clone(),

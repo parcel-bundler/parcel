@@ -657,7 +657,7 @@ impl Transformer for HtmlTransformer {
     mut asset: Asset,
     ctx: &parcel_core::PluginContext,
   ) -> Result<Asset, DiagnosticList> {
-    asset.target = Target::normalize(&asset.target, &asset.ty);
+    asset.target = asset.target.for_document();
     let code = asset.content.read()?;
     let res = transform_html(TransformOptions {
       code,
@@ -1075,7 +1075,7 @@ impl Transformer for SvgTransformer {
     mut asset: Asset,
     ctx: &parcel_core::PluginContext,
   ) -> Result<Asset, DiagnosticList> {
-    asset.target = Target::normalize(&asset.target, &asset.ty);
+    asset.target = asset.target.for_document();
     let code = asset.content.read()?;
     let res = transform_svg(TransformOptions {
       code,
