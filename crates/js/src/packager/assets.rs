@@ -77,7 +77,7 @@ impl Files {
           | AssetType::Ico
           | AssetType::Avif
           | AssetType::Svg => PreloadKind::Image,
-          AssetType::Other(ext) if matches!(&**ext, "woff" | "woff2" | "ttf" | "otf" | "eot") => {
+          AssetType::Woff | AssetType::Woff2 | AssetType::Ttf | AssetType::Otf | AssetType::Eot => {
             PreloadKind::Font
           }
           _ => continue,
