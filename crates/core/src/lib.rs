@@ -217,27 +217,17 @@ impl Parcel {
     let resolved_entries =
       resolve_entries(&expanded_entries, &config.entry_resolvers, &config_options)?;
 
-    // The tracker accumulated the files read while loading configuration. Fold them into a map
-    // keyed by a single sentinel index. Entry source files are stat'd while resolving entries, but
-    // editing one should trigger an incremental rebuild, not a full one — so drop them. Generated
-    // entries have no file to edit: the files read while generating them stay configuration.
-    let mut config_invalidations = InvalidationMap::default();
-    config_invalidations.add(AssetNodeIndex(0), tracker.take());
+    // The default resolver's glob and kind checks only track deletion of existing entries.
+    // Keep any explicit reads by plugins, even when the file they read is itself an entry.
+    let mut invalidations = tracker.take();
     for entry in resolved_entries.iter().filter(|entry| entry.is_file()) {
-      if let Ok(url) = entry.url.to_file_path() {
-        config_invalidations.on_file_change.remove(&url);
-        config_invalidations.on_file_create_path.remove(&url);
-        // Deleting an entry is a config-level change, not an incremental one: glob entries
-        // must be re-globbed so the entry disappears from the build, and deleting a file
-        // entry fails the recreate with a clear "entry not found" error while the last good
-        // build stays usable.
-        config_invalidations
-          .on_file_delete
-          .entry(url)
-          .or_default()
-          .push(AssetNodeIndex(0));
+      if let Ok(path) = entry.url.to_file_path() {
+        // A resolver may return a file without probing it. Deleting it still changes the entries.
+        invalidations.invalidate_on_file_delete(path);
       }
     }
+    let mut config_invalidations = InvalidationMap::default();
+    config_invalidations.add(AssetNodeIndex(0), invalidations);
 
     let mut reporters = config.reporters.clone();
     reporters.extend(options.reporters.into_iter());
