@@ -704,29 +704,42 @@ struct JsEnvironmentTargetOptions {
 }
 
 impl JsEnvironmentTargetOptions {
-  fn into_target_options(self, environment: Environment) -> TargetOptions {
-    TargetOptions {
+  fn into_target_options(self, environment: Environment) -> Result<TargetOptions, String> {
+    Ok(TargetOptions {
       environment,
       output_format: self.output_format,
       source_type: self.source_type,
       engines: self.engines,
-      dist_dir: self.dist_dir.map(|dir| PathId::new(Path::new(&dir))),
+      dist_dir: self
+        .dist_dir
+        .map(|dir| {
+          absolute_path(
+            format_args!("target.environments.{environment}.distDir"),
+            dir,
+          )
+        })
+        .transpose()?,
       public_url: self.public_url,
       include_node_modules: self.include_node_modules,
       should_optimize: self.should_optimize,
       ..Default::default()
-    }
+    })
   }
 }
 
-impl From<JsTargetOptions> for TargetOptions {
-  fn from(target: JsTargetOptions) -> Self {
-    TargetOptions {
+impl TryFrom<JsTargetOptions> for TargetOptions {
+  type Error = String;
+
+  fn try_from(target: JsTargetOptions) -> Result<Self, Self::Error> {
+    Ok(TargetOptions {
       environment: target.environment,
       output_format: target.output_format,
       source_type: target.source_type,
       engines: target.engines,
-      dist_dir: target.dist_dir.map(|dir| PathId::new(Path::new(&dir))),
+      dist_dir: target
+        .dist_dir
+        .map(|dir| absolute_path("target.distDir", dir))
+        .transpose()?,
       public_url: target.public_url,
       include_node_modules: target.include_node_modules,
       should_optimize: target.should_optimize,
@@ -735,8 +748,8 @@ impl From<JsTargetOptions> for TargetOptions {
         .environments
         .into_iter()
         .map(|(environment, options)| options.into_target_options(environment))
-        .collect(),
-    }
+        .collect::<Result<_, _>>()?,
+    })
   }
 }
 
@@ -745,17 +758,18 @@ struct JsEntry {
   path: PathId,
   code: Option<String>,
   dist_entry: Option<PathId>,
-  target: JsTargetOptions,
+  target: TargetOptions,
 }
 
-fn absolute_path(ctx: &Ctx<'_>, name: &str, path: String) -> rquickjs::Result<PathId> {
-  if !Path::new(&path).is_absolute() {
-    return Err(rquickjs::Exception::throw_type(
-      ctx,
-      &format!("An entry's {name} must be an absolute path, got: {path}"),
+fn absolute_path(name: impl std::fmt::Display, path: String) -> Result<PathId, String> {
+  let path = Path::new(&path);
+  if !path.is_absolute() {
+    return Err(format!(
+      "An entry's {name} must be an absolute path, got: {}",
+      path.display()
     ));
   }
-  Ok(PathId::new(Path::new(&path)))
+  Ok(PathId::new(path))
 }
 
 fn entry_from_js<'js>(ctx: &Ctx<'js>, entry: rquickjs::Value<'js>) -> rquickjs::Result<JsEntry> {
@@ -765,11 +779,13 @@ fn entry_from_js<'js>(ctx: &Ctx<'js>, entry: rquickjs::Value<'js>) -> rquickjs::
       "An entry resolver must return an array of entry objects",
     ));
   };
-  let path = absolute_path(ctx, "filePath", entry.get("filePath")?)?;
+  let type_error = |message: String| rquickjs::Exception::throw_type(ctx, &message);
+  let path = absolute_path("filePath", entry.get("filePath")?).map_err(type_error)?;
   let dist_entry = entry
     .get::<_, Option<String>>("distEntry")?
-    .map(|dist_entry| absolute_path(ctx, "distEntry", dist_entry))
-    .transpose()?;
+    .map(|dist_entry| absolute_path("distEntry", dist_entry))
+    .transpose()
+    .map_err(type_error)?;
   let target: rquickjs::Value = entry.get("target")?;
   let target = if target.is_undefined() || target.is_null() {
     JsTargetOptions::default()
@@ -787,7 +803,7 @@ fn entry_from_js<'js>(ctx: &Ctx<'js>, entry: rquickjs::Value<'js>) -> rquickjs::
     path,
     code: entry.get("code")?,
     dist_entry,
-    target,
+    target: target.try_into().map_err(type_error)?,
   })
 }
 
@@ -835,7 +851,7 @@ impl EntryResolver for JsPlugin {
     entries
       .into_iter()
       .map(|entry| {
-        let target = parcel_core::resolve_target(entry.path, entry.target.into(), options)?;
+        let target = parcel_core::resolve_target(entry.path, entry.target, options)?;
         let mut resolved = Entry::file(SourceUrl::from_path(&entry.path), Arc::new(target));
         resolved.dist_entry = entry.dist_entry;
         if let Some(code) = entry.code {
@@ -2681,8 +2697,10 @@ impl Linker for JsPlugin {
 mod tests {
   use super::*;
 
-  fn target(json: &str) -> Result<TargetOptions, serde_json::Error> {
-    serde_json::from_str::<JsTargetOptions>(json).map(Into::into)
+  fn target(json: &str) -> Result<TargetOptions, String> {
+    serde_json::from_str::<JsTargetOptions>(json)
+      .map_err(|err| err.to_string())?
+      .try_into()
   }
 
   #[test]
