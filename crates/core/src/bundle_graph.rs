@@ -6,7 +6,7 @@ use std::{
 use fixedbitset::FixedBitSet;
 
 use crate::{
-  AssetFlags, AssetIndex, AssetType, BundleBehavior, BundleFlags, DependencyResolution,
+  AssetFlags, AssetIndex, AssetTag, AssetType, BundleBehavior, BundleFlags, DependencyResolution,
   Environment, PathId, asset_graph::AssetGraph, bundle::Bundle, linker::LinkTable,
 };
 
@@ -605,6 +605,20 @@ impl<'a> BundleGraph<'a> {
         Some(async_assets)
       })
       .as_ref()
+  }
+
+  /// The assets with `tag` in the current bundles, once each in asset index order. The asset
+  /// graph retains assets from earlier builds so they can be reused if imported again.
+  pub fn assets_with_tag(&self, tag: AssetTag) -> impl Iterator<Item = AssetIndex> + '_ {
+    self
+      .asset_graph
+      .assets
+      .iter()
+      .enumerate()
+      .filter_map(move |(index, asset)| {
+        let index = AssetIndex::from_index(index);
+        (asset.tags.contains(&tag) && !self.bundles_containing(index).is_empty()).then_some(index)
+      })
   }
 
   /// The index of the first bundle containing `asset`, if any.

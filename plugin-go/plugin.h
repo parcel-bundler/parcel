@@ -1280,6 +1280,9 @@ typedef struct ParcelApi {
   bool (*asset_has_tag)(AssetRef asset, const uint8_t (*tag)[16]);
   void (*asset_add_tag)(Asset asset, const uint8_t (*tag)[16]);
   void (*asset_remove_tag)(Asset asset, const uint8_t (*tag)[16]);
+  bool (*bundle_graph_get_assets_with_tag)(struct Buffer *buf,
+                                           BundleGraph bundle_graph,
+                                           const uint8_t (*tag)[16]);
 } ParcelApi;
 
 /**
@@ -2186,6 +2189,20 @@ static inline void parcel_asset_remove_tag(Asset asset, const uint8_t (*tag)[16]
     return;
   }
   parcel_api->asset_remove_tag(asset, tag);
+}
+
+/** Appended after the first layout: check `parcel_api_has_bundle_graph_get_assets_with_tag()`. */
+static inline bool parcel_api_has_bundle_graph_get_assets_with_tag(void) {
+  return PARCEL_API_HAS(bundle_graph_get_assets_with_tag);
+}
+
+/** Does nothing and returns zero when Parcel is too old to provide it. */
+static inline bool parcel_bundle_graph_get_assets_with_tag(struct Buffer *buf, BundleGraph bundle_graph, const uint8_t (*tag)[16]) {
+  if (!PARCEL_API_HAS(bundle_graph_get_assets_with_tag)) {
+    bool zero = {0};
+    return zero;
+  }
+  return parcel_api->bundle_graph_get_assets_with_tag(buf, bundle_graph, tag);
 }
 
 /**

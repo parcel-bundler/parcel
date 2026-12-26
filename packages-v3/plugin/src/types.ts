@@ -699,7 +699,7 @@ export interface BundleGraph {
   getBundles(): Array<Bundle>;
 
   /**
-   * Returns the assets with the tag `name`, e.g. those a transformer marked for a linker. `owner`
+   * Returns bundled assets with the tag `name`, e.g. those a transformer marked for a linker. `owner`
    * defaults to this plugin's own package. See `Asset.hasTag`.
    */
   getAssetsWithTag(name: string, owner?: string): Array<Asset>;

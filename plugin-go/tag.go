@@ -8,6 +8,7 @@ import "C"
 
 import (
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"unsafe"
 )
@@ -81,12 +82,17 @@ func (a *AssetRef) HasTag(tag Tag) bool {
 	return bool(C.parcel_asset_has_tag(a.ptr, tag.raw()))
 }
 
-// AssetsTagged returns the assets that have tag, in index order, e.g. those a
+// AssetsTagged returns the bundled assets that have tag, in index order, e.g. those a
 // transformer marked for a linker to find. See [Tag].
 func (g *BundleGraph) AssetsTagged(tag Tag) []*AssetRef {
-	var assets []*AssetRef
-	for index, count := 0, g.AssetCount(); index < count; index++ {
-		if asset, ok := g.Asset(AssetIndex(index)); ok && asset.HasTag(tag) {
+	var buf C.Buffer
+	if !C.parcel_bundle_graph_get_assets_with_tag(&buf, g.ptr, tag.raw()) {
+		return nil
+	}
+	indices := bufferBytes(&buf)
+	assets := make([]*AssetRef, 0, len(indices)/4)
+	for ; len(indices) >= 4; indices = indices[4:] {
+		if asset, ok := g.Asset(AssetIndex(binary.LittleEndian.Uint32(indices))); ok {
 			assets = append(assets, asset)
 		}
 	}

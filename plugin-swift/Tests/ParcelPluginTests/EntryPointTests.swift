@@ -176,6 +176,17 @@ func mockEntryPointFunctions(_ api: inout ParcelApi) {
   // their index.
   api.bundle_graph_get_asset_count = { _ in 3 }
   api.bundle_graph_get_asset = { graph, index in index < 3 ? graph * 1000 + UInt64(index) : 0 }
+  api.bundle_graph_get_assets_with_tag = { buffer, graph, tag in
+    guard let buffer, let tag else { return false }
+    let id = withUnsafeBytes(of: tag.pointee) { Array($0) }
+    let indices = (0..<3).filter { index in
+      tags.withLock { $0[graph * 1000 + UInt64(index)]?.contains(id) ?? false }
+    }.flatMap { index in
+      withUnsafeBytes(of: UInt32(index).littleEndian) { Array($0) }
+    }
+    buffer.pointee = hostBuffer(indices, isUTF8: false, owner: graph)
+    return true
+  }
   // Loading bundle n loads those from n to 3.
   api.bundle_graph_get_referenced_bundles = { buffer, graph, bundle in
     guard let buffer, bundle <= 3 else { return false }

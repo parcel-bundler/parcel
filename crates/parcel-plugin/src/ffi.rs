@@ -1172,10 +1172,17 @@ pub struct ParcelApi {
   pub asset_remove_tag: ::std::option::Option<
     unsafe extern "C" fn(asset: Asset, tag: *const [::std::os::raw::c_uchar; 16usize]),
   >,
+  pub bundle_graph_get_assets_with_tag: ::std::option::Option<
+    unsafe extern "C" fn(
+      buf: *mut Buffer,
+      bundle_graph: BundleGraph,
+      tag: *const [::std::os::raw::c_uchar; 16usize],
+    ) -> bool,
+  >,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-  ["Size of ParcelApi"][::std::mem::size_of::<ParcelApi>() - 808usize];
+  ["Size of ParcelApi"][::std::mem::size_of::<ParcelApi>() - 816usize];
   ["Alignment of ParcelApi"][::std::mem::align_of::<ParcelApi>() - 8usize];
   ["Offset of field: ParcelApi::header"][::std::mem::offset_of!(ParcelApi, header) - 0usize];
   ["Offset of field: ParcelApi::asset_get_content"]
@@ -1375,6 +1382,8 @@ const _: () = {
     [::std::mem::offset_of!(ParcelApi, asset_add_tag) - 792usize];
   ["Offset of field: ParcelApi::asset_remove_tag"]
     [::std::mem::offset_of!(ParcelApi, asset_remove_tag) - 800usize];
+  ["Offset of field: ParcelApi::bundle_graph_get_assets_with_tag"]
+    [::std::mem::offset_of!(ParcelApi, bundle_graph_get_assets_with_tag) - 808usize];
 };
 #[doc = " Result filled by an optimizer plugin's `parcel_plugin_optimize()`.\n The struct is zero-initialised by the host before the call, apart from `size`.\n Fill `contents` and optionally `source_map` using `parcel_buffer_write()` or\n `parcel_buffer_write_utf8()`, and only write fields that fit within `size`\n (`PARCEL_HAS_FIELD()` checks)."]
 #[repr(C)]

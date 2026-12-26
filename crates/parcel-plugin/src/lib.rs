@@ -1809,10 +1809,16 @@ impl<'a> BundleGraph<'a> {
     (0..self.asset_count()).filter_map(|index| self.asset(index as AssetIndex))
   }
 
-  /// The assets that have `tag`, e.g. those a transformer marked for a linker to find. See
+  /// The bundled assets that have `tag`, e.g. those a transformer marked for a linker to find. See
   /// [`Tag`].
   pub fn assets_tagged(&'a self, tag: Tag) -> impl Iterator<Item = AssetRef<'a>> + 'a {
-    self.assets().filter(move |asset| asset.has_tag(tag))
+    let mut buf = Buffer::default();
+    unsafe { host!(bundle_graph_get_assets_with_tag)(&mut buf, self.raw, &tag.id()) };
+    let bytes = buf.to_bytes().unwrap_or_default();
+    (0..bytes.len() / 4).filter_map(move |i| {
+      let (indices, _) = bytes.as_chunks::<4>();
+      self.asset(AssetIndex::from_le_bytes(indices[i]))
+    })
   }
 
   pub fn bundle_count(&self) -> usize {

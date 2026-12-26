@@ -1,7 +1,7 @@
 //! Read-only bundle graph accessors and dependency resolution results.
 
 use parcel_core::{
-  Asset as CoreAsset, AssetIndex as CoreAssetIndex,
+  Asset as CoreAsset, AssetIndex as CoreAssetIndex, AssetTag,
   BundleGraphDependencyResolution as CoreBundleGraphDependencyResolution, ResolvedDependencies,
 };
 
@@ -120,6 +120,26 @@ pub extern "C" fn parcel_bundle_graph_get_asset(
     .assets
     .get(index as usize)
     .map_or(0, |asset| asset as *const CoreAsset as AssetRef)
+}
+
+/// Writes the indices of bundled assets with `*tag` into `buf` as little-endian `uint32_t`s,
+/// once each in asset index order. Returns false for invalid arguments.
+pub extern "C" fn parcel_bundle_graph_get_assets_with_tag(
+  buf: *mut Buffer,
+  bundle_graph: BundleGraph,
+  tag: *const [u8; 16],
+) -> bool {
+  if buf.is_null() || bundle_graph == 0 || tag.is_null() {
+    return false;
+  }
+  let bundle_graph: &parcel_core::BundleGraph =
+    unsafe { &*(bundle_graph as *const parcel_core::BundleGraph) };
+  let indices = bundle_graph
+    .assets_with_tag(AssetTag(unsafe { *tag }))
+    .flat_map(|index| index.0.to_le_bytes())
+    .collect();
+  unsafe { write_buffer(buf, indices, false) };
+  true
 }
 
 /// Returns the number of bundles in the graph.

@@ -83,6 +83,11 @@ static int fw_find_tag(const uint8_t (*tag)[16]) {
 static bool fw_asset_has_tag(AssetRef asset, const uint8_t (*tag)[16]) {
   return asset == FW_TAGGED_ASSET && fw_find_tag(tag) >= 0;
 }
+static bool fw_assets_with_tag(struct Buffer *buf, BundleGraph graph, const uint8_t (*tag)[16]) {
+  const uint8_t index[4] = {FW_TAGGED_ASSET - 1, 0, 0, 0};
+  if (fw_find_tag(tag) >= 0) fw_write(buf, index, sizeof(index), false);
+  return true;
+}
 static void fw_asset_add_tag(Asset asset, const uint8_t (*tag)[16]) {
   if (asset == FW_TAGGED_ASSET && fw_find_tag(tag) < 0) memcpy(fw_tags[fw_tag_count++], *tag, 16);
 }
@@ -145,6 +150,7 @@ static void install_framework_api(struct ParcelApi *api) {
   api->asset_remove_tag = fw_asset_remove_tag;
   api->bundle_graph_get_asset_count = fw_get_asset_count;
   api->bundle_graph_get_asset = fw_get_asset;
+  api->bundle_graph_get_assets_with_tag = fw_assets_with_tag;
   api->bundle_graph_get_used_exports = fw_used_exports;
   api->bundle_graph_get_referenced_bundles = fw_referenced_bundles;
   api->fs_glob = fw_glob;

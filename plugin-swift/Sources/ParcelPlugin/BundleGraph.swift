@@ -36,10 +36,18 @@ public struct BundleGraph: Sendable {
     (0..<assetCount).compactMap { asset(at: AssetIndex($0)) }
   }
 
-  /// The assets that have `tag`, in index order, e.g. those a transformer marked
+  /// The bundled assets that have `tag`, in index order, e.g. those a transformer marked
   /// for a linker to find. See ``Tag``.
   public func assets(tagged tag: Tag) -> [AssetView] {
-    assets.filter { $0.hasTag(tag) }
+    var buffer = CParcelABI.Buffer()
+    guard host({ tag.withRaw { parcel_bundle_graph_get_assets_with_tag(&buffer, raw, $0) } }),
+      let bytes = host({ takeBytes(&buffer) })
+    else { return [] }
+    return bytes.withUnsafeBytes { bytes in
+      stride(from: 0, to: bytes.count - 3, by: 4).compactMap {
+        asset(at: AssetIndex(littleEndian: bytes.loadUnaligned(fromByteOffset: $0, as: UInt32.self)))
+      }
+    }
   }
 
   public var bundleCount: Int {

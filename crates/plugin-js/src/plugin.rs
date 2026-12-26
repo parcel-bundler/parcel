@@ -1282,22 +1282,12 @@ impl JsBundleGraph {
     owner: rquickjs::function::Opt<String>,
   ) -> rquickjs::Result<Vec<JsAsset>> {
     let tag = tag_id(&ctx, &name, owner.0)?;
-    let indices: Vec<AssetIndex> = self.graph.with(|graph| {
+    self.graph.with(|graph| {
       graph
-        .asset_graph
-        .assets
-        .iter()
-        .enumerate()
-        .filter(|(_, asset)| asset.tags.contains(&tag))
-        .map(|(index, _)| AssetIndex(index as u32))
-        .collect()
-    })?;
-    Ok(
-      indices
-        .into_iter()
+        .assets_with_tag(tag)
         .map(|index| JsAsset::from_graph(self.graph.clone(), index))
-        .collect(),
-    )
+        .collect()
+    })
   }
 
   fn get_bundles(&self) -> rquickjs::Result<Vec<JsBundle>> {

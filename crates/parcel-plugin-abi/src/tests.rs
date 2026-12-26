@@ -2256,6 +2256,37 @@ fn tags_mark_assets() {
   assert!(!parcel_asset_has_tag(handle, ptr::null()));
 }
 
+#[test]
+fn tagged_assets_include_only_current_bundle_members_once() {
+  let target = target_fixture();
+  let tag = parcel_core::AssetTag::new("router", "route");
+  let mut assets = vec![asset_fixture(target.clone()); 6];
+  // Asset 1 is still cached from a previous build. Asset 2 is in both bundles.
+  for asset in &mut assets[1..=3] {
+    asset.tags.insert(tag);
+  }
+  let mut first = bundle_fixture(target.clone(), None);
+  first.assets.insert(0, CoreAssetIndex(3));
+  let mut second = bundle_fixture(target, None);
+  second.id = 1;
+  let graph = CoreBundleGraph::new(
+    AssetGraph {
+      asset_nodes: Default::default(),
+      assets: Cow::Owned(assets),
+      entries: Default::default(),
+      asset_ids: Default::default(),
+    },
+    vec![first, second],
+    HashMap::new(),
+    path("/project"),
+  );
+  let handle = &graph as *const CoreBundleGraph as BundleGraph;
+  assert_eq!(
+    buffer_output(|buf| parcel_bundle_graph_get_assets_with_tag(buf, handle, &tag.0)),
+    Some((vec![2, 0, 0, 0, 3, 0, 0, 0], false))
+  );
+}
+
 static FREED_CONTENT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 extern "C" fn count_freed_content(content: *mut c_void) {
