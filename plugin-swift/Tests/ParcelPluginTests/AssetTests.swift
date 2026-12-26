@@ -392,7 +392,7 @@ private func setContent(_ body: (ParcelPlugin.Asset) -> Void) -> SetContentCall?
     defer { scope.close() }
     let options = ParcelPlugin.Options(raw: 1, scope: scope)
     for importType in [
-      ImportType.javaScript, .styleSheet, .url, .text, .bytes, .none,
+      ImportType.javaScript, .styleSheet, .url, .text, .bytes, .none, .assets,
     ] {
       let dependency = ParcelPlugin.Dependency(raw: UInt64(importType.rawValue), options: options)
       #expect(dependency.importType == importType)

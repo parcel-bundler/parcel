@@ -1,2 +1,2 @@
-import client from './client.js' with {type: 'url', env: 'browser'};
-output = typeof client;
+import client from './client.js' with {type: 'assets', env: 'browser'};
+output = client.scripts.map(script => script.url);

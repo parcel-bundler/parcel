@@ -307,6 +307,15 @@ impl Target {
     Arc::new(normalized)
   }
 
+  /// Whether an entry's bundle exports the entry's exports, so code outside the build can import
+  /// them: for libraries, and ES modules that don't run in browsers, such as a server whose platform
+  /// imports its request handler (`export default {fetch}`). Browser bundles that no page Parcel
+  /// built loads export their entry's exports too (see the JS packager).
+  pub fn exports_entry(&self) -> bool {
+    self.flags.contains(EnvironmentFlags::IS_LIBRARY)
+      || (self.output_format == OutputFormat::Esmodule && !self.environment.is_browser())
+  }
+
   /// The target of code in `environment`, imported from code with this target, e.g. with
   /// `import x from './x' with {env: 'browser'}` or a "use client" directive.
   ///

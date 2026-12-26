@@ -5,7 +5,9 @@ use parcel_core::*;
 use parcel_css::{css_module_export_sources, resolve_css_module_export};
 
 use super::{
-  LocalModules, ModuleId, Resolution, rsc,
+  LocalModules, ModuleId, Resolution,
+  assets::{assets_bundle, assets_bundle_dependencies},
+  rsc,
   synthetic::{BundleShim, InlineType, SyntheticAsset},
 };
 use crate::{JsContent, packager::tree_shake::ResolvedSymbol, runtime_modules::EsmHelpers};
@@ -68,6 +70,13 @@ pub(crate) fn bundle_dependencies(bundle_graph: &BundleGraph, bundle: &Bundle) -
 
     let asset = bundle_graph.asset_graph.asset(asset_index);
     for (dep_index, dep) in asset.dependencies.iter().enumerate() {
+      // Assets imports embed the URLs of the files they list.
+      if dep.import_type == ImportType::Assets {
+        if let Some(bundle_index) = assets_bundle(bundle_graph, asset_index, dep_index) {
+          dependencies.extend(assets_bundle_dependencies(bundle_graph, bundle_index));
+        }
+        continue;
+      }
       let BundleGraphDependencyResolution::Bundle { bundle_index, .. } =
         bundle_graph.dependency_resolution(asset_index, dep_index)
       else {
@@ -305,6 +314,24 @@ pub fn asset_dependencies<'a>(
     if dep.import_type == ImportType::None {
       dependencies.insert((&**placeholder).into(), Resolution::Excluded);
       continue;
+    }
+    // The files that load it in a page, which a library's consumer's bundler names.
+    if dep.import_type == ImportType::Assets {
+      if asset.target.flags.contains(EnvironmentFlags::IS_LIBRARY) {
+        return Err(assets_in_library_diagnostic(asset, dep));
+      }
+      if let Some(bundle_index) = assets_bundle(bundle_graph, asset_index, dep_index) {
+        let shim = BundleShim::Assets;
+        dependencies.insert(
+          (&**placeholder).into(),
+          Resolution::Asset(shim.id(bundle_index as u32, bundle_graph).into()),
+        );
+        additional_assets.insert(SyntheticAsset::Bundle {
+          bundle: bundle_index as u32,
+          kind: shim,
+        });
+        continue;
+      }
     }
     let graph_resolution = bundle_graph.dependency_resolution(asset_index, dep_index);
     let resolved = match graph_resolution {
@@ -668,6 +695,28 @@ pub(super) fn static_import_ids(
     }
   }
   ids
+}
+
+fn assets_in_library_diagnostic(asset: &Asset, dep: &Dependency) -> DiagnosticList {
+  let mut diagnostic = Diagnostic::from_message(format!(
+    "Cannot import the assets of '{}' in a library: the bundler that builds the library's \
+     consumer names its files.",
+    dep.specifier
+  ));
+  diagnostic.origin = Some("@parcel/packager-js".into());
+  if let Some(loc) = &dep.loc {
+    diagnostic.code_frames.push(CodeFrame {
+      url: Some(loc.url.clone()),
+      code: None,
+      language: Some(asset.ty.clone()),
+      code_highlights: vec![CodeHighlight {
+        message: None,
+        start: loc.start.clone(),
+        end: loc.end.clone(),
+      }],
+    });
+  }
+  diagnostic.into()
 }
 
 fn require_async_module_diagnostic(asset: &Asset, dep: &Dependency) -> DiagnosticList {

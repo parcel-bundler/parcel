@@ -67,6 +67,11 @@ pub enum ImportType {
   /// never loads it, and no linker is asked about it. E.g. to include a browser module's server
   /// functions in the server's build.
   PARCEL_IMPORT_TYPE_NONE = 5,
+  /// The files that load the module in a page, for a server to render tags for: an object with
+  /// `scripts`, `preloads` and `styles`, each a list of objects with the file's `url`. The
+  /// importer never loads the module. In the importer's own environment, make the dependency
+  /// isolated so the module gets a bundle group of its own.
+  PARCEL_IMPORT_TYPE_ASSETS = 6,
 }
 
 pub type ImportTypeFFI = u8;
@@ -79,6 +84,7 @@ impl_enum_conversion! {
     CoreImportType::Text => ImportType::PARCEL_IMPORT_TYPE_TEXT,
     CoreImportType::Bytes => ImportType::PARCEL_IMPORT_TYPE_BYTES,
     CoreImportType::None => ImportType::PARCEL_IMPORT_TYPE_NONE,
+    CoreImportType::Assets => ImportType::PARCEL_IMPORT_TYPE_ASSETS,
   }
 }
 

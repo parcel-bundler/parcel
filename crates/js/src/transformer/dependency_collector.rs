@@ -286,6 +286,7 @@ fn dependency_import_type(attributes: Option<&JsValue>) -> Option<ImportType> {
     JsValue::String(value) if value == "text" => Some(ImportType::Text),
     JsValue::String(value) if value == "bytes" => Some(ImportType::Bytes),
     JsValue::String(value) if value == "css" => Some(ImportType::StyleSheet),
+    JsValue::String(value) if value == "assets" => Some(ImportType::Assets),
     _ => None,
   }
 }
@@ -459,11 +460,25 @@ impl<'a> DependencyCollector<'a> {
     }
     if let Some(import_type) = dependency_import_type(attributes.as_ref()) {
       dependency.import_type = import_type;
-      // A URL import resolves to a separate file; the others inline the bundle's content.
-      dependency.bundle_behavior = if import_type == ImportType::Url {
-        BundleBehavior::Isolated
-      } else {
-        BundleBehavior::Inline
+      dependency.bundle_behavior = match import_type {
+        // A URL import resolves to a separate file.
+        ImportType::Url => BundleBehavior::Isolated,
+        // The module is bundled for a page to load, never by the importer. Code in another
+        // environment already starts a bundle group of its own. Code in this one is isolated in
+        // one, like a URL import's, so its files are all a page needs to load it.
+        ImportType::Assets => {
+          if dependency
+            .target
+            .environment
+            .runs_in(self.config.target.environment)
+          {
+            BundleBehavior::Isolated
+          } else {
+            BundleBehavior::None
+          }
+        }
+        // The others inline the bundle's content.
+        _ => BundleBehavior::Inline,
       };
     }
     self.items.push(dependency);

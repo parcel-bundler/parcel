@@ -17,6 +17,7 @@ use swc_core::{
   quote, quote_expr,
 };
 
+mod assets;
 mod dependencies;
 mod local_modules;
 mod printer;
@@ -392,6 +393,11 @@ impl JsContent {
     }
     if is_global {
       printer.write_str("\n})();")?;
+    }
+    if bundle.target.output_format == OutputFormat::Esmodule
+      && bundle.target.source_type != SourceType::Script
+    {
+      write_entry_exports(&mut printer, bundle_graph, bundle, should_optimize, options)?;
     }
     if let Some((code, map)) = script {
       printer.newline()?;
@@ -1342,6 +1348,82 @@ fn write_runtime_globals(
   }
 
   Ok(())
+}
+
+/// Exports the main entry's exports from an ES module entry bundle whose target exports them (see
+/// `Target::exports_entry`), e.g. a server's `export default {fetch}` for the platform that runs it.
+/// Browser bundles export them too, unless a page Parcel built loads them: code outside the build
+/// may load the bundle with a native `import()`, e.g. a framework's router loading a route module
+/// it got the URL of with `type: 'assets'`, and expects the module's exports.
+/// The runtime has already run the entry, so this reads its exports from the module cache.
+/// They're a snapshot: assignments to a `let` export after it runs aren't seen.
+fn write_entry_exports(
+  printer: &mut Printer,
+  bundle_graph: &BundleGraph,
+  bundle: &Bundle,
+  should_optimize: bool,
+  options: &ParcelOptions,
+) -> Result<(), DiagnosticList> {
+  let Some(main) = bundle.main_entry_asset else {
+    return Ok(());
+  };
+  let exported = if bundle.target.environment.is_browser() {
+    !bundle_graph.is_page_hosted(bundle)
+  } else {
+    bundle.target.exports_entry() && bundle.flags.contains(BundleFlags::ENTRY)
+  };
+  if !exported
+    || bundle.target.flags.contains(EnvironmentFlags::IS_LIBRARY)
+    || bundle.entry_assets.is_empty()
+  {
+    return Ok(());
+  }
+  let names = bundle_graph
+    .asset_graph
+    .get_exports(main, bundle.target.environment);
+  if names.is_empty() {
+    return Ok(());
+  }
+  let require = runtime_name(should_optimize, "parcelRequire", RUNTIME_REQUIRE);
+  // An async entry's id is a shim exposing a promise for its exports.
+  let wait = if bundle_graph.is_async_asset(main) {
+    "await "
+  } else {
+    ""
+  };
+  printer.newline()?;
+  write!(
+    printer,
+    ";var $parcel$entry={wait}{require}('{}');",
+    entry_id(bundle_graph, main, &options.project_root)
+  )?;
+  let mut specifiers = Vec::new();
+  for (i, (name, _)) in names.iter().enumerate() {
+    write!(
+      printer,
+      "var $parcel$export{i}=$parcel$entry[{}];",
+      serde_json::to_string(name.as_str())?
+    )?;
+    specifiers.push(format!(
+      "$parcel$export{i} as {}",
+      export_name(name.as_str())?
+    ));
+  }
+  write!(printer, "export{{{}}};", specifiers.join(","))?;
+  Ok(())
+}
+
+/// `name` as the exported name in an `export {local as name}` specifier: an identifier, or a string.
+fn export_name(name: &str) -> Result<String, DiagnosticList> {
+  let is_identifier = name
+    .chars()
+    .enumerate()
+    .all(|(i, c)| c == '_' || c == '$' || c.is_alphabetic() || (i > 0 && c.is_alphanumeric()));
+  Ok(if is_identifier && !name.is_empty() {
+    name.to_owned()
+  } else {
+    serde_json::to_string(name)?
+  })
 }
 
 /// Starts the content of a synthetic module that the runtime's async module evaluator runs, like an
