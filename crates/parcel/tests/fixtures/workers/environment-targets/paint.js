@@ -1,0 +1,1 @@
+registerPaint('background', class { paint() {} });

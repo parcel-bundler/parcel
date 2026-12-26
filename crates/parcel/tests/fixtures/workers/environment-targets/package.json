@@ -1,0 +1,14 @@
+{
+  "private": true,
+  "targets": {
+    "app": {
+      "context": "browser",
+      "distDir": "dist/app",
+      "environments": {
+        "web-worker": {"distDir": "dist/workers"},
+        "service-worker": {"distDir": "dist/service-workers"},
+        "worklet": {"distDir": "dist/worklets"}
+      }
+    }
+  }
+}
