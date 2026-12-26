@@ -277,8 +277,18 @@ fn resolve_target_in(
       .unwrap_or_else(|| defaults.public_url.clone()),
     source_map: defaults.source_map.clone(),
   };
-  let mut others: Vec<TargetConfig> = Vec::with_capacity(options.environments.len());
-  for other in options.environments {
+  with_environments(path, entry, options.environments)
+}
+
+/// Apply environment overrides after resolving the entry's own target, so each
+/// environment inherits the entry's final settings, including library defaults.
+fn with_environments(
+  path: PathId,
+  entry: TargetConfig,
+  environments: Vec<TargetOptions>,
+) -> Result<Target, Diagnostic> {
+  let mut others: Vec<TargetConfig> = Vec::with_capacity(environments.len());
+  for other in environments {
     let environment = other.environment;
     if environment == entry.environment || others.iter().any(|t| t.environment == environment) {
       return Err(Diagnostic::from_message(format!(
@@ -306,9 +316,9 @@ fn resolve_target_in(
 fn package_environments(
   pkg: &Value,
   pkg_dir: PathId,
-  target: &serde_json::Map<String, Value>,
+  environments: Option<&Value>,
 ) -> Result<Vec<TargetOptions>, Diagnostic> {
-  let Some(environments) = target.get("environments") else {
+  let Some(environments) = environments else {
     return Ok(Vec::new());
   };
   let Some(environments) = environments.as_object() else {
@@ -573,10 +583,11 @@ impl EntryCollector {
             Some(Value::Bool(false))
           )
           .then_some(false),
-          environments: match target {
-            Some(target) => package_environments(pkg, pkg_dir, target)?,
-            None => Vec::new(),
-          },
+          environments: package_environments(
+            pkg,
+            pkg_dir,
+            target.and_then(|t| t.get("environments")),
+          )?,
           ..Default::default()
         },
         Some(pkg),
@@ -608,6 +619,7 @@ impl EntryCollector {
       output_format: None,
       include_node_modules: None,
       optimize: None,
+      environments: None,
     };
 
     let start = self.entries.len();
@@ -661,16 +673,12 @@ impl EntryCollector {
           env.output_format = OutputFormat::Esmodule;
         }
 
-        let env = self.target(EntryTargets::new(env, []).entry_target());
-
-        self.add_entry(Entry {
-          url: SourceUrl::from_path(&source_path),
-          target: env,
-          dist_entry: Some(dist_entry),
-          content: None,
-          asset: None,
-          loc: None,
-        });
+        self.add_library_entry(
+          source_path,
+          dist_entry,
+          env,
+          package_environments(&json, dir, child.environments)?,
+        )?;
       }
     }
 
@@ -685,6 +693,21 @@ impl EntryCollector {
       }
     }
 
+    Ok(())
+  }
+
+  fn add_library_entry(
+    &mut self,
+    source: PathId,
+    dist_entry: PathId,
+    config: TargetConfig,
+    environments: Vec<TargetOptions>,
+  ) -> Result<(), Diagnostic> {
+    let target = self.target(with_environments(source, config, environments)?);
+    self.add_entry(Entry {
+      dist_entry: Some(dist_entry),
+      ..Entry::file(SourceUrl::from_path(&source), target)
+    });
     Ok(())
   }
 
@@ -777,16 +800,12 @@ impl EntryCollector {
 
           let (dist_dir, dist_entry) = dist_dir_entry(dir, &dist_entry, source)?;
           let env = context.to_env(pkg, dist_dir, dist_entry, options)?;
-          let env = self.target(EntryTargets::new(env, []).entry_target());
-
-          self.add_entry(Entry {
-            url: SourceUrl::from_path(&source),
-            target: env,
-            dist_entry: Some(dist_entry),
-            content: None,
-            asset: None,
-            loc: None,
-          })
+          self.add_library_entry(
+            source,
+            dist_entry,
+            env,
+            package_environments(pkg, dir, context.environments)?,
+          )?;
         }
       }
     }
@@ -857,6 +876,7 @@ struct ExportsContext<'a> {
   output_format: Option<&'a Value>,
   include_node_modules: Option<&'a Value>,
   optimize: Option<&'a Value>,
+  environments: Option<&'a Value>,
 }
 
 impl<'a> ExportsContext<'a> {
@@ -892,6 +912,9 @@ impl<'a> ExportsContext<'a> {
       optimize: target
         .and_then(|t| t.get("optimize"))
         .or(self.optimize.clone()),
+      environments: target
+        .and_then(|t| t.get("environments"))
+        .or(self.environments),
     })
   }
 
@@ -2574,6 +2597,65 @@ mod tests {
       r#"{"targets": {"server": {"context": "node", "environments": {"browser": true}}}}"#,
     ] {
       assert!(entries(pkg).is_err(), "{pkg} should be rejected");
+    }
+  }
+
+  #[test]
+  fn library_fields_configure_other_environments() {
+    let entries = package_entries(
+      r#"{
+        "source": "./src/foo.js",
+        "main": "./dist/main.js",
+        "module": "./dist/module.js",
+        "browser": "./dist/browser.js",
+        "engines": {"node": ">= 18"},
+        "targets": {
+          "main": {"environments": {"browser": {"distDir": "./public", "publicUrl": "/static/"}}},
+          "module": {"environments": {"react-server": {"publicUrl": "/server/"}}},
+          "browser": {"environments": {"web-worker": {"distDir": "./workers"}}}
+        }
+      }"#,
+      None,
+    )
+    .unwrap();
+    let [main, module, browser] = &entries[..] else {
+      panic!("expected three library entries, got {entries:?}");
+    };
+    let client = main.target.with_environment(Environment::Browser);
+    assert_eq!(client.dist_dir, PathId::new(&test_path("/root/public")));
+    assert_eq!(client.public_url, "/static/");
+    assert!(client.flags.contains(EnvironmentFlags::IS_LIBRARY));
+    assert_eq!(
+      client.include_node_modules,
+      crate::IncludeNodeModules::Bool(false)
+    );
+    assert_eq!(client.with_environment(Environment::Node), main.target);
+
+    // The module field forces ESM even when its output has a .js extension.
+    let server = module.target.with_environment(Environment::ReactServer);
+    assert_eq!(server.public_url, "/server/");
+    assert_eq!(server.output_format, crate::OutputFormat::Esmodule);
+    assert_eq!(server.dist_dir, module.target.dist_dir);
+    let worker = browser.target.with_environment(Environment::WebWorker);
+    assert_eq!(worker.dist_dir, PathId::new(&test_path("/root/workers")));
+  }
+
+  #[test]
+  fn library_targets_validate_environments() {
+    for pkg in [
+      r#"{
+        "source": "./src/foo.js", "main": "./dist/foo.js",
+        "targets": {"main": {"context": "node", "environments": {"node": {}}}}
+      }"#,
+      r#"{
+        "exports": {"source": "./src/foo.js", "import": "./dist/foo.mjs"},
+        "targets": {"import": {"environments": {"web-worker": false}}}
+      }"#,
+    ] {
+      assert!(
+        package_entries(pkg, None).is_err(),
+        "{pkg} should be rejected"
+      );
     }
   }
 
