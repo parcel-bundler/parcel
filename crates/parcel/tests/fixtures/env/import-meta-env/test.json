@@ -1,0 +1,6 @@
+{
+  "description": "import.meta.env reads the build's environment variables and Vite's built-ins; the object itself only has the built-ins, so code enumerating it doesn't put every variable in the bundle",
+  "input": "index.js",
+  "options": {"mode": "production", "publicUrl": "/app/", "env": {"FOO": "bar"}},
+  "output": ["bar", null, "production", false, true, false, "/app/", true, "BASE_URL,MODE,DEV,PROD,SSR"]
+}

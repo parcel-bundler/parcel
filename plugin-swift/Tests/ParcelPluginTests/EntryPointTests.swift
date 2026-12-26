@@ -38,10 +38,11 @@ private struct FrameworkPlugin: EntryResolver, Linker, Resolver {
             publicURL: "/static/",
             includeNodeModules: true,
             shouldOptimize: false,
+            defines: ["__DEV__": "false", "VERSION": "\"1.2.3\""],
             isLibrary: true,
             environments: [
               TargetOptions(.browser, publicURL: "/client/"),
-              TargetOptions(.reactServer),
+              TargetOptions(.reactServer, defines: [:]),
             ]),
           code: .string(""),
           distEntry: "/out/main.js"),
@@ -145,6 +146,7 @@ private struct RecordedTarget: Equatable {
   var safari: UInt16?
   var distDir: String?
   var publicURL: String?
+  var defines: [String: String]?
   var environments: [RecordedTarget]
 }
 
@@ -238,6 +240,12 @@ private func readTarget(_ raw: UnsafePointer<CParcelABI.TargetOptions>) -> Recor
     safari: target.engines?.pointee.safari,
     distDir: string(target.dist_dir, target.dist_dir_len),
     publicURL: string(target.public_url, target.public_url_len),
+    defines: target.flags & UInt8(PARCEL_TARGET_HAS_DEFINES.rawValue) == 0
+      ? nil
+      : Dictionary(
+        uniqueKeysWithValues: UnsafeBufferPointer(
+          start: target.defines, count: Int(target.defines_len)
+        ).map { (string($0.name, $0.name_len)!, string($0.value, $0.value_len)!) }),
     environments: others)
 }
 
@@ -425,7 +433,7 @@ private func linkOutcome(
         == RecordedTarget(
           environment: 0, flags: 0, outputFormat: 0, sourceType: 0, shouldOptimize: false,
           includeNodeModules: false, isLibrary: false, safari: 15 << 8 | 4, distDir: nil,
-          publicURL: "", environments: []))
+          publicURL: "", defines: nil, environments: []))
 
     let server = entries[1]
     #expect(server.filePath == "/app/server.js")
@@ -433,19 +441,23 @@ private func linkOutcome(
     #expect(server.distEntry == "/out/main.js")
     let target = server.target
     #expect(target.environment == Environment.node.rawValue)
-    #expect(target.flags == 0b1111)
+    #expect(target.flags == 0b1_1111)
     #expect(target.outputFormat == OutputFormat.commonJS.rawValue)
     #expect(target.sourceType == SourceType.script.rawValue)
     #expect(!target.shouldOptimize && target.includeNodeModules && target.isLibrary)
     #expect(target.safari == nil)
     #expect(target.distDir == "/out")
     #expect(target.publicURL == "/static/")
+    #expect(target.defines == ["__DEV__": "false", "VERSION": "\"1.2.3\""])
 
     try #require(target.environments.count == 2)
     #expect(target.environments[0].environment == Environment.browser.rawValue)
     #expect(target.environments[0].flags == 0)
     #expect(target.environments[0].publicURL == "/client/")
+    // Set, but empty: none, rather than the entry's.
     #expect(target.environments[1].environment == Environment.reactServer.rawValue)
+    #expect(target.environments[1].defines == [:])
+    #expect(target.environments[1].flags == UInt8(PARCEL_TARGET_HAS_DEFINES.rawValue))
   }
 
   @Test func leavesOtherPathsToTheNextResolver() {

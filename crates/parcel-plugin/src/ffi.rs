@@ -405,6 +405,8 @@ impl TargetOptionFlags {
   pub const SOURCE_TYPE: TargetOptionFlags = TargetOptionFlags(2);
   pub const SHOULD_OPTIMIZE: TargetOptionFlags = TargetOptionFlags(4);
   pub const INCLUDE_NODE_MODULES: TargetOptionFlags = TargetOptionFlags(8);
+  #[doc = " `defines` is set, even when it's empty."]
+  pub const DEFINES: TargetOptionFlags = TargetOptionFlags(16);
 }
 impl ::std::ops::BitOr<TargetOptionFlags> for TargetOptionFlags {
   type Output = Self;
@@ -900,6 +902,26 @@ const _: () = {
 };
 #[doc = " Opaque handle to the entries an entry resolver adds with `parcel_entries_add()`. Passed in\n `ResolveEntryArgs`, and valid until `parcel_plugin_resolve_entry()` returns."]
 pub type Entries = u64;
+#[doc = " A name and its expression, in `TargetOptions`' `defines`. Neither is NUL-terminated."]
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct TargetDefine {
+  pub name: *const u8,
+  pub name_len: usize,
+  pub value: *const u8,
+  pub value_len: usize,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+  ["Size of TargetDefine"][::std::mem::size_of::<TargetDefine>() - 32usize];
+  ["Alignment of TargetDefine"][::std::mem::align_of::<TargetDefine>() - 8usize];
+  ["Offset of field: TargetDefine::name"][::std::mem::offset_of!(TargetDefine, name) - 0usize];
+  ["Offset of field: TargetDefine::name_len"]
+    [::std::mem::offset_of!(TargetDefine, name_len) - 8usize];
+  ["Offset of field: TargetDefine::value"][::std::mem::offset_of!(TargetDefine, value) - 16usize];
+  ["Offset of field: TargetDefine::value_len"]
+    [::std::mem::offset_of!(TargetDefine, value_len) - 24usize];
+};
 #[doc = " The target of an entry an entry resolver adds. Whatever it leaves unset is filled in as for any\n entry: the output format from the entry's extension and its package.json `type`, the engines\n from the package.json, and the dist dir, public URL and optimization from the build's options.\n\n Initialize it as `TargetOptions target = {.size = sizeof(TargetOptions)};`, which zeroes the\n rest: a browser target with every default."]
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -929,10 +951,13 @@ pub struct TargetOptions {
   #[doc = " The targets of other environments the entry's code switches to, e.g. the browser target of a\n server entry's client components: an array of `environments_len` of them, each initialized as\n this one is, or NULL. What they leave unset is that of the target derived from this one, not\n filled in as for an entry. Their own `environments` must be NULL and `is_library` false, and\n they can't configure this target's environment, or another one twice."]
   pub environments: *const TargetOptions,
   pub environments_len: usize,
+  #[doc = " Global names and member paths (`__DEV__`, `process.env.API_URL`, `import.meta.env.API_URL`)\n the target's code has replaced by JavaScript expressions, given as source code (`true`,\n `\"1.2.3\"` with its quotes), like esbuild's `define`, when `PARCEL_TARGET_HAS_DEFINES` is set:\n an array of `defines_len`. Otherwise, none, or for the target of another environment, the\n entry's. Check `PARCEL_HAS_FIELD(target, defines_len)` before setting it."]
+  pub defines: *const TargetDefine,
+  pub defines_len: usize,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-  ["Size of TargetOptions"][::std::mem::size_of::<TargetOptions>() - 72usize];
+  ["Size of TargetOptions"][::std::mem::size_of::<TargetOptions>() - 88usize];
   ["Alignment of TargetOptions"][::std::mem::align_of::<TargetOptions>() - 8usize];
   ["Offset of field: TargetOptions::size"][::std::mem::offset_of!(TargetOptions, size) - 0usize];
   ["Offset of field: TargetOptions::environment"]
@@ -962,6 +987,10 @@ const _: () = {
     [::std::mem::offset_of!(TargetOptions, environments) - 56usize];
   ["Offset of field: TargetOptions::environments_len"]
     [::std::mem::offset_of!(TargetOptions, environments_len) - 64usize];
+  ["Offset of field: TargetOptions::defines"]
+    [::std::mem::offset_of!(TargetOptions, defines) - 72usize];
+  ["Offset of field: TargetOptions::defines_len"]
+    [::std::mem::offset_of!(TargetOptions, defines_len) - 80usize];
 };
 #[doc = " An entry passed to `parcel_entries_add()`.\n\n Initialize it as `EntryOptions entry = {.size = sizeof(EntryOptions)};`, and zero any padding\n if you fill it in some other way: Parcel rejects an entry that sets a field it doesn't know."]
 #[repr(C)]
