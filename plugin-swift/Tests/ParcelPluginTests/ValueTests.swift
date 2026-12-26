@@ -115,6 +115,15 @@ import Testing
     #expect(FileKind.file.rawValue == PARCEL_FILE_KIND_FILE.rawValue)
     #expect(FileKind.directory.rawValue == PARCEL_FILE_KIND_DIR.rawValue)
     #expect(FileKind.symlink.rawValue == PARCEL_FILE_KIND_SYMLINK.rawValue)
+
+    #expect(
+      TargetOptionFlags.outputFormat.rawValue == PARCEL_TARGET_HAS_OUTPUT_FORMAT.rawValue)
+    #expect(TargetOptionFlags.sourceType.rawValue == PARCEL_TARGET_HAS_SOURCE_TYPE.rawValue)
+    #expect(
+      TargetOptionFlags.shouldOptimize.rawValue == PARCEL_TARGET_HAS_SHOULD_OPTIMIZE.rawValue)
+    #expect(
+      TargetOptionFlags.includeNodeModules.rawValue
+        == PARCEL_TARGET_HAS_INCLUDE_NODE_MODULES.rawValue)
   }
 
   /// Raw values the SDK writes or switches on without a Swift type.

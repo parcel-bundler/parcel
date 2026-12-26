@@ -1,0 +1,24 @@
+[
+  {
+    "description": "a JS entry resolver must return an absolute target distDir",
+    "options": {"config": ".parcelrc"},
+    "input": "root.js",
+    "diagnostics": [
+      {
+        "origin": "./entry-resolver.mjs",
+        "message": "target.distDir must be an absolute path, got: dist"
+      }
+    ]
+  },
+  {
+    "description": "a JS entry resolver must return an absolute distDir for each environment",
+    "options": {"config": ".parcelrc"},
+    "input": "nested.js",
+    "diagnostics": [
+      {
+        "origin": "./entry-resolver.mjs",
+        "message": "target.environments.browser.distDir must be an absolute path, got: ./public"
+      }
+    ]
+  }
+]

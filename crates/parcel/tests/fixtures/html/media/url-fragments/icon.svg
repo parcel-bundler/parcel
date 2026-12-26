@@ -1,4 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg">
+  <circle id="a" cx="5" cy="5" r="4"/>
+  <rect id="b" width="8" height="8"/>
   <path id="shape" d="M0 0L10 10"/>
   <use href="external.svg#gradient"/>
   <rect fill="url(external.svg#gradient)" width="10" height="10"/>

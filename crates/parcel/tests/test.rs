@@ -313,7 +313,7 @@ fn run_test_with_options(fixture_dir: &Path, entries: Vec<String>, test: TestJso
       if !found.contains.is_empty() {
         let contents = output_fs.read_to_string(bundle.dist_path()).unwrap();
         for substring in &found.contains {
-          let substring = expand_bundle_urls(substring, &bundle_graph);
+          let substring = expand_bundle_urls(substring, &bundle_graph, bundle);
           assert!(
             contents.contains(&substring),
             "Bundle {:?} did not contain expected substring {:?}\n\nBundle contents: {}",
@@ -615,7 +615,7 @@ fn page_scripts(html: &str) -> Vec<PageScript<'_>> {
 /// Resolve {{bundle:asset-name}} to the emitted public URL, and {{bundleName:asset-name}} to the
 /// bundle's name relative to its dist dir (as client references list them), so fixtures can assert
 /// references without hard-coding generated bundle names.
-fn expand_bundle_urls(pattern: &str, graph: &BundleGraph) -> String {
+fn expand_bundle_urls(pattern: &str, graph: &BundleGraph, from: &parcel_core::Bundle) -> String {
   let mut result = String::new();
   let mut remaining = pattern;
   while let Some(start) = remaining.find("{{bundle") {
@@ -627,7 +627,7 @@ fn expand_bundle_urls(pattern: &str, graph: &BundleGraph) -> String {
     let (kind, name) = reference[..end]
       .split_once(':')
       .expect("Expected {{bundle:asset-name}} or {{bundleName:asset-name}}");
-    let matches: Vec<_> = graph
+    let mut matches: Vec<_> = graph
       .bundles
       .iter()
       .filter(|bundle| {
@@ -642,6 +642,15 @@ fn expand_bundle_urls(pattern: &str, graph: &BundleGraph) -> String {
         })
       })
       .collect();
+    // Multiple targets can produce bundles for the same source. Select the one
+    // referenced by the bundle whose contents we're checking.
+    if matches.len() > 1 {
+      matches.retain(|candidate| {
+        graph
+          .bundle_dependency_targets(from)
+          .any(|i| graph.bundles[i].id == candidate.id)
+      });
+    }
     assert_eq!(
       matches.len(),
       1,

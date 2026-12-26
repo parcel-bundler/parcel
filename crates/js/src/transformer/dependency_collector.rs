@@ -18,7 +18,7 @@ use swc_core::{
   quote,
 };
 
-use crate::transformer::{Config, fold_member_expr_skip_prop, react_target, utils::*};
+use crate::transformer::{Config, fold_member_expr_skip_prop, utils::*};
 use parcel_core::{
   BundleBehavior, Dependency, DependencyFlags, DependencyResolution, Environment, ExportsCondition,
   ImportType, OutputFormat, Priority, SourceUrl, SpecifierType, Target,
@@ -227,25 +227,26 @@ impl Config {
           OutputFormat::Global
         };
 
-        Arc::new(Target {
-          environment: Environment::WebWorker,
-          source_type,
-          output_format,
-          ..(**target).clone()
-        })
+        let mut target = target.with_environment(Environment::WebWorker);
+        let target_mut = Arc::make_mut(&mut target);
+        target_mut.source_type = source_type;
+        target_mut.output_format = output_format;
+        target
       }
-      DependencyKind::ServiceWorker => Arc::new(Target {
-        environment: Environment::ServiceWorker,
-        source_type,
-        output_format: OutputFormat::Global,
-        ..(**target).clone()
-      }),
-      DependencyKind::Worklet => Arc::new(Target {
-        environment: Environment::Worklet,
-        source_type: SourceType::Module,
-        output_format: OutputFormat::Esmodule,
-        ..(**target).clone()
-      }),
+      DependencyKind::ServiceWorker => {
+        let mut target = target.with_environment(Environment::ServiceWorker);
+        let target_mut = Arc::make_mut(&mut target);
+        target_mut.source_type = source_type;
+        target_mut.output_format = OutputFormat::Global;
+        target
+      }
+      DependencyKind::Worklet => {
+        let mut target = target.with_environment(Environment::Worklet);
+        let target_mut = Arc::make_mut(&mut target);
+        target_mut.source_type = SourceType::Module;
+        target_mut.output_format = OutputFormat::Esmodule;
+        target
+      }
       DependencyKind::DynamicImport if target.source_type != SourceType::Module => {
         Arc::new(Target {
           source_type: SourceType::Module,
@@ -443,9 +444,6 @@ impl<'a> DependencyCollector<'a> {
         dependency.target = self
           .config
           .dependency_target(&DependencyKind::Worklet, SourceType::Module);
-      }
-      Some(environment @ (Environment::ReactServer | Environment::ReactClient)) => {
-        dependency.target = react_target(&self.config.target, environment)
       }
       Some(Environment::WebWorker) => {
         dependency.target = self

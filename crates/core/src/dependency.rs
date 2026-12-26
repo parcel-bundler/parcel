@@ -12,8 +12,7 @@ use crate::{SourceLocation, impl_bitflags_serde};
 use bitflags::bitflags;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone)]
 pub struct Dependency {
   pub specifier: Box<str>,
   /// How the specifier is interpreted during resolution.
@@ -29,12 +28,9 @@ pub struct Dependency {
   /// other imports of the same group, as in `Promise.all([import('a'), import('b')])`:
   /// one loading event. Targets only ever reached this way, from the same
   /// groups, become one loading root. Zero for every other dependency.
-  #[serde(default)]
   pub concurrent_group: u32,
   pub target: Arc<Target>,
-  #[serde(default)]
   pub loc: Option<SourceLocation>,
-  #[serde(default)]
   pub placeholder: Option<Box<str>>,
   pub resolve_from: Option<SourceUrl>,
   pub range: Option<Box<str>>,
@@ -314,7 +310,7 @@ impl TryFrom<&str> for ExportsCondition {
   }
 }
 
-#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub enum DependencyResolution {
   #[default]
   None,
@@ -327,7 +323,7 @@ pub enum DependencyResolution {
   Generate(ModuleGenerator),
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone)]
 pub struct AssetRequest {
   pub loc: SourceLocation,
   pub ty: AssetType,
@@ -344,7 +340,6 @@ pub struct AssetRequest {
   pub unique_key: Option<Arc<str>>,
   /// Tags for the asset, set by the resolver that generated it. Like `side_effects`, carried to
   /// the asset rather than part of the request's identity.
-  #[serde(skip_serializing_if = "AssetTags::is_empty")]
   pub tags: AssetTags,
 }
 
@@ -367,6 +362,9 @@ impl Eq for AssetRequest {}
 /// requests with the same key refer to the same logical asset (and asset graph node); a
 /// difference between them means that asset needs re-transformation, not that a separate
 /// asset exists.
+///
+/// Keep the full target until transformation. A plugin can compile any input to code that
+/// switches environments. The resulting assets can still share an [`crate::AssetKey`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AssetRequestKey {
   pub loc: SourceLocation,

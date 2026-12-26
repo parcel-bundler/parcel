@@ -1,0 +1,17 @@
+{
+  "exports": {
+    "source": "./server.js",
+    "node": {
+      "import": "./dist/server.mjs",
+      "require": "./dist/server.cjs"
+    }
+  },
+  "targets": {
+    "node": {
+      "environments": {"browser": {"distDir": "./public"}}
+    },
+    "require": {
+      "environments": {"browser": {"distDir": "./legacy", "outputFormat": "commonjs"}}
+    }
+  }
+}

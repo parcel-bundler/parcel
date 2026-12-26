@@ -51,6 +51,7 @@ impl Transformer for ImageTransformer {
     mut asset: Asset,
     ctx: &parcel_core::PluginContext,
   ) -> Result<Asset, DiagnosticList> {
+    asset.target = asset.target.for_static();
     asset.bundle_behavior = BundleBehavior::Isolated;
 
     let mut width: Option<u32> = None;

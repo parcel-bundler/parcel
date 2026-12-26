@@ -37,6 +37,9 @@ pub type DiagnosticsRef = u64;
 /// `DiagnosticsRef` is expected, and reported as they were by setting
 /// `DiagnosticOptions.diagnostics` to it. Parcel frees it when the call returns.
 pub type Diagnostics = u64;
+/// Opaque handle to the entries an entry resolver adds with `parcel_entries_add()`. Passed in
+/// `ResolveEntryArgs`, and valid until `parcel_plugin_resolve_entry()` returns.
+pub type Entries = u64;
 /// Index of an asset within the bundle graph.
 pub type AssetIndex = u32;
 /// Index of a bundle within the bundle graph.

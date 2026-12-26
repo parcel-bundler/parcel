@@ -1,8 +1,9 @@
 use std::{fmt::Write, path::Path};
 
 use parcel_plugin::{
-  Asset, BundleGraph, Dependency, Diagnostic, GenerateDependency, GeneratedCode, GeneratedModule,
-  LinkDependency, Options, Plugin, ResolveResult, Tag, register_plugin, tag,
+  Asset, BundleGraph, Dependency, Diagnostic, Engines, EntryOptions, Environment, FileKind,
+  GenerateDependency, GeneratedCode, GeneratedModule, LinkDependency, Options, OutputFormat,
+  Plugin, ResolveResult, Tag, TargetOptions, Version, register_plugin, tag,
 };
 
 /// The module listing every page's URL and every server module, which only the complete bundle
@@ -22,6 +23,9 @@ static SERVER_MODULE: Tag = tag!("server-module");
 ///
 /// As a resolver, it resolves `virtual:pages` as generated, and generates it: the URLs
 /// of the bundles of every page, and the names of the server modules.
+///
+/// As an entry resolver, it resolves the project directory to the app's client entry, and a server
+/// entry, which it generates when the project doesn't have its own `server.js`.
 struct ServerFunctionLinker;
 
 /// Whether the module at `path` is a page: it's in a `pages` directory.
@@ -43,6 +47,36 @@ impl Plugin for ServerFunctionLinker {
       asset.add_tag(SERVER_MODULE);
     }
     Ok(())
+  }
+
+  fn resolve_entry(
+    &self,
+    path: &Path,
+    options: &Options,
+  ) -> Result<Option<Vec<EntryOptions>>, Diagnostic> {
+    // Through Parcel, so the checks are tracked: creating `server.js` resolves the entries again.
+    if !options.file_kind(path).contains(FileKind::DIR) {
+      return Ok(None);
+    }
+    let client = EntryOptions::file(path.join("src/app.js"))
+      .target(TargetOptions::new(Environment::Browser).public_url("/static/"));
+    let mut node = Engines::default();
+    node.node = Some(Version {
+      major: 18,
+      minor: 0,
+    });
+    let mut server = EntryOptions::file(path.join("server.js")).target(
+      TargetOptions::new(Environment::Node)
+        .output_format(OutputFormat::Commonjs)
+        .engines(node),
+    );
+    if !options
+      .file_kind(path.join("server.js"))
+      .contains(FileKind::FILE)
+    {
+      server = server.code("module.exports = 'generated server';\n");
+    }
+    Ok(Some(vec![client, server]))
   }
 
   fn resolve(

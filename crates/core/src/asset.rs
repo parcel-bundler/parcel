@@ -12,11 +12,9 @@ use crate::{
   Target, impl_bitflags_serde,
 };
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone)]
 pub struct Asset {
   pub loc: SourceLocation,
-  #[serde(rename = "type")]
   pub ty: AssetType,
   pub content: Arc<dyn Content>,
   pub target: Arc<Target>,
@@ -28,7 +26,6 @@ pub struct Asset {
   pub symbols: AssetSymbols,
   /// Markers plugins put on the asset, e.g. that a module registers server functions, for a
   /// linker to find in the bundle graph.
-  #[serde(skip_serializing_if = "AssetTags::is_empty")]
   pub tags: AssetTags,
 }
 
@@ -101,7 +98,7 @@ impl AssetTags {
   }
 }
 
-#[derive(PartialEq, Eq, Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AssetKey {
   pub loc: SourceLocation,
   pub ty: AssetType,
@@ -382,13 +379,6 @@ impl AssetType {
       AssetType::Avif => "image/avif",
       AssetType::Other(_) => "application/octet-stream",
     }
-  }
-
-  pub fn is_js(&self) -> bool {
-    use AssetType::*;
-    // SVG is included because it can be compiled to a React component (JSX),
-    // in which case its output format matters for dep propagation.
-    matches!(self, Js | Jsx | Ts | Tsx | Mdx | Json | Toml | Yaml | Svg)
   }
 
   pub fn is_binary(&self) -> bool {

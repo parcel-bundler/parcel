@@ -5,8 +5,8 @@ use rayon::prelude::*;
 use crate::{
   Asset, AssetFlags, AssetNodeIndex, AssetRequest, AssetSymbols, AssetType, Dependency,
   DependencyFlags, DependencyResolution, Diagnostic, DiagnosticList, FileContent, FileSystem,
-  Invalidations, ParcelOptions, PathId, Pipeline, PluginContext, SourceUrl, Target,
-  TrackingFileSystem, config::ParcelConfig,
+  Invalidations, ParcelOptions, PathId, Pipeline, PluginContext, SourceUrl, TrackingFileSystem,
+  config::ParcelConfig,
 };
 use path_slash::PathBufExt;
 
@@ -118,7 +118,6 @@ impl TransformRequest {
       let ctx = PluginContext::new(&self.options, &fs)
         .with_resolvers(&self.config.resolvers, &self.config.transformers);
       let mut asset = transform(asset, transformer_pipeline, &ctx)?;
-      asset.target = Target::normalize(&asset.target, &asset.ty);
 
       let resolve = |dep: &mut Dependency| -> Result<(), DiagnosticList> {
         if dep.resolution == DependencyResolution::None {
@@ -169,7 +168,9 @@ fn transform(
   let requested_pipeline = asset.pipeline.clone();
   let mut input = asset;
 
+  let mut transformed = false;
   while let Some(plugin) = pipeline.next() {
+    transformed = true;
     let ty: AssetType = input.ty.clone();
     let url = input.loc.url.clone();
     // Errors that don't say which file they're in (e.g. from `?` on a parser error) are
@@ -183,6 +184,11 @@ fn transform(
     }
 
     input = result;
+  }
+
+  // Files with no transformers are copied as static resources.
+  if !transformed {
+    input.target = input.target.for_static();
   }
 
   // A type change falls back to the default pipeline when the named one has no transformers for

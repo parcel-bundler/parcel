@@ -4,9 +4,10 @@ use std::{
 };
 
 use parcel_core::{
-  AssetType, CodeFrame, CodeHighlight, Diagnostic, DiagnosticList, DiagnosticSeverity, FileKind,
-  FileSystem, JsonSourceLocationType, Linker, Namer, Optimizer, ParcelConfig, ParcelOptions,
-  PathId, PluginFactory, Reporter, SourceUrl, Transformer, json_source_location,
+  AssetType, BundleBehavior, CodeFrame, CodeHighlight, Diagnostic, DiagnosticList,
+  DiagnosticSeverity, FileKind, FileSystem, JsonSourceLocationType, Linker, Namer, Optimizer,
+  ParcelConfig, ParcelOptions, PathId, PluginFactory, Reporter, SourceUrl, Transformer,
+  json_source_location,
 };
 use parcel_css::{CssTransformer, StyleAttrTransformer};
 use parcel_html::{
@@ -24,10 +25,9 @@ use parcel_tailwind::TailwindTransformer;
 
 use crate::{
   bundler::DefaultBundler, data_url::DataUrlOptimizer, glob_resolver::GlobResolver,
-  inline::InlineTransformer, json::JsonTransformer, jsonld::JsonLdTransformer,
-  library_bundler::LibraryBundler, namer::DefaultNamer, raw::RawTransformer,
-  resolver::DefaultResolver, toml::TomlTransformer, webmanifest::WebManifestTransformer,
-  yaml::YamlTransformer,
+  json::JsonTransformer, jsonld::JsonLdTransformer, library_bundler::LibraryBundler,
+  namer::DefaultNamer, raw::RawTransformer, resolver::DefaultResolver, toml::TomlTransformer,
+  webmanifest::WebManifestTransformer, yaml::YamlTransformer,
 };
 
 /// The version of Parcel that plugins' `engines.parcel` ranges are checked against.
@@ -61,6 +61,21 @@ impl DefaultPluginFactory {
 }
 
 impl PluginFactory for DefaultPluginFactory {
+  fn entry_resolver(
+    &self,
+    name: &str,
+    config: Option<serde_json::Value>,
+    from: PathId,
+  ) -> Result<Arc<dyn parcel_core::EntryResolver>, DiagnosticList> {
+    Ok(match name {
+      "@parcel/entry-resolver-default" => Arc::new(parcel_core::DefaultEntryResolver),
+      _ => match self.resolve_plugin(PluginKind::EntryResolver, name, from, config)? {
+        ResolvedPlugin::Native(plugin) => plugin,
+        ResolvedPlugin::Js(plugin) => plugin,
+      },
+    })
+  }
+
   fn transformer(
     &self,
     name: &str,
@@ -103,8 +118,8 @@ impl PluginFactory for DefaultPluginFactory {
       "@parcel/transformer-toml" => Arc::new(TomlTransformer {}),
       "@parcel/transformer-yaml" => Arc::new(YamlTransformer {}),
       "@parcel/transformer-tailwind" => Arc::new(TailwindTransformer {}),
-      "@parcel/transformer-inline" => Arc::new(InlineTransformer {}),
-      "@parcel/transformer-raw" => Arc::new(RawTransformer {}),
+      "@parcel/transformer-inline" => Arc::new(RawTransformer(BundleBehavior::Inline)),
+      "@parcel/transformer-raw" => Arc::new(RawTransformer(BundleBehavior::Isolated)),
       "@parcel/transformer-markdown" => Arc::new(MarkdownTransformer::new(config, from)?),
       _ => match self.resolve_plugin(PluginKind::Transformer, name, from, config)? {
         ResolvedPlugin::Native(plugin) => plugin,

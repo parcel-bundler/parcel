@@ -1,0 +1,14 @@
+{
+  "private": true,
+  "targets": {
+    "one": {
+      "context": "node",
+      "distDir": "dist/one",
+      "environments": {"browser": {"distDir": "dist/two"}}
+    },
+    "two": {
+      "context": "node",
+      "distDir": "dist/two"
+    }
+  }
+}

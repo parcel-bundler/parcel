@@ -1,5 +1,5 @@
 // Package parcel provides an idiomatic Go API for building Parcel transformer,
-// resolver, namer, optimizer, reporter, and linker plugins. Plugins
+// resolver, namer, optimizer, reporter, linker, and entry resolver plugins. Plugins
 // import this package, register a plugin with [RegisterPlugin], and export the compiled shared library:
 //
 //	go build -buildmode=c-shared -o plugin.dylib .
@@ -43,7 +43,7 @@ import (
 )
 
 // A plugin is any value implementing one or more of [Transformer], [Resolver],
-// [Namer], [Optimizer], the linker interfaces ([Linker],
+// [Namer], [Optimizer], [EntryResolver], the linker interfaces ([Linker],
 // [ModuleGenerator] and [EntryLinker]) and the reporter interfaces
 // ([BuildStartReporter], [BuildSuccessReporter], [BuildFailureReporter] and
 // [LogReporter]), returned by the factory passed to [RegisterPlugin]. Parcel calls the method for the role its .parcelrc entry
@@ -150,7 +150,7 @@ var pluginFactory func(config *Config, options *Options) (any, error)
 // RegisterPlugin sets the factory Parcel calls for each .parcelrc entry naming
 // the plugin, with that entry's config. The factory returns the plugin: a value
 // implementing at least one of [Transformer], [Resolver], [Namer], [Optimizer],
-// and the linker and reporter interfaces.
+// [EntryResolver], and the linker and reporter interfaces.
 //
 // Files the factory reads through options, such as with [Options.ReadFile], are
 // tracked: when one changes, Parcel starts over and calls the factory again, so
@@ -182,7 +182,7 @@ func pluginAs[T any](state unsafe.Pointer, method string) (T, error) {
 // hasRole reports whether plugin implements any role Parcel can call it in.
 func hasRole(plugin any) bool {
 	switch plugin.(type) {
-	case Transformer, Resolver, Namer, Optimizer:
+	case Transformer, Resolver, Namer, Optimizer, EntryResolver:
 		return true
 	}
 	return isLinker(plugin) || isReporter(plugin)
@@ -241,7 +241,7 @@ func parcel_plugin_init2(args *C.InitArgs, outState *unsafe.Pointer, diag *C.Dia
 	}
 	plugin, err := pluginFactory(config, &Options{ptr: args.options})
 	if err == nil && !hasRole(plugin) {
-		err = fmt.Errorf("the plugin factory returned %T, which implements none of Transformer, Resolver, Namer, Optimizer, and the linker and reporter interfaces", plugin)
+		err = fmt.Errorf("the plugin factory returned %T, which implements none of Transformer, Resolver, Namer, Optimizer, EntryResolver, and the linker and reporter interfaces", plugin)
 	}
 	if err != nil {
 		writeDiagnostic(diag, err)
@@ -547,12 +547,7 @@ func writeDiagnosticWithList(raw *C.DiagnosticOptions, err error, list func() C.
 func (d *Diagnostic) buildInList(list C.Diagnostics, message string) bool {
 	var pinner runtime.Pinner
 	defer pinner.Unpin()
-	borrow := func(s string) (*C.uint8_t, C.uintptr_t) {
-		if len(s) > 0 {
-			pinner.Pin(unsafe.StringData(s))
-		}
-		return stringPtr(s), C.uintptr_t(len(s))
-	}
+	borrow := func(s string) (*C.uint8_t, C.uintptr_t) { return borrowString(&pinner, s) }
 
 	var entry C.DiagnosticEntryOptions
 	entry.size = C.sizeof_DiagnosticEntryOptions
@@ -929,11 +924,7 @@ func (a *Asset) Resolve(dep DependencyOptions, from string) (ResolveResult, erro
 // unpinned pointer into the Go heap.
 func (dep *DependencyOptions) writeRaw(raw *C.DependencyOptions, pinner *runtime.Pinner) {
 	raw.size = C.sizeof_DependencyOptions
-	if len(dep.Specifier) > 0 {
-		pinner.Pin(unsafe.StringData(dep.Specifier))
-	}
-	raw.specifier = stringPtr(dep.Specifier)
-	raw.specifier_len = C.uintptr_t(len(dep.Specifier))
+	raw.specifier, raw.specifier_len = borrowString(pinner, dep.Specifier)
 	raw.specifier_type = C.SpecifierType(dep.SpecifierType)
 	raw.priority = C.Priority(dep.Priority)
 	raw.bundle_behavior = C.BundleBehavior(dep.BundleBehavior)
@@ -1500,7 +1491,7 @@ type DependencyOptions struct {
 	// Environment is the environment the dependency is resolved and built in, as
 	// with the `with {env: '...'}` import attribute, or nil for the asset's. With
 	// ImportTypeNone, this includes code in another environment's build without the
-	// asset loading it.
+	// asset loading it. Set it with [Ptr].
 	Environment *Environment
 }
 
@@ -1812,6 +1803,31 @@ func (o *Options) Mode() BuildMode {
 	return BuildMode(takeBufferString(&buf))
 }
 
+// DistDir returns the absolute path of the build's dist directory, which an
+// entry's target defaults to, and false when it wasn't given one. Targets then
+// default to dist in the project root.
+func (o *Options) DistDir() (string, bool) {
+	var buf C.Buffer
+	C.parcel_options_get_dist_dir(&buf, o.ptr)
+	if buf.data == nil {
+		return "", false
+	}
+	return takeBufferString(&buf), true
+}
+
+// PublicURL returns the build's public URL, which an entry's target defaults to.
+func (o *Options) PublicURL() string {
+	var buf C.Buffer
+	C.parcel_options_get_public_url(&buf, o.ptr)
+	return takeBufferString(&buf)
+}
+
+// ShouldOptimize reports whether the build optimizes its output, which an entry's
+// target defaults to.
+func (o *Options) ShouldOptimize() bool {
+	return bool(C.parcel_options_get_should_optimize(o.ptr))
+}
+
 // HMR reports whether hot module replacement is enabled for the build.
 func (o *Options) HMR() bool {
 	return bool(C.parcel_options_get_hmr(o.ptr))
@@ -1870,8 +1886,9 @@ const (
 //
 // Read files through this rather than the os package: Parcel records the path,
 // so a change to the file re-runs the transform that read it, and a file that was
-// missing re-runs it when created. Only available while transforming or
-// resolving. A missing file returns an error matching [fs.ErrNotExist].
+// missing re-runs it when created. Only available to plugin factories, and
+// transformers, resolvers and entry resolvers. A missing file returns an error
+// matching [fs.ErrNotExist].
 func (o *Options) ReadFile(path string) ([]byte, error) {
 	var buf C.Buffer
 	status := C.parcel_fs_read_file(&buf, o.ptr, stringPtr(path), C.uintptr_t(len(path)))

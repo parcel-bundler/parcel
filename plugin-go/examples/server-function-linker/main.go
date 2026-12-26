@@ -1,5 +1,5 @@
-// server-function-linker is a Parcel plugin written in Go that plays several
-// roles at once:
+// server-function-linker is a Parcel plugin written in Go that plays every role a
+// framework needs:
 //
 //   - As a transformer (configured for *.server.js), it tags each module as a
 //     server module.
@@ -10,6 +10,9 @@
 //   - As a resolver, it resolves virtual:pages as generated, and generates it:
 //     the URLs of the bundles of every page, and the names of the server
 //     modules.
+//   - As an entry resolver, it resolves the project directory to the app's client
+//     entry, and a server entry, which it generates when the project doesn't have
+//     its own server.js.
 //
 // Build with:
 //
@@ -40,6 +43,7 @@ type ServerFunctionLinker struct{}
 var _ interface {
 	parcel.Transformer
 	parcel.Resolver
+	parcel.EntryResolver
 	parcel.Linker
 	parcel.ModuleGenerator
 } = (*ServerFunctionLinker)(nil)
@@ -49,6 +53,33 @@ func (*ServerFunctionLinker) Transform(asset *parcel.Asset, _ *parcel.Options) e
 		asset.AddTag(serverModule)
 	}
 	return nil
+}
+
+func (*ServerFunctionLinker) ResolveEntry(path string, options *parcel.Options) ([]parcel.EntryOptions, error) {
+	// Through Parcel, so the checks are tracked: creating server.js resolves the
+	// entries again.
+	if options.FileKind(path)&parcel.FileKindDir == 0 {
+		return nil, nil
+	}
+	client := parcel.EntryOptions{
+		FilePath: filepath.Join(path, "src/app.js"),
+		Target: parcel.TargetOptions{
+			Environment: parcel.EnvironmentBrowser,
+			PublicURL:   parcel.Ptr("/static/"),
+		},
+	}
+	server := parcel.EntryOptions{
+		FilePath: filepath.Join(path, "server.js"),
+		Target: parcel.TargetOptions{
+			Environment:  parcel.EnvironmentNode,
+			OutputFormat: parcel.Ptr(parcel.OutputFormatCommonJS),
+			Engines:      &parcel.Engines{Node: parcel.Version{Major: 18}},
+		},
+	}
+	if options.FileKind(server.FilePath)&parcel.FileKindFile == 0 {
+		server.Code = parcel.Ptr("module.exports = 'generated server';\n")
+	}
+	return []parcel.EntryOptions{client, server}, nil
 }
 
 func (*ServerFunctionLinker) Resolve(_ *parcel.Dependency, specifier, _ string, _ *parcel.Options) (parcel.ResolveResult, error) {

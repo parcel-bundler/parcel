@@ -183,6 +183,38 @@ public enum PluginExports<P: Plugin> {
     return nil
   }
 
+  // ── Resolve entry ────────────────────────────────────────────────────────
+
+  public static func resolveEntry(
+    _ path: UnsafePointer<UInt8>?,
+    _ pathLength: Int,
+    _ options: UInt64,
+    _ entries: UInt64,
+    _ state: UnsafeMutableRawPointer?,
+    _ diagnostic: UnsafeMutableRawPointer?
+  ) -> Bool {
+    guard let resolver = role(state, diagnostic, \.entryResolver, "an entry resolver") else {
+      return false
+    }
+    let path = decodeString(path, pathLength)
+    let scope = CallScope("resolveEntry")
+    defer { scope.close() }
+
+    let result = runOnHostThread {
+      try await resolver.resolveEntry(path, options: Options(raw: options, scope: scope))
+    }
+    do {
+      guard let resolved = try result.get() else { return false }
+      for entry in resolved {
+        try entry.add(to: entries)
+      }
+      return true
+    } catch {
+      reportError(error, to: diagnostic)
+      return false
+    }
+  }
+
   // ── Link ─────────────────────────────────────────────────────────────────
 
   public static func link(
@@ -467,6 +499,7 @@ public enum PluginExports<P: Plugin> {
     switch description {
     case "a transformer": "Transformer"
     case "a resolver": "Resolver"
+    case "an entry resolver": "EntryResolver"
     case "a namer": "Namer"
     case "a linker": "Linker"
     case "an optimizer": "Optimizer"
@@ -480,6 +513,7 @@ final class PluginState: Sendable {
   let typeName: String
   let transformer: (any Transformer)?
   let resolver: (any Resolver)?
+  let entryResolver: (any EntryResolver)?
   let namer: (any Namer)?
   let linker: (any Linker)?
   let optimizer: (any Optimizer)?
@@ -489,6 +523,7 @@ final class PluginState: Sendable {
     typeName = String(describing: type(of: plugin))
     transformer = plugin as? any Transformer
     resolver = plugin as? any Resolver
+    entryResolver = plugin as? any EntryResolver
     namer = plugin as? any Namer
     linker = plugin as? any Linker
     optimizer = plugin as? any Optimizer

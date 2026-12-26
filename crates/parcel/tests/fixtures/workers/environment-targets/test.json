@@ -1,0 +1,32 @@
+{
+  "description": "workers and worklets use the output directories configured for their environments",
+  "input": "index.js",
+  "options": {"mode": "production"},
+  "bundles": [
+    {
+      "assets": ["index.js"],
+      "environment": "browser",
+      "distDir": "dist/app",
+      "contains": ["{{bundleName:worker.js}}", "{{bundleName:service.js}}", "{{bundleName:paint.js}}"]
+    },
+    {
+      "assets": ["worker.js"],
+      "environment": "web-worker",
+      "distDir": "dist/workers",
+      "outputFormat": "global"
+    },
+    {
+      "assets": ["service.js"],
+      "environment": "service-worker",
+      "distDir": "dist/service-workers",
+      "outputFormat": "global",
+      "name": "service.js"
+    },
+    {
+      "assets": ["paint.js"],
+      "environment": "worklet",
+      "distDir": "dist/worklets",
+      "outputFormat": "esmodule"
+    }
+  ]
+}

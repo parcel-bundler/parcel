@@ -21,7 +21,6 @@ mod cert;
 mod data_url;
 mod glob_resolver;
 mod http;
-mod inline;
 mod json;
 mod json_urls;
 mod jsonld;

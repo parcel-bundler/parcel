@@ -1,0 +1,10 @@
+{
+  "description": "library exports inherit environment targets and can override them in nested conditions",
+  "input": ".",
+  "bundles": [
+    {"name": "server.mjs", "assets": ["server.js"], "environment": "node", "contains": ["../public/{{bundleName:client.js}}"]},
+    {"name": "server.cjs", "assets": ["server.js"], "environment": "node", "contains": ["../legacy/{{bundleName:client.js}}"]},
+    {"assets": ["client.js"], "environment": "browser", "distDir": "public", "outputFormat": "esmodule"},
+    {"assets": ["client.js"], "environment": "browser", "distDir": "legacy", "outputFormat": "commonjs"}
+  ]
+}

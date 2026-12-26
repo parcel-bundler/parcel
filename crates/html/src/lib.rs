@@ -67,13 +67,11 @@ pub struct TransformOptions<'a> {
   pub macro_imports: Vec<(String, String)>,
 }
 
-#[derive(Serialize)]
 pub struct TransformResult {
   pub dependencies: Vec<Dependency>,
   /// Symbols imported through `dependencies`, indexed from the first, and exported by SVG
   /// documents.
   pub symbols: AssetSymbols,
-  #[serde(with = "serde_bytes")]
   pub code: Vec<u8>,
   pub assets: Vec<Asset>,
   pub errors: Vec<Diagnostic>,
@@ -659,7 +657,7 @@ impl Transformer for HtmlTransformer {
     mut asset: Asset,
     ctx: &parcel_core::PluginContext,
   ) -> Result<Asset, DiagnosticList> {
-    asset.target = Target::normalize(&asset.target, &asset.ty);
+    asset.target = asset.target.for_document();
     let code = asset.content.read()?;
     let res = transform_html(TransformOptions {
       code,
@@ -1077,7 +1075,7 @@ impl Transformer for SvgTransformer {
     mut asset: Asset,
     ctx: &parcel_core::PluginContext,
   ) -> Result<Asset, DiagnosticList> {
-    asset.target = Target::normalize(&asset.target, &asset.ty);
+    asset.target = asset.target.for_document();
     let code = asset.content.read()?;
     let res = transform_svg(TransformOptions {
       code,

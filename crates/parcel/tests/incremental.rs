@@ -2282,6 +2282,36 @@ fn invalid_package_json_recovery() {
 // ---------------------------------------------------------------------------
 
 #[test]
+fn entry_resolver_reads_its_entry() {
+  let mut t = IncrementalTest::new(&[
+    (
+      "/project/.parcelrc",
+      r#"{"extends":"@parcel/config-default","entryResolvers":["./entry.cjs","..."]}"#,
+    ),
+    (
+      "/project/entry.cjs",
+      r#"const fs = require('fs');
+module.exports = {[Symbol.for('parcel.plugin.v3.entryResolver')]: {
+  resolve({path: filePath, options}) {
+    const code = fs.readFileSync(filePath, 'utf8');
+    const name = code.includes('use server') ? 'server.js' : 'client.js';
+    return [{filePath, distEntry: options.projectRoot + '/dist/' + name}];
+  }
+}};"#,
+    ),
+    ("/project/index.js", "console.log('client');"),
+  ]);
+  assert_eq!(t.find_output_ext("js"), "/project/dist/client.js");
+
+  // Changing the entry must also rerun the resolver and remove its previous output.
+  t.change(
+    &[("/project/index.js", "'use server'; console.log('server');")],
+    &[],
+  );
+  assert_eq!(t.find_output_ext("js"), "/project/dist/server.js");
+}
+
+#[test]
 fn delete_glob_matched_entry() {
   // Deleting a file matched by an entry glob removes that entry from the build entirely
   // (a config-level change), deleting its stale output.

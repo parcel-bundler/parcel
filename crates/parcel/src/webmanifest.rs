@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use parcel_core::{
   Asset, AssetType, CodeFrame, CodeHighlight, Diagnostic, DiagnosticList, Location, SourceLocation,
-  Target, Transformer,
+  Transformer,
 };
 use serde_json::Value;
 
@@ -41,7 +41,7 @@ impl Transformer for WebManifestTransformer {
     }
 
     asset.ty = AssetType::from_extension("webmanifest");
-    asset.target = Target::normalize(&asset.target, &asset.ty);
+    asset.target = asset.target.for_document();
     let mut content = JsonUrlContent {
       json,
       urls: Vec::new(),
