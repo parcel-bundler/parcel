@@ -5,13 +5,13 @@ use std::{path::Path, sync::Mutex};
 
 use parcel_core::{
   Browsers as CoreBrowsers, BufferContent, Engines as CoreEngines, Entry as CoreEntry,
-  IncludeNodeModules, ParcelOptions, PathId, SourceUrl, TargetOptions as CoreTargetOptions,
-  Version as CoreVersion,
+  IncludeNodeModules, OutputFile, ParcelOptions, PathId, SourceUrl,
+  TargetOptions as CoreTargetOptions, Version as CoreVersion,
 };
 
 use crate::{
   CustomCondition, Engines, Entries, Environment, EnvironmentFFI, ExportsConditionsFFI,
-  OutputFormat, SourceType,
+  OutputFormat, Outputs, SourceType,
   extensible::{read_extensible, unknown_fields_are_zero},
   plugin_bytes, plugin_str, read_conditions,
 };
@@ -160,6 +160,19 @@ impl<'a> EntriesContext<'a> {
 
   pub fn handle(&self) -> Entries {
     self as *const EntriesContext as Entries
+  }
+}
+
+/// What an [`Outputs`] handle points to: the files an entry resolver generated during the call.
+/// cbindgen:ignore
+#[derive(Default)]
+pub(crate) struct OutputsContext {
+  pub outputs: Mutex<Vec<OutputFile>>,
+}
+
+impl OutputsContext {
+  pub fn handle(&self) -> Outputs {
+    self as *const OutputsContext as Outputs
   }
 }
 
@@ -372,5 +385,33 @@ pub extern "C" fn parcel_entries_add(entries: Entries, entry: *const EntryOption
     return false;
   };
   context.entries.lock().unwrap().push(entry);
+  true
+}
+
+/// Adds a file generated from the finished build, which Parcel writes to `path` (an absolute path,
+/// not NUL-terminated) with `contents` copied. Only available during
+/// `parcel_plugin_generate_outputs()`.
+///
+/// Returns false, adding nothing, when `path` is missing, not valid UTF-8 or not absolute.
+pub extern "C" fn parcel_outputs_add(
+  outputs: Outputs,
+  path: *const u8,
+  path_len: usize,
+  contents: *const u8,
+  contents_len: usize,
+) -> bool {
+  if outputs == 0 || path.is_null() {
+    return false;
+  }
+  let context = unsafe { &*(outputs as *const OutputsContext) };
+  let Some(path) = (unsafe { absolute_path(path, path_len) }) else {
+    return false;
+  };
+  let contents = unsafe { plugin_bytes(contents, contents_len) }.to_vec();
+  context
+    .outputs
+    .lock()
+    .unwrap()
+    .push(OutputFile { path, contents });
   true
 }

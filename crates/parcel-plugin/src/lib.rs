@@ -28,7 +28,7 @@
 //! The macro generates every ABI symbol: `parcel_plugin_init2` (calls
 //! `MyPlugin::new`), `parcel_plugin_deinit` (drops the boxed value),
 //! `parcel_plugin_transform`, `parcel_plugin_resolve`, `parcel_plugin_load`,
-//! `parcel_plugin_resolve_entry`, `parcel_plugin_name`,
+//! `parcel_plugin_resolve_entry`, `parcel_plugin_generate_outputs`, `parcel_plugin_name`,
 //! `parcel_plugin_optimize`, `parcel_plugin_report`, `parcel_plugin_link`,
 //! `parcel_plugin_link_entry`, and `parcel_plugin_generate`. Override only the methods you need; the default
 //! implementations return an error so misconfiguration is visible immediately,
@@ -476,7 +476,7 @@ pub use ffi::AssetFlags;
 /// Bitfield describing bundle state.
 pub use ffi::BundleFlags;
 
-pub use entries::{EntryOptions, TargetOptions};
+pub use entries::{EntryOptions, OutputFile, TargetOptions};
 pub use link::{GenerateDependency, GeneratedCode, GeneratedModule, LinkDependency};
 pub use tag::Tag;
 
@@ -2822,6 +2822,22 @@ pub trait Plugin: Sized + Send + Sync {
     Ok(None)
   }
 
+  /// Generates files from the finished build for the entry at `path`, which
+  /// [`resolve_entry`](Self::resolve_entry) resolved, e.g. a deployment platform's configuration
+  /// naming the server's modules and the browser's assets. Called once per build, after every bundle is
+  /// written, so bundle names are final. Parcel writes the files, skipping those whose contents
+  /// didn't change, and deletes those a later build no longer generates. Files read through
+  /// `options` are tracked: a change to one generates the files again. Override when acting as an
+  /// entry resolver.
+  fn generate_outputs(
+    &self,
+    _path: &Path,
+    _bundle_graph: &BundleGraph,
+    _options: &Options,
+  ) -> Result<Vec<OutputFile>, Diagnostic> {
+    Ok(Vec::new())
+  }
+
   /// Called for each bundle that needs a name. Return a path relative to the
   /// bundle target's dist directory, or `None` to continue to the next namer.
   fn name(
@@ -2915,7 +2931,7 @@ pub trait Plugin: Sized + Send + Sync {
 
 /// Generates all twelve ABI exports for a type that implements [`Plugin`]:
 /// `parcel_plugin_init2`, `parcel_plugin_deinit`, `parcel_plugin_transform`,
-/// `parcel_plugin_resolve`, `parcel_plugin_load`, `parcel_plugin_resolve_entry`, `parcel_plugin_name`, `parcel_plugin_optimize`,
+/// `parcel_plugin_resolve`, `parcel_plugin_load`, `parcel_plugin_resolve_entry`, `parcel_plugin_generate_outputs`, `parcel_plugin_name`, `parcel_plugin_optimize`,
 /// `parcel_plugin_report`, `parcel_plugin_link`, `parcel_plugin_generate`, and
 /// `parcel_plugin_link_entry`.
 ///
@@ -3066,6 +3082,29 @@ macro_rules! register_plugin {
       unsafe {
         $crate::__private::resolve_entry::<$type>(
           path, path_len, options, entries, state, diagnostic,
+        )
+      }
+    }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn parcel_plugin_generate_outputs(
+      path: *const u8,
+      path_len: usize,
+      bundle_graph: u64,
+      options: u64,
+      outputs: u64,
+      state: *mut ::core::ffi::c_void,
+      diagnostic: *mut ::core::ffi::c_void,
+    ) {
+      unsafe {
+        $crate::__private::generate_outputs::<$type>(
+          path,
+          path_len,
+          bundle_graph,
+          options,
+          outputs,
+          state,
+          diagnostic,
         )
       }
     }

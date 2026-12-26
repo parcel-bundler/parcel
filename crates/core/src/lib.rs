@@ -96,6 +96,12 @@ pub struct Parcel {
   /// As `prev_bundles`, for inline bundles (which have no dist path), keyed by bundle id.
   /// A dirty inline bundle re-packages every bundle its content is embedded in.
   prev_inline_bundles: HashMap<u64, Vec<AssetIndex>>,
+  /// The files entry resolvers generated in the previous build, with hashes of their contents, so
+  /// unchanged files aren't written again and files no longer generated are deleted.
+  prev_outputs: HashMap<PathId, u64>,
+  /// The entry paths the build was given, and the entry resolvers that resolved them, which
+  /// generate outputs from each finished build.
+  resolved_paths: Vec<ResolvedEntryPath>,
   /// Original constructor inputs, retained so the build can be recreated from scratch when a
   /// configuration file changes.
   entries: Vec<String>,
@@ -228,8 +234,8 @@ impl Parcel {
 
     // Files entry resolvers read are tracked like configuration: changing one, e.g. creating a
     // file a framework generates a default for, resolves the entries again.
-    let resolved_entries =
-      resolve_entries(&expanded_entries, &config.entry_resolvers, &config_options)?;
+    let (resolved_entries, resolved_paths) =
+      resolve_entries_with_resolvers(&expanded_entries, &config.entry_resolvers, &config_options)?;
 
     // The tracker accumulated the files read while loading configuration. Fold them into a map
     // keyed by a single sentinel index. Entry source files are stat'd while resolving entries, but
@@ -291,6 +297,8 @@ impl Parcel {
       cached_fs,
       prev_bundles: HashMap::new(),
       prev_inline_bundles: HashMap::new(),
+      prev_outputs: HashMap::new(),
+      resolved_paths,
       entries: entries.clone(),
       build_options,
       make_factory,
@@ -390,6 +398,7 @@ impl Parcel {
     // bundles no longer exist.
     parcel.prev_bundles = std::mem::take(&mut self.prev_bundles);
     parcel.prev_inline_bundles = std::mem::take(&mut self.prev_inline_bundles);
+    parcel.prev_outputs = std::mem::take(&mut self.prev_outputs);
     *self = parcel;
     Ok(())
   }
@@ -449,6 +458,12 @@ impl Parcel {
       &mut self.prev_bundles,
       &mut self.prev_inline_bundles,
     )?;
+    write_generated_outputs(
+      &bundle_graph,
+      &self.resolved_paths,
+      &self.options,
+      &mut self.prev_outputs,
+    )?;
     // Cleared once packaging succeeds, so the build after a failed one still packages every bundle.
     self.repackage = false;
 
@@ -471,6 +486,8 @@ impl Parcel {
       options,
       mut prev_bundles,
       mut prev_inline_bundles,
+      mut prev_outputs,
+      resolved_paths,
       ..
     } = self;
 
@@ -491,7 +508,11 @@ impl Parcel {
       false,
       &mut prev_bundles,
       &mut prev_inline_bundles,
-    ) {
+    )
+    .and_then(|result| {
+      write_generated_outputs(&result.0, &resolved_paths, &options, &mut prev_outputs)?;
+      Ok(result)
+    }) {
       Ok(bundle_graph) => bundle_graph,
       Err(error) => {
         reporters.build_failure(&error);
@@ -754,6 +775,81 @@ fn bundle_and_package<'a>(
     .collect();
 
   Ok((bundle_graph, output_paths_changed))
+}
+
+/// Writes the files entry resolvers generate from the finished build, skipping those whose
+/// contents didn't change, and deletes those the previous build generated but this one doesn't.
+fn write_generated_outputs(
+  bundle_graph: &BundleGraph,
+  resolved_paths: &[ResolvedEntryPath],
+  options: &ParcelOptions,
+  prev_outputs: &mut HashMap<PathId, u64>,
+) -> Result<(), DiagnosticList> {
+  let bundle_paths: HashSet<PathId> = bundle_graph
+    .bundles
+    .iter()
+    .filter(|bundle| bundle.bundle_behavior != BundleBehavior::Inline)
+    .map(|bundle| bundle.dist_path())
+    .collect();
+
+  let mut outputs: HashMap<PathId, u64> = HashMap::new();
+  for ResolvedEntryPath { path, resolver } in resolved_paths {
+    for output in resolver.generate_outputs(*path, bundle_graph, options)? {
+      if bundle_paths.contains(&output.path) {
+        return Err(
+          Diagnostic::from_message(format!(
+            "An entry resolver generated {:?}, which is also a bundle's output",
+            output.path
+          ))
+          .into(),
+        );
+      }
+      let hash = xxhash_rust::xxh3::xxh3_64(&output.contents);
+      if outputs.insert(output.path, hash).is_some() {
+        return Err(
+          Diagnostic::from_message(format!("{:?} was generated more than once", output.path))
+            .into(),
+        );
+      }
+      // A file that was deleted since it was written is written again.
+      if prev_outputs.get(&output.path) == Some(&hash)
+        && options
+          .output_fs
+          .kind(output.path)
+          .contains(FileKind::IS_FILE)
+      {
+        continue;
+      }
+      let write = || -> std::io::Result<()> {
+        if let Some(parent) = output.path.parent() {
+          options.output_fs.create_dir_all(parent)?;
+        }
+        options.output_fs.write(output.path, &output.contents)
+      };
+      write().map_err(|e| {
+        Diagnostic::from_message(format!("Failed to write {:?}: {}", output.path, e))
+      })?;
+    }
+  }
+
+  for &stale in prev_outputs.keys() {
+    // A file a bundle writes now is no longer stale.
+    if outputs.contains_key(&stale) || bundle_paths.contains(&stale) {
+      continue;
+    }
+    match options.output_fs.remove_file(stale) {
+      Ok(()) => {}
+      Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+      Err(e) => {
+        return Err(
+          Diagnostic::from_message(format!("Failed to remove stale {:?}: {}", stale, e)).into(),
+        );
+      }
+    }
+  }
+
+  *prev_outputs = outputs;
+  Ok(())
 }
 
 pub fn build(

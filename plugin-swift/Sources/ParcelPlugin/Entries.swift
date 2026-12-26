@@ -205,3 +205,33 @@ struct TargetOptionFlags: OptionSet {
   static let defines = Self(rawValue: 1 << 4)
   static let conditions = Self(rawValue: 1 << 5)
 }
+
+/// A file an ``EntryResolver`` generates from the finished build. See
+/// ``EntryResolver/generateOutputs(for:in:options:)``.
+public struct OutputFile: Hashable, Sendable {
+  /// The absolute path to write the file to.
+  public var path: String
+  public var contents: Content
+
+  public init(path: String, contents: Content) {
+    self.path = path
+    self.contents = contents
+  }
+
+  /// Adds the file to the `Outputs` handle of a `parcel_plugin_generate_outputs`
+  /// call.
+  func add(to outputs: UInt64) throws(Diagnostic) {
+    let added = withBytes(path) { path, pathCount in
+      switch contents {
+      case .string(let string):
+        withBytes(string) { parcel_outputs_add(outputs, path, pathCount, $0, $1) }
+      case .bytes(let bytes):
+        withBytes(bytes) { parcel_outputs_add(outputs, path, pathCount, $0, $1) }
+      }
+    }
+    guard added else {
+      throw Diagnostic(
+        "Parcel could not write the generated file \(path): its path must be absolute")
+    }
+  }
+}

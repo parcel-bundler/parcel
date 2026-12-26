@@ -22,7 +22,7 @@ plugin:
 | `optimizers` | `parcel.Optimizer` |
 | `reporters` | One per kind of event it handles: any of `parcel.BuildStartReporter`, `parcel.BuildSuccessReporter`, `parcel.BuildFailureReporter` and `parcel.LogReporter` |
 | `linkers` | One per kind of module it generates: either or both of `parcel.Linker` and `parcel.EntryLinker` |
-| `entryResolvers` | `parcel.EntryResolver` |
+| `entryResolvers` | `parcel.EntryResolver`, and optionally `parcel.OutputGenerator` |
 
 ```go
 package main
@@ -103,6 +103,9 @@ func (*Framework) ResolveEntry(path string, options *parcel.Options) ([]parcel.E
 
 What a target leaves unset is filled in as for any entry. Fields whose zero value is a setting of its
 own are pointers, which `parcel.Ptr` makes from a value.
+
+An entry resolver that implements `parcel.OutputGenerator` also generates files from the finished
+build, once every bundle has its final name, such as a deployment platform's configuration.
 
 ## Linkers
 
