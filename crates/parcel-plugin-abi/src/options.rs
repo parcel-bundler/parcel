@@ -193,6 +193,41 @@ pub extern "C" fn parcel_options_get_log_level(options: Options) -> LogLevel {
   unsafe { options_context(options) }.options.log_level.into()
 }
 
+/// Returns the absolute path of the build's dist directory into `*buf`, which an entry's target
+/// defaults to. Leaves `buf->data == NULL` when the build wasn't given one: targets then default to
+/// `dist` in the project root, or for a package.json target, in its package.
+/// Caller must `parcel_buffer_free(buf)` when `data != NULL`.
+pub extern "C" fn parcel_options_get_dist_dir(buf: *mut Buffer, options: Options) {
+  if buf.is_null() || options == 0 {
+    return;
+  }
+  let options = unsafe { options_context(options) }.options;
+  if let Some(dist_dir) = options.default_target_options.dist_dir {
+    let path = dist_dir.to_path_buf().to_string_lossy().into_owned();
+    unsafe { write_buffer(buf, path.into_bytes(), true) };
+  }
+}
+
+/// Returns the build's public URL into `*buf`, which an entry's target defaults to.
+/// Caller must `parcel_buffer_free(buf)`.
+pub extern "C" fn parcel_options_get_public_url(buf: *mut Buffer, options: Options) {
+  if buf.is_null() || options == 0 {
+    return;
+  }
+  let options = unsafe { options_context(options) }.options;
+  let public_url = &options.default_target_options.public_url;
+  unsafe { write_buffer(buf, public_url.as_bytes().to_vec(), true) };
+}
+
+/// Returns whether the build optimizes its output, which an entry's target defaults to.
+pub extern "C" fn parcel_options_get_should_optimize(options: Options) -> bool {
+  options != 0
+    && unsafe { options_context(options) }
+      .options
+      .default_target_options
+      .should_optimize
+}
+
 // ── Logging ───────────────────────────────────────────────────────────────────
 
 /// Logs a message to the build's reporters.

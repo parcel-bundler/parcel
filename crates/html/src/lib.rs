@@ -67,13 +67,11 @@ pub struct TransformOptions<'a> {
   pub macro_imports: Vec<(String, String)>,
 }
 
-#[derive(Serialize)]
 pub struct TransformResult {
   pub dependencies: Vec<Dependency>,
   /// Symbols imported through `dependencies`, indexed from the first, and exported by SVG
   /// documents.
   pub symbols: AssetSymbols,
-  #[serde(with = "serde_bytes")]
   pub code: Vec<u8>,
   pub assets: Vec<Asset>,
   pub errors: Vec<Diagnostic>,

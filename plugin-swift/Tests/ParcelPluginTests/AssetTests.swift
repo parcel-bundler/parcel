@@ -287,6 +287,8 @@ private func setContent(_ body: (ParcelPlugin.Asset) -> Void) -> SetContentCall?
     #expect(matches(CParcelABI.ResolvedDependency.self))
     #expect(matches(CParcelABI.Engines.self))
     #expect(matches(CParcelABI.ReportEvent.self))
+    #expect(matches(CParcelABI.EntryOptions.self))
+    #expect(matches(CParcelABI.TargetOptions.self))
     #expect(matches(CParcelABI.LinkDependency.self))
     #expect(matches(CParcelABI.GenerateDependency.self))
     #expect(matches(CParcelABI.GeneratedModule.self))

@@ -99,3 +99,68 @@ pub fn check_linker(plugin: &Path) {
     "tagged server modules missing from:\n{code}"
   );
 }
+
+/// A native entry resolver resolves the project directory to the entries it describes, generating
+/// one the project doesn't have, with targets filled in from what it sets and the defaults.
+pub fn check_entry_resolver(plugin: &Path) {
+  let plugin_name = plugin.file_name().unwrap().to_str().unwrap();
+  let parcelrc_path = plugin.with_extension("check_entry_resolver.parcelrc");
+  let parcelrc = r#"{"extends":"@parcel/config-default","entryResolvers":["PLUGIN", "..."]}"#
+    .replace("PLUGIN", &format!("./{plugin_name}"));
+  std::fs::write(&parcelrc_path, parcelrc).expect("write parcelrc");
+
+  let fixture_dir =
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/native-entry-resolver");
+  let fixture_dir = PathId::new(&fixture_dir).to_path_buf();
+  let output_fs = Arc::new(OverlayFileSystem::new());
+  let bundle_graph = parcel::build(
+    &vec![".".into()],
+    BuildOptions {
+      cwd: PathId::new(&fixture_dir),
+      config: Some(parcelrc_path.to_string_lossy().into_owned()),
+      input_fs: Arc::new(OsFileSystem {}),
+      output_fs: output_fs.clone(),
+      mode: parcel_core::BuildMode::Development,
+      optimize: None,
+      content_hash: None,
+      env: Default::default(),
+      log_level: LogLevel::Error,
+      source_map: None,
+      dist_dir: None,
+      public_url: "/".into(),
+      hmr: None,
+      reporters: Vec::new(),
+    },
+  )
+  .unwrap_or_else(|error| panic!("parcel build failed: {:?}", error));
+
+  let bundle = |environment| {
+    bundle_graph
+      .bundles
+      .iter()
+      .find(|bundle| bundle.target.environment == environment)
+      .unwrap_or_else(|| panic!("no {environment:?} bundle"))
+  };
+
+  let client = bundle(parcel_core::Environment::Browser);
+  assert_eq!(client.target.environment, parcel_core::Environment::Browser);
+  assert_eq!(client.target.public_url, "/static/");
+
+  let server = bundle(parcel_core::Environment::Node);
+  assert_eq!(server.target.environment, parcel_core::Environment::Node);
+  assert_eq!(
+    server.target.output_format,
+    parcel_core::OutputFormat::Commonjs
+  );
+  assert_eq!(server.target.engines.node.map(|v| v.major()), Some(18));
+  // Inherited from the build.
+  assert_eq!(server.target.public_url, "/");
+
+  let code = output_fs
+    .read_to_string(server.dist_path())
+    .expect("server bundle was not written");
+  assert!(
+    code.contains("generated server"),
+    "generated server entry missing from:\n{code}"
+  );
+}

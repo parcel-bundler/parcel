@@ -6,7 +6,7 @@
 
 /// A native Parcel plugin.
 ///
-/// Conform to one or more of ``Transformer``, ``Resolver``,
+/// Conform to one or more of ``Transformer``, ``Resolver``, ``EntryResolver``,
 /// ``Namer``, ``Linker``, ``Optimizer``, and ``Reporter``, then export the type with
 /// ``parcelPlugin(_:)`` once, at file scope:
 ///
@@ -114,6 +114,18 @@ extension Resolver {
   public func generate(
     _ dependency: GenerateDependency, in bundleGraph: BundleGraph, options: Options
   ) async throws -> GeneratedModule? { nil }
+}
+
+/// Resolves the entries a build was given, e.g. a framework resolving the project
+/// directory to its server and browser entries.
+public protocol EntryResolver: Plugin {
+  /// Resolves the entry at the absolute `path`, a file or directory, to the entries
+  /// to build, generating any the project doesn't have (see ``EntryOptions/code``).
+  /// Return `nil` to leave it to the next entry resolver.
+  ///
+  /// Files read through `options` are tracked: a change to one resolves the entries
+  /// again, as does creating one that was missing.
+  func resolveEntry(_ path: String, options: Options) async throws -> [EntryOptions]?
 }
 
 /// Names output bundles.
