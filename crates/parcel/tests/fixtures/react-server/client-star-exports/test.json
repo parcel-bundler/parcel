@@ -9,7 +9,6 @@
       "contains": [
         "exports[\"Client\"]=$rsc.createClientReference(",
         "exports[\"Extra\"]=$rsc.createClientReference(",
-        "exports[\"Both\"]=$rsc.createClientReference(",
         "exports[\"Extra2\"]=$rsc.createClientReference("
       ]
     },

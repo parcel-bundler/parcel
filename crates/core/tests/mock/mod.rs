@@ -267,6 +267,7 @@ impl Linker for MockLinker {
       return Ok(Some(GeneratedModule::from_code(
         id,
         code,
+        Vec::new(),
         GeneratedFor::Importer(dependency.importer_index),
         bundle_graph,
       )));

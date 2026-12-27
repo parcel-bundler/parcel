@@ -436,6 +436,9 @@ bitflags! {
     const AUTOMATIC_JSX_RUNTIME = 1 << 13;
     /// The module contains top-level await, so it evaluates asynchronously.
     const HAS_TOP_LEVEL_AWAIT = 1 << 14;
+    /// Importers get symbols the module re-exports from it, rather than from where they're declared,
+    /// because it does more than re-export them, e.g. a "use server" module makes them actions.
+    const KEEPS_REEXPORTS = 1 << 15;
   }
 }
 

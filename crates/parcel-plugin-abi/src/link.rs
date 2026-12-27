@@ -277,6 +277,7 @@ impl CPlugin {
     Ok(Some(CoreGeneratedModule::from_code(
       id,
       code,
+      Vec::new(),
       generated_for,
       graph,
     )))

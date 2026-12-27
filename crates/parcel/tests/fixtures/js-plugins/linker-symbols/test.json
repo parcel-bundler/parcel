@@ -1,0 +1,14 @@
+[
+  {
+    "description": "a linker can replace symbols imported through a barrel file, and pass others through",
+    "input": "index.js",
+    "options": {"config": ".parcelrc"},
+    "output": ["plain default", "logged add-numbers 3", "logged logDefault default x", 2, [0, 2], ["dashed", "commonjs", "commonjs"], "logged add 7", [2, "logged add-numbers 11", "plain default"], "logged cycle logged end end a"]
+  },
+  {
+    "description": "a linker can replace symbols imported through a barrel file, and pass others through, in optimized builds",
+    "input": "index.js",
+    "options": {"mode": "production", "minify": true, "config": ".parcelrc"},
+    "output": ["plain default", "logged add-numbers 3", "logged logDefault default x", 2, [0, 2], ["dashed", "commonjs", "commonjs"], "logged add 7", [2, "logged add-numbers 11", "plain default"], "logged cycle logged end end a"]
+  }
+]

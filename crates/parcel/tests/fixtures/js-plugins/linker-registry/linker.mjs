@@ -3,7 +3,8 @@ import {Linker, code, requireAsset} from '@parcel/plugin';
 // Replaces the server's import of `registry.js` with requires of every server module named
 // `register-*.js`, wherever they're bundled, and imports across environments to nothing.
 export default new Linker({
-  link({importer, target, bundleGraph}) {
+  link({dependency, importer, bundleGraph}) {
+    const target = bundleGraph.getResolvedAsset(dependency);
     const server = importer.target.environment === 'node';
     if (server && target.filePath.endsWith('registry.js')) {
       let requires = code``;

@@ -3,7 +3,7 @@
   "input":"Page.jsx",
   "skipNodeModules":true,
   "bundles":[
-    {"assets":["Page.jsx"],"context":"react-server","contains":["createClientReference","wrapClientReferenceWithResources","stylesheetResource","Promise.resolve(exports)"]},
+    {"assets":["Page.jsx"],"context":"react-server","contains":["createClientReference","wrapClientReferenceWithResources","stylesheetResource","module.exports=Promise.resolve(module.exports)"]},
     {"assets":["Client.jsx"],"context":"react-client"},
     {"assets":["server.css"],"type":"css","context":"react-client"},
     {"assets":["client.css"],"type":"css","context":"react-client"}

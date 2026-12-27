@@ -264,13 +264,16 @@ impl JsContent {
 
     // Linked modules that run before the bundle's entries (see `Linker::link_entry`).
     for (index, module) in setup_modules.iter().enumerate() {
-      if module.code.evaluates_async() {
+      if module.evaluates_async() {
         synthetic_assets.insert(SyntheticAsset::AsyncEvaluator);
       }
-      synthetic_assets.insert(SyntheticAsset::Link(LinkKey::Entry {
-        bundle: bundle.id,
-        index: index as u32,
-      }));
+      synthetic_assets.insert(SyntheticAsset::Link {
+        key: LinkKey::Entry {
+          bundle: bundle.id,
+          index: index as u32,
+        },
+        interop_flag: false,
+      });
     }
 
     let mut printer = Printer::new(should_build_source_map, should_optimize);
@@ -1128,7 +1131,10 @@ fn write_synthetic_module(
     project_root,
   )?;
   let deps = serde_json::to_string(&synthetic_asset.dependencies(bundle_graph))?;
-  if registration.is_some() {
+  if let Some(registration) = &registration {
+    if !registration.waits_first {
+      printer.write_str(ASYNC_MODULE_WAIT)?;
+    }
     printer.write_str(ASYNC_MODULE_FOOTER)?;
   }
   if should_optimize {
@@ -1450,19 +1456,28 @@ fn export_name(name: &str) -> Result<String, DiagnosticList> {
 
 /// Starts the content of a synthetic module that the runtime's async module evaluator runs, like an
 /// asset module wrapped by `wrap_async_module`. Its link code runs first, then the evaluator enters
-/// its imports, then its content runs, before it waits for them. `ASYNC_MODULE_FOOTER` ends it.
+/// its imports, then its content runs, before `ASYNC_MODULE_WAIT` waits for them, or after if it
+/// `waits_first`. `ASYNC_MODULE_FOOTER` ends it.
 fn async_module_header(
   registration: &AsyncRegistration,
   require: &str,
 ) -> Result<String, DiagnosticList> {
   Ok(format!(
-    "{require}(\"_tla\").enter(module,{},0,async function($parcel$tla){{try{{{}var $parcel$wait=$parcel$tla();\n",
+    "{require}(\"_tla\").enter(module,{},0,async function($parcel$tla){{try{{{}var $parcel$wait=$parcel$tla();{}\n",
     serde_json::to_string(&registration.imports)?,
     registration.link,
+    if registration.waits_first {
+      ASYNC_MODULE_WAIT
+    } else {
+      ""
+    },
   ))
 }
 
-const ASYNC_MODULE_FOOTER: &str = "\n;if($parcel$wait)(await $parcel$wait)();$parcel$tla.d()}catch($parcel$error){$parcel$tla.c($parcel$error)}});";
+const ASYNC_MODULE_WAIT: &str = "\n;if($parcel$wait)(await $parcel$wait)();";
+
+const ASYNC_MODULE_FOOTER: &str =
+  "\n;$parcel$tla.d()}catch($parcel$error){$parcel$tla.c($parcel$error)}});";
 
 /// The id the runtime requires to run an entry. For an async entry, that's a shim evaluating it,
 /// which exposes a promise for its exports.

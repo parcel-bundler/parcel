@@ -1,7 +1,8 @@
 import {Linker, code, bundleUrl} from '@parcel/plugin';
 
 export default new Linker({
-  link({target, bundle}) {
+  link({dependency, bundle, bundleGraph}) {
+    const target = bundleGraph.getResolvedAsset(dependency);
     if (target.target.environment === 'browser' && bundle) {
       return {code: code`module.exports = Promise.resolve({url: ${bundleUrl(bundle)}});`};
     }

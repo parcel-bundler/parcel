@@ -5,6 +5,7 @@ use std::{
 };
 
 use fixedbitset::FixedBitSet;
+use indexmap::IndexMap;
 use rayon::prelude::*;
 use rustc_hash::FxHashSet;
 use serde::Serialize;
@@ -1281,8 +1282,9 @@ fn resolve_symbol<G: SymbolGraph>(
   }
 
   let asset = graph.asset(asset_index);
-  let is_environment_boundary =
-    boundary_environment.is_some_and(|environment| asset.target.environment != environment);
+  // Symbols don't resolve past a module that runs elsewhere, or that must provide them itself.
+  let is_boundary = asset.flags.contains(AssetFlags::KEEPS_REEXPORTS)
+    || boundary_environment.is_some_and(|environment| asset.target.environment != environment);
 
   if let Some(export_index) = asset
     .symbols
@@ -1326,8 +1328,8 @@ fn resolve_symbol<G: SymbolGraph>(
       );
 
       // Keep the module on this side that reads a linked dependency, or the public facade
-      // on the other side of an environment boundary (e.g. a React client reference).
-      if crosses_runtime || (is_environment_boundary && resolution.asset_index().is_some()) {
+      // on the other side of a boundary (e.g. a React client reference).
+      if crosses_runtime || (is_boundary && resolution.asset_index().is_some()) {
         graph.mark_indirect_requested(asset_node_index, indirect_index);
         return SymbolResolution::Runtime { asset_index, name };
       }
@@ -1440,7 +1442,9 @@ fn resolve_symbol<G: SymbolGraph>(
     return SymbolResolution::Runtime { asset_index, name };
   }
 
-  if is_environment_boundary && star_resolution.asset_index().is_some() {
+  if is_boundary && star_resolution.asset_index().is_some() {
+    // The module reads the symbol through its `export *`.
+    graph.request_all(asset_node_index);
     return SymbolResolution::Runtime { asset_index, name };
   }
 
@@ -1687,6 +1691,94 @@ impl<'a> AssetGraph<'a> {
     ResolvedDependencies::resume(self, asset, 0)
   }
 
+  /// The symbols a dependency requests, by the name the importer requests them by, and the asset that
+  /// provides each and its name there, if anything in the graph does. None if the dependency is only
+  /// imported for its side effects.
+  ///
+  /// If the importer needs the whole module, these are all of its used exports, or only the namespace
+  /// if its exports aren't known.
+  pub fn dependency_symbols(
+    &self,
+    importer: AssetIndex,
+    dependency_index: usize,
+  ) -> Vec<(SymbolName, Option<(AssetIndex, SymbolName)>)> {
+    let target = |resolution: &SymbolResolution| {
+      (resolution.target()).map(|(asset, name)| (asset, name.clone()))
+    };
+    let asset = self.asset(importer);
+    let dep = &asset.dependencies[dependency_index];
+    let environment = asset.target.environment;
+    let is_from_dep = |dep_index: u32| dep_index as usize == dependency_index;
+
+    let mut symbols = IndexMap::new();
+    let mut needs_namespace =
+      (asset.symbols.star.iter()).any(|star| star.requested && is_from_dep(star.dep_index));
+    for import in &asset.symbols.imports {
+      if !is_from_dep(import.dep_index) || !asset.symbols.is_import_needed(import) {
+        continue;
+      }
+      match import.symbol {
+        SymbolName::Namespace => needs_namespace = true,
+        _ => {
+          symbols.insert(import.symbol.clone(), target(&import.resolved));
+        }
+      }
+    }
+    for export in &asset.symbols.indirect {
+      if !export.requested || !is_from_dep(export.dep_index) {
+        continue;
+      }
+      match (&export.imported, &dep.resolution) {
+        (SymbolName::Namespace, _) => needs_namespace = true,
+        (name, DependencyResolution::Asset(node)) => {
+          let resolution = self.resolve_export(*node, name.clone(), environment);
+          symbols.insert(name.clone(), target(&resolution));
+        }
+        (name, _) => {
+          symbols.insert(name.clone(), None);
+        }
+      }
+    }
+    // `import()` and `require` give the importer the whole module, unless it only reads some names.
+    needs_namespace |= symbols.is_empty() && !dep.is_static_import();
+
+    if needs_namespace && let Some((index, _)) = self.resolved_asset(dep) {
+      if self.has_unknown_exports(index) {
+        let namespace = SymbolName::Namespace;
+        return vec![(namespace.clone(), Some((index, namespace)))];
+      }
+      for (name, resolution) in self.get_exports(index, environment) {
+        if resolution.is_used(self) {
+          symbols.entry(name).or_insert_with(|| target(&resolution));
+        }
+      }
+    }
+    symbols.into_iter().collect()
+  }
+
+  /// Whether a module may have exports `get_exports` doesn't list, because it, or a module it
+  /// re-exports everything from, isn't an ES module or isn't in the graph.
+  fn has_unknown_exports(&self, asset_index: AssetIndex) -> bool {
+    let mut seen = HashSet::new();
+    let mut stack = vec![asset_index];
+    while let Some(index) = stack.pop() {
+      if !seen.insert(index) {
+        continue;
+      }
+      let asset = self.asset(index);
+      if !asset.flags.contains(AssetFlags::STATIC_EXPORTS) {
+        return true;
+      }
+      for star in &asset.symbols.star {
+        match self.resolved_asset(&asset.dependencies[star.dep_index as usize]) {
+          Some((target, _)) => stack.push(target),
+          None => return true,
+        }
+      }
+    }
+    false
+  }
+
   // https://tc39.es/ecma262/multipage/ecmascript-language-scripts-and-modules.html#sec-getexportednames
   pub fn get_exports(
     &self,
@@ -1706,7 +1798,8 @@ impl<'a> AssetGraph<'a> {
 
       let mut exported_names = Vec::new();
       let asset = asset_graph.asset(asset_index);
-      let is_environment_boundary = asset.target.environment != boundary_environment;
+      let is_boundary = asset.flags.contains(AssetFlags::KEEPS_REEXPORTS)
+        || asset.target.environment != boundary_environment;
 
       for (index, export) in asset.symbols.exports.iter().enumerate() {
         exported_names.push((
@@ -1723,7 +1816,7 @@ impl<'a> AssetGraph<'a> {
         if let DependencyResolution::Asset(resolved) =
           asset.dependencies[export.dep_index as usize].resolution
         {
-          let resolved = if is_environment_boundary {
+          let resolved = if is_boundary {
             SymbolResolution::Runtime {
               asset_index,
               name: export.exported.clone(),
@@ -1751,7 +1844,7 @@ impl<'a> AssetGraph<'a> {
           let names = get_exports(asset_graph, resolved, boundary_environment, export_star_set);
           for (name, resolution) in names {
             if name != SymbolName::Default {
-              let resolution = if is_environment_boundary && resolution.asset_index().is_some() {
+              let resolution = if is_boundary && resolution.asset_index().is_some() {
                 SymbolResolution::Runtime {
                   asset_index,
                   name: name.clone(),

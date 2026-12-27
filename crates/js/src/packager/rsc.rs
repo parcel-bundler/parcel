@@ -348,14 +348,16 @@ fn async_boundary_diagnostic(
 ///
 /// - Client components imported from the server resolve to client references, which tell React the
 ///   bundles that load each export.
-/// - "use server" modules imported from the client resolve to a proxy that calls the server for
-///   each export the importer uses. From the server, they resolve to a wrapper that registers the
-///   original module's functions as server references, so they can be passed to client components
-///   as props.
+/// - Functions of "use server" modules imported from the client resolve to proxies that call the
+///   server. From the server, they're registered as server references, so they can be passed to
+///   client components as props.
 /// - Client entries imported from the server resolve to an empty module, so they don't run there.
 /// - Other dependencies on another bundle group resolve to a proxy that attaches the group's
 ///   resources (e.g. CSS) to the React tree, so they're loaded during SSR too (see
 ///   `link_resources`).
+///
+/// All but the last replace the symbols a dependency requests that come from such a module, which
+/// may be through others that re-export them (see `link_references`).
 ///
 /// Server entry bundles also start with a setup module (see `link_server_entry`).
 pub struct RscLinker;
@@ -368,7 +370,9 @@ impl Linker for RscLinker {
     options: &ParcelOptions,
   ) -> Result<Option<GeneratedModule>, DiagnosticList> {
     let LinkDependency {
+      importer_index,
       importer,
+      dependency_index,
       dependency: dep,
       target,
       bundle_index,
@@ -378,35 +382,22 @@ impl Linker for RscLinker {
       return Ok(None);
     }
 
-    let directives = target
-      .content
-      .downcast_ref::<JsContent>()
-      .map(|content| content.directives.as_slice())
-      .unwrap_or_default();
-    let has_directive = |name: &str| directives.iter().any(|directive| directive == name);
-    let from = importer.target.environment;
-    let to = target.target.environment;
-    let to_client = from == Environment::ReactServer && to == Environment::ReactClient;
-    // Client entries don't run on the server.
-    if to_client && has_directive("use client-entry") {
-      return Ok(Some(GeneratedModule {
-        id: format!(
-          "rsc_e_{}_{}",
-          bundle_graph.asset_id(dependency.importer_index),
-          dependency.dependency_index
-        ),
-        ..Default::default()
-      }));
-    }
-    if to_client && has_directive("use client") {
-      return link_client_reference(dependency, bundle_graph, options).map(Some);
-    }
-    if to == Environment::ReactServer && has_directive("use server") {
-      return link_server_reference(dependency, bundle_graph).map(Some);
+    let symbols = bundle_graph
+      .asset_graph
+      .dependency_symbols(importer_index, dependency_index);
+    let environment = importer.target.environment;
+    let is_reference = |asset: &Asset| Reference::new(environment, asset).is_some();
+    if symbols
+      .iter()
+      .filter_map(|(_, resolved)| resolved.as_ref())
+      .any(|(index, _)| is_reference(bundle_graph.asset_graph.asset(*index)))
+      || (symbols.is_empty() && is_reference(target))
+    {
+      return link_references(dependency, symbols, bundle_graph, options).map(Some);
     }
     // Resource proxies require the original module, and resource_plan only loads JS
     // bundles in the importer's environment.
-    if from == to
+    if environment == target.target.environment
       && let Some(bundle_index) = bundle_index
     {
       return link_resources(dependency, bundle_index, bundle_graph);
@@ -461,9 +452,47 @@ fn link_server_entry(
   })
 }
 
-/// A client reference for each export of a client component imported from the server.
-fn link_client_reference(
+/// What an importer in a React environment gets instead of a symbol of a module with a directive.
+#[derive(Clone, Copy, PartialEq)]
+enum Reference {
+  /// Nothing, since client entries don't run on the server.
+  ClientEntry,
+  /// A client reference, which tells React the bundles that load a client component.
+  Client,
+  /// A server action, registered as a server reference so it can be passed to client components as a
+  /// prop.
+  Action,
+  /// A function that calls a server action.
+  ActionProxy,
+}
+
+impl Reference {
+  fn new(importer: Environment, asset: &Asset) -> Option<Self> {
+    let content = asset.content.downcast_ref::<JsContent>()?;
+    let has_directive = |name: &str| content.directives.iter().any(|directive| directive == name);
+    let is_server = importer == Environment::ReactServer;
+    match asset.target.environment {
+      Environment::ReactClient if is_server && has_directive("use client-entry") => {
+        Some(Reference::ClientEntry)
+      }
+      Environment::ReactClient if is_server && has_directive("use client") => {
+        Some(Reference::Client)
+      }
+      Environment::ReactServer if has_directive("use server") => Some(if is_server {
+        Reference::Action
+      } else {
+        Reference::ActionProxy
+      }),
+      _ => None,
+    }
+  }
+}
+
+/// A module that provides the symbols a dependency requests, with references in place of those that
+/// come from modules with a directive.
+fn link_references(
   dependency: &LinkDependency,
+  symbols: Vec<(SymbolName, Option<(AssetIndex, SymbolName)>)>,
   bundle_graph: &BundleGraph,
   options: &ParcelOptions,
 ) -> Result<GeneratedModule, DiagnosticList> {
@@ -472,19 +501,136 @@ fn link_client_reference(
     importer,
     dependency_index,
     dependency: dep,
-    target_index,
-    target,
     ..
   } = *dependency;
+  let asset_graph = &bundle_graph.asset_graph;
+  let environment = importer.target.environment;
+  // Names in modules whose exports aren't all known can only be the ones that are.
+  let symbols: Vec<_> = symbols
+    .into_iter()
+    .filter_map(|(name, resolved)| Some((name, resolved?)))
+    .flat_map(|(name, (asset, export_name))| {
+      if name == SymbolName::Namespace {
+        asset_graph
+          .get_exports(asset, environment)
+          .into_iter()
+          .filter_map(|(name, resolution)| {
+            let (asset, export_name) = resolution.target()?;
+            Some((name, (asset, export_name.clone())))
+          })
+          .collect()
+      } else {
+        vec![(name, (asset, export_name))]
+      }
+    })
+    .collect();
+  let references: Vec<_> = symbols
+    .iter()
+    .map(|(_, (asset, _))| Reference::new(environment, asset_graph.asset(*asset)))
+    .collect();
+
+  let mut code = GeneratedCode::default();
+  if (references.iter().flatten()).any(|&reference| reference != Reference::ClientEntry) {
+    code = runtime_code(importer_index, importer, bundle_graph)?;
+  }
+  if references.contains(&Some(Reference::Action)) {
+    code.push_str(
+      "let $register=(value,id,name)=>typeof value==='function'&&!value.$$typeof?$rsc.registerServerReference(value,id,name):value;\n",
+    );
+  }
+  // Symbols of client components all come from the dependency's target, since they don't resolve
+  // past a module in another environment.
+  let mut client = None;
+  if let Some(index) = (references.iter()).position(|r| *r == Some(Reference::Client)) {
+    let component = symbols[index].1.0;
+    // Modules can have hundreds of exports, e.g. icons, and be loaded by many bundles, so the
+    // arguments naming them are only written once.
+    let is_shared = symbols.len() > 1;
+    client = Some(link_client_component(
+      &mut code,
+      component,
+      is_shared,
+      dep,
+      bundle_graph,
+      options,
+    )?);
+  }
+
+  let mut exports = Vec::new();
+  for ((name, (asset, export_name)), reference) in symbols.into_iter().zip(references) {
+    let id = serde_json::to_string(bundle_graph.asset_id(asset))?;
+    let export = serde_json::to_string(export_name.as_str())?;
+    let mut value = GeneratedCode::default();
+    match (reference, &client) {
+      (Some(Reference::ClientEntry), _) => continue,
+      (Some(Reference::Client), Some(client)) => {
+        if client.has_resources {
+          value.push_str("$rsc.wrapClientReferenceWithResources(");
+        }
+        write!(value, "$rsc.createClientReference({id},{export},")?;
+        value.extend(&client.bundles);
+        value.push_str(")");
+        if client.has_resources {
+          value.push_str(",$resources)");
+        }
+      }
+      (Some(Reference::Action), _) => {
+        value.push_str("$register(");
+        value.push(CodePart::ImportSymbol {
+          asset,
+          name: export_name,
+        });
+        write!(value, ",{id},{export})")?;
+      }
+      (Some(Reference::ActionProxy), _) => {
+        write!(value, "$rsc.createServerReference({id},{export})")?;
+      }
+      _ => value.push(CodePart::ImportSymbol {
+        asset,
+        name: export_name,
+      }),
+    }
+    exports.push((name, value));
+  }
+
+  Ok(GeneratedModule {
+    id: format!(
+      "rsc_{}_{}",
+      bundle_graph.asset_id(importer_index),
+      dependency_index
+    ),
+    code,
+    exports,
+    ..Default::default()
+  })
+}
+
+/// How the client references to a component's exports load it.
+struct ClientComponent {
+  /// Arguments naming its bundles.
+  bundles: GeneratedCode,
+  /// Whether `$resources` are attached to them.
+  has_resources: bool,
+}
+
+/// Writes code that references to the exports of a client component share.
+fn link_client_component(
+  code: &mut GeneratedCode,
+  component: AssetIndex,
+  is_shared: bool,
+  dep: &Dependency,
+  bundle_graph: &BundleGraph,
+  options: &ParcelOptions,
+) -> Result<ClientComponent, DiagnosticList> {
   // React requires client components synchronously once their bundles load.
-  if bundle_graph.is_async_asset(target_index) {
+  if bundle_graph.is_async_asset(component) {
     return Err(async_boundary_diagnostic(
       "client components",
-      target,
+      bundle_graph.asset_graph.asset(component),
       dep.loc.as_ref(),
     ));
   }
-  let bundles = client_reference_bundles(bundle_graph, target_index)?;
+  let bundles = client_reference_bundles(bundle_graph, component)?;
   let is_async = dep.priority == Priority::Lazy;
   let js_bundles: Vec<usize> = bundles
     .iter()
@@ -517,7 +663,6 @@ fn link_client_reference(
     omit_empty_after: Some(",".into()),
   });
 
-  let mut code = runtime_code(importer_index, importer, bundle_graph)?;
   // If this is an async boundary, inject CSS. JS for client components is injected by
   // prepareDestinationForModule in React.
   let css_bundles: Vec<usize> = if is_async {
@@ -538,120 +683,15 @@ fn link_client_reference(
     }
     code.push_str("];\n");
   }
-  let exports = bundle_graph
-    .asset_graph
-    .get_exports(target_index, importer.target.environment);
-  let exports: Vec<_> = resolved_exports(&exports).collect();
-  // Modules can have hundreds of exports, e.g. icons, and be loaded by many bundles, so the
-  // arguments naming them are only written once.
-  let shares_bundles = exports.len() > 1;
-  if shares_bundles {
+  if is_shared {
     code.push_str("let $bundles=[");
     code.extend(&bundles_arg);
     code.push_str("];\n");
+    bundles_arg = "...$bundles".to_owned().into();
   }
-  for (export_as, referenced_asset, export_name) in exports {
-    write!(
-      code,
-      "exports[{}]=",
-      serde_json::to_string(export_as.as_str())?
-    )?;
-    if !css_bundles.is_empty() {
-      code.push_str("$rsc.wrapClientReferenceWithResources(");
-    }
-    write!(
-      code,
-      "$rsc.createClientReference({},{},",
-      serde_json::to_string(&bundle_graph.asset_id(referenced_asset))?,
-      serde_json::to_string(export_name.as_str())?,
-    )?;
-    if shares_bundles {
-      code.push_str("...$bundles");
-    } else {
-      code.extend(&bundles_arg);
-    }
-    code.push_str(")");
-    if !css_bundles.is_empty() {
-      code.push_str(",$resources)");
-    }
-    code.push_str(";\n");
-  }
-  code.push_str("exports.__esModule=true;\n");
-  if is_async {
-    code.push_str("module.exports=Promise.resolve(exports);\n");
-  }
-
-  Ok(GeneratedModule {
-    id: format!(
-      "rsc_c_{}_{}",
-      bundle_graph.asset_id(importer_index),
-      dependency_index
-    ),
-    code,
-    ..Default::default()
-  })
-}
-
-/// A proxy for, or wrapper around, a "use server" module.
-fn link_server_reference(
-  dependency: &LinkDependency,
-  bundle_graph: &BundleGraph,
-) -> Result<GeneratedModule, DiagnosticList> {
-  let LinkDependency {
-    importer_index,
-    importer,
-    dependency_index,
-    dependency: dep,
-    target_index,
-    ..
-  } = *dependency;
-  let is_server = importer.target.environment == Environment::ReactServer;
-  let mut code = runtime_code(importer_index, importer, bundle_graph)?;
-  if is_server {
-    // Mark each export as a server reference that can be passed to a client component as a prop.
-    code.push_str("let $original=");
-    code.push(CodePart::Require(target_index));
-    code.push_str(";\n");
-    let original_id = serde_json::to_string(&bundle_graph.asset_id(target_index))?;
-    code.push_str("for(let key in $original){\n");
-    code.push_str("Object.defineProperty(exports,key,{enumerable:true,get:()=>{\n");
-    code.push_str("let value=$original[key];\n");
-    write!(
-      code,
-      "if(typeof value==='function'&&!value.$$typeof){{$rsc.registerServerReference(value,{},key);}}\n",
-      original_id,
-    )?;
-    code.push_str("return value;}});\n}\n");
-  } else {
-    // A client proxy that calls the server, for each export that was actually imported.
-    let mut exports = bundle_graph
-      .asset_graph
-      .get_exports(target_index, importer.target.environment);
-    exports.retain(|(_, resolution)| resolution.is_used(&bundle_graph.asset_graph));
-    for (export_as, referenced_asset, export_name) in resolved_exports(&exports) {
-      write!(
-        code,
-        "exports[{}]=$rsc.createServerReference({},{});\n",
-        serde_json::to_string(export_as.as_str())?,
-        serde_json::to_string(&bundle_graph.asset_id(referenced_asset))?,
-        serde_json::to_string(export_name.as_str())?,
-      )?;
-    }
-  }
-  code.push_str("exports.__esModule=true;\n");
-  if dep.priority == Priority::Lazy {
-    code.push_str("module.exports=Promise.resolve(exports);\n");
-  }
-
-  Ok(GeneratedModule {
-    id: format!(
-      "rsc_s{}_{}_{}",
-      if is_server { "s" } else { "c" },
-      bundle_graph.asset_id(importer_index),
-      dependency_index
-    ),
-    code,
-    ..Default::default()
+  Ok(ClientComponent {
+    bundles: bundles_arg,
+    has_resources: !css_bundles.is_empty(),
   })
 }
 
@@ -815,16 +855,4 @@ fn link_resources(
   }
 
   Ok(Some(module))
-}
-
-fn resolved_exports(
-  exports: &[(SymbolName, SymbolResolution)],
-) -> impl Iterator<Item = (&SymbolName, AssetIndex, SymbolName)> {
-  exports.iter().filter_map(|(export_as, resolution)| {
-    Some((
-      export_as,
-      resolution.asset_index()?,
-      resolution.name()?.clone(),
-    ))
-  })
 }
