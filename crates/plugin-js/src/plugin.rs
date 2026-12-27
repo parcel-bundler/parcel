@@ -9,13 +9,13 @@ use std::{
 
 use parcel_core::{
   Asset, AssetFlags, AssetIndex, AssetRequest, AssetTag, AssetTags, AssetType, BufferContent,
-  Bundle, BundleBehavior, BundleFlags, BundleGraph, BundleGraphDependencyResolution, CodePart,
-  Conditions, Content, ContentWithSourceMap, DependencyFlags, DependencyResolution, Entry,
-  EntryResolver, Environment, EnvironmentFlags, FileContent, FileSystem, GenerateDependency,
+  BuiltEntry, Bundle, BundleBehavior, BundleFlags, BundleGraph, BundleGraphDependencyResolution,
+  CodePart, Conditions, Content, ContentWithSourceMap, DependencyFlags, DependencyResolution,
+  Entry, EntryResolver, Environment, EnvironmentFlags, FileContent, FileSystem, GenerateDependency,
   GeneratedCode, GeneratedFor, GeneratedModule, ImportType, LinkDependency, Linker, LoadContent,
-  LogMessage, ModuleGenerator, Namer, Optimizer, OutputFormat, PathId, PluginContext, Priority,
-  Reporter, ReporterEvent, Resolver, SourceLocation, SourceType, SourceUrl, SpecifierType, Target,
-  TargetOptions, Transformer,
+  LogMessage, ModuleGenerator, Namer, Optimizer, OutputFile, OutputFormat, PathId, PluginContext,
+  Priority, Reporter, ReporterEvent, Resolver, SourceLocation, SourceType, SourceUrl,
+  SpecifierType, Target, TargetOptions, Transformer,
 };
 use rquickjs::{
   Class, Coerced, Ctx, FromJs, Function, IntoJs, JsLifetime, Object, Symbol, TypedArray,
@@ -1029,6 +1029,73 @@ impl EntryResolver for JsPlugin {
       .collect::<Result<_, parcel_core::Diagnostic>>()
       .map(Some)
       .map_err(Into::into)
+  }
+
+  fn generate_outputs(
+    &self,
+    entries: &[BuiltEntry],
+    bundle_graph: &BundleGraph,
+    options: &parcel_core::ParcelOptions,
+  ) -> Result<Vec<OutputFile>, parcel_core::DiagnosticList> {
+    let fs = options.bundle_fs();
+    with_call_scope(|scope| {
+      let graph = Rc::new(scope.wrap_graph(bundle_graph, options));
+      self.with_env(options, |ctx| {
+        let config = self.plugin_config(ctx, "entryResolver")?;
+        let Some(generate) = config.get::<_, Option<Function>>("generateOutputs")? else {
+          return Ok(Vec::new());
+        };
+        let args = Object::new(ctx.clone())?;
+        let built = rquickjs::Array::new(ctx.clone())?;
+        for (index, entry) in entries.iter().enumerate() {
+          let built_entry = Object::new(ctx.clone())?;
+          built_entry.set(
+            "path",
+            entry.path.to_path_buf().to_string_lossy().into_owned(),
+          )?;
+          built_entry.set("bundle", JsBundle::new(entry.bundle, graph.clone()))?;
+          built.set(index, built_entry)?;
+        }
+        args.set("entries", built)?;
+        args.set("bundleGraph", JsBundleGraph::new(graph.clone()))?;
+        args.set("config", self.config_to_js(ctx)?)?;
+        args.set(
+          "options",
+          JsOptions {
+            options: scope.wrap(options),
+          },
+        )?;
+        args.set("fs", plugin_fs(ctx, scope.wrap(&fs))?)?;
+        let result: rquickjs::Value = generate.call((This(config), args))?;
+        let result = await_promise(ctx, result)?;
+        if result.is_null() || result.is_undefined() {
+          return Ok(Vec::new());
+        }
+        let Some(result) = result.into_array() else {
+          return Err(rquickjs::Exception::throw_type(
+            ctx,
+            "generateOutputs must return an array of files, null or undefined",
+          ));
+        };
+        result
+          .iter::<Object>()
+          .map(|file| {
+            let file = file?;
+            let file_path: String = file.get("filePath")?;
+            if !Path::new(&file_path).is_absolute() {
+              return Err(rquickjs::Exception::throw_type(
+                ctx,
+                &format!("A generated file's filePath must be an absolute path, got: {file_path}"),
+              ));
+            }
+            Ok(OutputFile {
+              path: PathId::new(Path::new(&file_path)),
+              contents: content_to_bytes(ctx, file.get("contents")?)?,
+            })
+          })
+          .collect()
+      })
+    })
   }
 }
 

@@ -7,7 +7,7 @@ use fixedbitset::FixedBitSet;
 
 use crate::{
   AssetFlags, AssetIndex, AssetTag, AssetType, BundleBehavior, BundleFlags, DependencyResolution,
-  Environment, PathId, asset_graph::AssetGraph, bundle::Bundle, linker::LinkTable,
+  Entry, Environment, PathId, asset_graph::AssetGraph, bundle::Bundle, linker::LinkTable,
 };
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
@@ -629,6 +629,23 @@ impl<'a> BundleGraph<'a> {
         let index = AssetIndex::from_index(index);
         (asset.tags.contains(&tag) && !self.bundles_containing(index).is_empty()).then_some(index)
       })
+  }
+
+  /// The index of `entry`'s bundle, if it was built. The bundle may not contain the entry's asset: if
+  /// entries share code, theirs only run it from another bundle.
+  pub fn entry_bundle(&self, entry: &Entry) -> Option<usize> {
+    let asset = self.asset_graph.resolved_entry(entry)?;
+    let is_built = |bundle: &Bundle| {
+      bundle.flags.contains(BundleFlags::ENTRY) && bundle.main_entry_asset == Some(asset)
+    };
+    // A library may output the same file to several paths.
+    (entry.dist_entry.is_some())
+      .then(|| {
+        (self.bundles.iter())
+          .position(|bundle| is_built(bundle) && bundle.dist_path == entry.dist_entry)
+      })
+      .flatten()
+      .or_else(|| self.bundles.iter().position(is_built))
   }
 
   /// The index of the first bundle containing `asset`, if any.

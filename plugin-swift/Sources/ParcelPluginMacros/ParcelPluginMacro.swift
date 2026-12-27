@@ -94,6 +94,21 @@ public struct ParcelPluginMacro: DeclarationMacro {
       }
       """,
       """
+      @_cdecl("parcel_plugin_generate_outputs")
+      public func __parcel_plugin_generate_outputs(
+        _ entries: UnsafeRawPointer?,
+        _ entryCount: Int,
+        _ bundleGraph: UInt64,
+        _ options: UInt64,
+        _ outputs: UInt64,
+        _ state: UnsafeMutableRawPointer?,
+        _ diagnostic: UnsafeMutableRawPointer?
+      ) {
+        \(raw: exports).generateOutputs(
+          entries, entryCount, bundleGraph, options, outputs, state, diagnostic)
+      }
+      """,
+      """
       @_cdecl("parcel_plugin_name")
       public func __parcel_plugin_name(
         _ bundleGraph: UInt64,

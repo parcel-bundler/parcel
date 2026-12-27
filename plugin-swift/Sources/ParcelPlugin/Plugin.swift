@@ -136,6 +136,26 @@ public protocol EntryResolver: Plugin {
   /// Files read through `options` are tracked: a change to one resolves the entries
   /// again, as does creating one that was missing.
   func resolveEntry(_ path: String, options: Options) async throws -> [EntryOptions]?
+
+  /// Generates files from the finished build, e.g. a deployment platform's
+  /// configuration naming the server's modules and the browser's assets. Generates
+  /// none by default.
+  ///
+  /// `entries` are all those ``resolveEntry(_:options:)`` returned, in order, for each
+  /// path the build was given in turn. Called once per build, after every bundle is
+  /// written, so bundle names are final. Parcel writes the files, skipping those whose
+  /// contents didn't change, and deletes those a later build no longer generates. Files
+  /// read through `options` are tracked: a change to one generates the files again.
+  func generateOutputs(for entries: [BuiltEntry], in bundleGraph: BundleGraph, options: Options)
+    async throws -> [OutputFile]
+}
+
+extension EntryResolver {
+  public func generateOutputs(for entries: [BuiltEntry], in bundleGraph: BundleGraph, options: Options)
+    async throws -> [OutputFile]
+  {
+    []
+  }
 }
 
 /// Names output bundles.

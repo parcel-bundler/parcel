@@ -245,6 +245,40 @@ public enum PluginExports<P: Plugin> {
     }
   }
 
+  // ── Generate outputs ─────────────────────────────────────────────────────
+
+  public static func generateOutputs(
+    _ entries: UnsafeRawPointer?,
+    _ entryCount: Int,
+    _ bundleGraph: UInt64,
+    _ options: UInt64,
+    _ outputs: UInt64,
+    _ state: UnsafeMutableRawPointer?,
+    _ diagnostic: UnsafeMutableRawPointer?
+  ) {
+    guard let resolver = role(state, diagnostic, \.entryResolver, "an entry resolver") else {
+      return
+    }
+    let entries = UnsafeBufferPointer(
+      start: entries?.assumingMemoryBound(to: CParcelABI.BuiltEntry.self), count: entryCount
+    ).map(BuiltEntry.init)
+    let scope = CallScope("generateOutputs")
+    defer { scope.close() }
+
+    let result = runOnHostThread {
+      let options = Options(raw: options, scope: scope)
+      return try await resolver.generateOutputs(
+        for: entries, in: BundleGraph(raw: bundleGraph, options: options), options: options)
+    }
+    do {
+      for output in try result.get() {
+        try output.add(to: outputs)
+      }
+    } catch {
+      reportError(error, to: diagnostic)
+    }
+  }
+
   // ── Link ─────────────────────────────────────────────────────────────────
 
   public static func link(

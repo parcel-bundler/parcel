@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"unicode/utf8"
 	"unsafe"
 )
 
@@ -21,8 +22,39 @@ import (
 // the next entry resolver; an empty slice that is not nil resolves it to no
 // entries. Files read through options are tracked: a change to one resolves the
 // entries again.
+//
+// An entry resolver may also implement [OutputGenerator].
 type EntryResolver interface {
 	ResolveEntry(path string, options *Options) ([]EntryOptions, error)
+}
+
+// OutputGenerator is implemented by an [EntryResolver] that generates files from
+// the finished build, e.g. a deployment platform's configuration naming the
+// server's modules and the browser's assets. entries are all those its
+// ResolveEntry returned, in order, for each path the build was given in turn.
+//
+// It's called once per build, after every bundle is written, so bundle names are
+// final. Parcel writes the files, skipping those whose contents didn't change,
+// and deletes those a later build no longer generates. Files read through
+// options are tracked: a change to one generates the files again.
+type OutputGenerator interface {
+	GenerateOutputs(entries []BuiltEntry, bundleGraph *BundleGraph, options *Options) ([]OutputFile, error)
+}
+
+// BuiltEntry is an entry an [EntryResolver] resolved, once it's built.
+type BuiltEntry struct {
+	// Path is the path the build was given, which ResolveEntry resolved to the
+	// entry.
+	Path string
+	// Bundle is the entry's bundle, for [BundleGraph.Bundle].
+	Bundle BundleIndex
+}
+
+// OutputFile is a file an [OutputGenerator] generates from the finished build.
+type OutputFile struct {
+	// Path is the absolute path to write the file to.
+	Path     string
+	Contents Content
 }
 
 // EntryOptions is an entry an [EntryResolver] returns.
@@ -126,6 +158,54 @@ func parcel_plugin_resolve_entry(path *C.uint8_t, pathLen C.uintptr_t, rawOption
 		}
 	}
 	return entries != nil
+}
+
+//export parcel_plugin_generate_outputs
+func parcel_plugin_generate_outputs(rawEntries *C.BuiltEntry, entriesLen C.uintptr_t, rawGraph C.BundleGraph, rawOptions C.Options, rawOutputs C.Outputs, state unsafe.Pointer, diag *C.DiagnosticOptions) {
+	defer recoverDiagnostic("generate_outputs", diag)
+	// Parcel calls this for every entry resolver, whether it generates files or not.
+	plugin, err := pluginAs[EntryResolver](state, "ResolveEntry")
+	if err != nil {
+		writeDiagnostic(diag, err)
+		return
+	}
+	generator, ok := plugin.(OutputGenerator)
+	if !ok {
+		return
+	}
+	entries := make([]BuiltEntry, 0, int(entriesLen))
+	for _, entry := range unsafe.Slice(rawEntries, int(entriesLen)) {
+		entries = append(entries, BuiltEntry{
+			Path:   goString(unsafe.Pointer(entry.path), uintptr(entry.path_len)),
+			Bundle: BundleIndex(entry.bundle),
+		})
+	}
+	outputs, err := generator.GenerateOutputs(
+		entries,
+		&BundleGraph{ptr: rawGraph, options: rawOptions},
+		&Options{ptr: rawOptions},
+	)
+	if err != nil {
+		writeDiagnostic(diag, err)
+		return
+	}
+	for i := range outputs {
+		if err := outputs[i].add(rawOutputs); err != nil {
+			writeDiagnostic(diag, err)
+			return
+		}
+	}
+}
+
+func (f *OutputFile) add(outputs C.Outputs) error {
+	contents, err := contentString(f.Contents)
+	if err != nil {
+		return fmt.Errorf("could not write the generated file %s: %w", f.Path, err)
+	}
+	if !C.parcel_outputs_add(outputs, stringPtr(f.Path), C.uintptr_t(len(f.Path)), stringPtr(contents), C.uintptr_t(len(contents))) {
+		return fmt.Errorf("Parcel could not write the generated file %s: its path must be absolute", f.Path)
+	}
+	return nil
 }
 
 func (e *EntryOptions) add(entries C.Entries) error {
@@ -272,4 +352,21 @@ func borrowConditions(pinner *runtime.Pinner, names []string) (*C.CustomConditio
 	}
 	pinner.Pin(&conditions[0])
 	return &conditions[0], C.uintptr_t(len(conditions))
+}
+
+// contentString returns the bytes of content, without copying them.
+func contentString(content Content) (string, error) {
+	switch content := content.(type) {
+	case StringContent:
+		if !utf8.ValidString(string(content)) {
+			return "", errors.New("its StringContent contains invalid UTF-8")
+		}
+		return string(content), nil
+	case BytesContent:
+		return unsafe.String(unsafe.SliceData(content), len(content)), nil
+	case nil:
+		return "", errors.New("it has no contents")
+	default:
+		return "", errors.New("its Content is an unsupported implementation")
+	}
 }

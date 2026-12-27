@@ -3,8 +3,8 @@
 use std::path::{Path, PathBuf};
 
 use crate::{
-  Conditions, Diagnostic, Engines, Environment, ExportsConditions, OutputFormat, SourceType,
-  Version, ffi, with_sized,
+  BundleIndex, Conditions, Diagnostic, Engines, Environment, ExportsConditions, OutputFormat,
+  SourceType, Version, ffi, with_sized,
 };
 
 /// The target of an entry an entry resolver returns. Whatever is left `None` is filled in as for
@@ -345,6 +345,70 @@ impl EntryOptions {
         "Parcel could not add the entry {}: its paths must be absolute, and its target only use \
          options this version of Parcel supports",
         self.file_path.display()
+      )));
+    }
+    Ok(())
+  }
+}
+
+/// An entry the plugin resolved in [`Plugin::resolve_entry`](crate::Plugin::resolve_entry), once
+/// it's built, for [`Plugin::generate_outputs`](crate::Plugin::generate_outputs).
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct BuiltEntry<'a> {
+  /// The path the build was given, which the plugin resolved to the entry.
+  pub path: &'a Path,
+  /// The entry's bundle, for [`BundleGraph::bundle`](crate::BundleGraph::bundle).
+  pub bundle: BundleIndex,
+}
+
+impl<'a> BuiltEntry<'a> {
+  /// # Safety
+  ///
+  /// `raw` must be from the array Parcel passed, and `'a` must not outlive the call.
+  pub(crate) unsafe fn from_raw(raw: &ffi::BuiltEntry) -> Result<Self, Diagnostic> {
+    let path = unsafe { std::slice::from_raw_parts(raw.path, raw.path_len) };
+    let path = std::str::from_utf8(path)
+      .map_err(|_| Diagnostic::new("Parcel passed an entry path that is not valid UTF-8"))?;
+    Ok(BuiltEntry {
+      path: Path::new(path),
+      bundle: raw.bundle,
+    })
+  }
+}
+
+/// A file an entry resolver generates from the finished build, in
+/// [`Plugin::generate_outputs`](crate::Plugin::generate_outputs).
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutputFile {
+  /// The absolute path to write the file to.
+  pub path: PathBuf,
+  pub contents: Vec<u8>,
+}
+
+impl OutputFile {
+  pub fn new(path: impl Into<PathBuf>, contents: impl Into<Vec<u8>>) -> Self {
+    OutputFile {
+      path: path.into(),
+      contents: contents.into(),
+    }
+  }
+
+  pub(crate) fn add(&self, outputs: ffi::Outputs) -> Result<(), Diagnostic> {
+    let path = utf8_path(&self.path)?;
+    let added = unsafe {
+      crate::api::host!(outputs_add)(
+        outputs,
+        path.as_ptr(),
+        path.len(),
+        self.contents.as_ptr(),
+        self.contents.len(),
+      )
+    };
+    if !added {
+      return Err(Diagnostic::new(format!(
+        "Parcel could not write the generated file {}: its path must be absolute",
+        self.path.display()
       )));
     }
     Ok(())

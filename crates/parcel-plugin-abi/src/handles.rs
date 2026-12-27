@@ -40,6 +40,9 @@ pub type Diagnostics = u64;
 /// Opaque handle to the entries an entry resolver adds with `parcel_entries_add()`. Passed in
 /// `ResolveEntryArgs`, and valid until `parcel_plugin_resolve_entry()` returns.
 pub type Entries = u64;
+/// Opaque handle to the files an entry resolver generates with `parcel_outputs_add()`. Valid until
+/// `parcel_plugin_generate_outputs()` returns.
+pub type Outputs = u64;
 /// Index of an asset within the bundle graph.
 pub type AssetIndex = u32;
 /// Index of a bundle within the bundle graph.

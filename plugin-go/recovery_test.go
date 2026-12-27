@@ -36,6 +36,10 @@ func (*panickingPlugin) ResolveEntry(string, *Options) ([]EntryOptions, error) {
 	panic("resolve entry panic")
 }
 
+func (*panickingPlugin) GenerateOutputs([]BuiltEntry, *BundleGraph, *Options) ([]OutputFile, error) {
+	panic("generate outputs panic")
+}
+
 func (*panickingPlugin) Link(*BundleGraph, *LinkDependency, *Options) (*GeneratedModule, error) {
 	panic("link panic")
 }
