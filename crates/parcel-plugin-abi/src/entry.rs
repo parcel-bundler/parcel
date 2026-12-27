@@ -89,7 +89,7 @@ pub struct TargetOptions {
   pub environments_len: usize,
   /// Global names and member paths (`__DEV__`, `process.env.API_URL`, `import.meta.env.API_URL`)
   /// the target's code has replaced by JavaScript expressions, given as source code (`true`,
-  /// `"1.2.3"` with its quotes), like esbuild's `define`, when `PARCEL_TARGET_HAS_DEFINES` is set:
+  /// `"1.2.3"` with its quotes), when `PARCEL_TARGET_HAS_DEFINES` is set:
   /// an array of `defines_len`. Otherwise, none, or for the target of another environment, the
   /// entry's. Check `PARCEL_HAS_FIELD(target, defines_len)` before setting it.
   pub defines: *const TargetDefine,

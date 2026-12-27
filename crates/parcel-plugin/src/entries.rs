@@ -95,8 +95,8 @@ impl TargetOptions {
   }
 
   /// Replaces the global `name`, or a member path such as `process.env.API_URL` or
-  /// `import.meta.env.API_URL`, in the target's code with `expression`, JavaScript source code, like
-  /// esbuild's `define`: `.define("__DEV__", "false")`, or `.define("VERSION", "\"1.2.3\"")` for a
+  /// `import.meta.env.API_URL`, in the target's code with `expression`, JavaScript source code:
+  /// `.define("__DEV__", "false")`, or `.define("VERSION", "\"1.2.3\"")` for a
   /// string. Code for other environments derived from this target has them too, unless their own
   /// targets define their own.
   pub fn define(mut self, name: impl Into<String>, expression: impl Into<String>) -> Self {

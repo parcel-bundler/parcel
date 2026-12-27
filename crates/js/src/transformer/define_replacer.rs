@@ -10,7 +10,7 @@ use swc_core::{
 use crate::transformer::utils::*;
 
 /// Replaces what a target defines (see `parcel_core::Defines`) with their
-/// expressions, like esbuild's `define`: global identifiers (`__DEV__`) and member paths rooted in
+/// expressions: global identifiers (`__DEV__`) and member paths rooted in
 /// one (`process.browser`) or in `import.meta` (`import.meta.env.API_URL`), wherever they're read. Declared variables of the same name, and
 /// assignments, are left alone.
 pub struct DefineReplacer {

@@ -83,7 +83,7 @@ public struct TargetOptions: Hashable, Sendable {
   public var shouldOptimize: Bool?
   /// Globals, and member paths such as `process.env.API_URL` or
   /// `import.meta.env.API_URL`, the target's code has replaced by JavaScript
-  /// expressions, given as source code, like esbuild's `define`:
+  /// expressions, given as source code:
   /// `["__DEV__": "false", "VERSION": "\"1.2.3\""]`. Code for other environments
   /// derived from this target has them too, unless their own targets set theirs.
   public var defines: [String: String]?

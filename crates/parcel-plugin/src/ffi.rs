@@ -951,7 +951,7 @@ pub struct TargetOptions {
   #[doc = " The targets of other environments the entry's code switches to, e.g. the browser target of a\n server entry's client components: an array of `environments_len` of them, each initialized as\n this one is, or NULL. What they leave unset is that of the target derived from this one, not\n filled in as for an entry. Their own `environments` must be NULL and `is_library` false, and\n they can't configure this target's environment, or another one twice."]
   pub environments: *const TargetOptions,
   pub environments_len: usize,
-  #[doc = " Global names and member paths (`__DEV__`, `process.env.API_URL`, `import.meta.env.API_URL`)\n the target's code has replaced by JavaScript expressions, given as source code (`true`,\n `\"1.2.3\"` with its quotes), like esbuild's `define`, when `PARCEL_TARGET_HAS_DEFINES` is set:\n an array of `defines_len`. Otherwise, none, or for the target of another environment, the\n entry's. Check `PARCEL_HAS_FIELD(target, defines_len)` before setting it."]
+  #[doc = " Global names and member paths (`__DEV__`, `process.env.API_URL`, `import.meta.env.API_URL`)\n the target's code has replaced by JavaScript expressions, given as source code (`true`,\n `\"1.2.3\"` with its quotes), when `PARCEL_TARGET_HAS_DEFINES` is set:\n an array of `defines_len`. Otherwise, none, or for the target of another environment, the\n entry's. Check `PARCEL_HAS_FIELD(target, defines_len)` before setting it."]
   pub defines: *const TargetDefine,
   pub defines_len: usize,
 }

@@ -15,7 +15,7 @@ use swc_core::{
 
 use crate::transformer::utils::*;
 
-/// What `import.meta.env` has besides the environment variables, as Vite defines it.
+/// What `import.meta.env` has besides the environment variables.
 pub struct ImportMetaEnv {
   /// `MODE`: `"development"` or `"production"`.
   pub mode: &'static str,

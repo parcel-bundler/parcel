@@ -6,8 +6,7 @@ use std::{
 
 use xxhash_rust::xxh3::Xxh3;
 
-/// What a target's code has replaced at build time, like the `define` options of esbuild, Oxc and
-/// Vite: each global name or member path (`__DEV__`, `process.env.API_URL`,
+/// What a target's code has replaced at build time: each global name or member path (`__DEV__`, `process.env.API_URL`,
 /// `import.meta.env.API_URL`) maps to the JavaScript expression that replaces it, as source code:
 /// `"true"`, `"\"1.2.3\""` or `"globalThis.config"`. Part of a target's identity, so targets with
 /// different defines build their code separately.

@@ -79,7 +79,7 @@ type TargetOptions struct {
 	ShouldOptimize     *bool
 	// Defines replaces global names and member paths, such as __DEV__,
 	// process.env.API_URL or import.meta.env.API_URL, in the target's code with
-	// JavaScript expressions, given as source code, like esbuild's define:
+	// JavaScript expressions, given as source code:
 	// {"__DEV__": "false", "VERSION": `"1.2.3"`}. Code for other environments
 	// derived from this target has them too, unless their own targets set theirs,
 	// which may be empty but not nil for none.

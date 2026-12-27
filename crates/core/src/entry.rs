@@ -202,7 +202,7 @@ pub struct TargetOptions {
   /// Default: the build's `--optimize`, else in production mode.
   pub should_optimize: Option<bool>,
   /// Global names and member paths the target's code has replaced by JavaScript expressions,
-  /// given as source code, like esbuild's `define`: `{"__DEV__": "true"}`. Paths are rooted in a
+  /// given as source code: `{"__DEV__": "true"}`. Paths are rooted in a
   /// global or `import.meta` (`import.meta.env.VERSION`). Default: none, or for the target of
   /// another environment, the entry's.
   pub defines: Option<HashMap<String, String>>,
