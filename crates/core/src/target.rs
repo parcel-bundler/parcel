@@ -236,6 +236,15 @@ impl Target {
     )
   }
 
+  /// The public URL, ending with a slash, to append paths in the dist dir to: `/` when it's empty.
+  pub fn base_url(&self) -> String {
+    let mut url = self.public_url.clone();
+    if !url.ends_with('/') {
+      url.push('/');
+    }
+    url
+  }
+
   /// Whether the public URL is relative to the page, e.g. `./`, rather than empty (the root), a
   /// path, or an absolute URL.
   pub fn has_relative_public_url(&self) -> bool {

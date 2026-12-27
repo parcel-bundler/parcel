@@ -704,7 +704,7 @@ pub fn transform_to_ast(
                   },
                   dev: config.is_development,
                   ssr: !config.is_browser(),
-                  base_url: config.target.public_url.clone(),
+                  base_url: config.target.base_url(),
                 }),
                 env: &config.env,
                 is_browser: config.is_browser(),

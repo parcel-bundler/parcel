@@ -23,7 +23,7 @@ pub struct ImportMetaEnv {
   pub dev: bool,
   /// `SSR`: whether the code runs on a server.
   pub ssr: bool,
-  /// `BASE_URL`: the target's public URL.
+  /// `BASE_URL`: the target's public URL, ending with a slash.
   pub base_url: String,
 }
 

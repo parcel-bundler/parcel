@@ -1237,13 +1237,9 @@ fn write_runtime_globals(
       true,
     )?;
 
-    let mut public_url = bundle.target.public_url.clone();
-    if !public_url.ends_with('/') {
-      public_url.push('/');
-    }
     printer.write_var(
       runtime_name(should_optimize, "publicUrl", RUNTIME_PUBLIC_URL),
-      &serde_json::to_string(&public_url)?,
+      &serde_json::to_string(&bundle.target.base_url())?,
       true,
     )?;
   }
