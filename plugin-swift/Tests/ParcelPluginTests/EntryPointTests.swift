@@ -94,11 +94,13 @@ private struct FrameworkPlugin: EntryResolver, Linker, Resolver {
     case 0:
       #expect(dependency.importer == 7)
       #expect(dependency.bundle == nil)
-      return ParcelPlugin.GeneratedModule("module.exports = \(require: dependency.target);")
+      return ParcelPlugin.GeneratedModule("module.exports = \(require: 3);")
     case 1:
       return ParcelPlugin.GeneratedModule("\(bundleURL: dependency.bundle ?? -1)", id: "my-id")
     case 2:
       throw ParcelPlugin.Diagnostic("cannot link")
+    case 3:
+      return ParcelPlugin.GeneratedModule(exports: ["b": "1", "a": "\(importSymbol: "x", from: 2)"])
     default:
       return nil
     }
@@ -375,6 +377,16 @@ func mockEntryPointFunctions(_ api: inout ParcelApi) {
     return true
   }
   // Asset n uses n exports.
+  // Dependency 4 of asset 1 requests "a" from asset 2, where it's "b", and "x", which
+  // nothing provides.
+  api.bundle_graph_get_dependency_symbols = { buffer, graph, asset, dependency in
+    guard let buffer, asset == 1, dependency == 4 else { return false }
+    let symbols: [UInt8] =
+      [1, 0, 0, 0, 0x61, 2, 0, 0, 0, 1, 0, 0, 0, 0x62]
+      + [1, 0, 0, 0, 0x78, 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0]
+    buffer.pointee = hostBuffer(symbols, isUTF8: false, owner: graph)
+    return true
+  }
   api.bundle_graph_get_used_exports = { buffer, graph, asset in
     guard let buffer, asset < 3 else { return false }
     let names = (0..<asset).flatMap { index in
@@ -440,6 +452,7 @@ private func withDiagnostic<R>(
 private struct LinkOutcome: Equatable {
   var generated = false
   var code: [UInt8]?
+  var exports: [UInt8]?
   var id: String?
   var errors: [String] = []
 }
@@ -454,6 +467,7 @@ private func linkOutcome(
     let ((), errors) = withDiagnostic { body(result, $0) }
     return LinkOutcome(
       generated: result.pointee.generated, code: takeBytes(&result.pointee.code),
+      exports: takeBytes(&result.pointee.exports),
       id: takeString(&result.pointee.id), errors: errors)
   }
 }
@@ -634,7 +648,6 @@ private func linkOutcome(
           dependency.pointee.size = UInt(size)
           dependency.pointee.importer = 7
           dependency.pointee.dependency_index = index
-          dependency.pointee.target = 3
           dependency.pointee.bundle = bundle
           parcel_plugin_link(1, dependency, 1, result, state, diagnostic)
         }
@@ -650,6 +663,14 @@ private func linkOutcome(
   @Test func linksWithAnID() {
     let code: GeneratedCode = "\(bundleURL: 5)"
     #expect(link(1, bundle: 5) == LinkOutcome(generated: true, code: code.encoded, id: "my-id"))
+  }
+
+  @Test func linksWithExports() {
+    let symbol: [UInt8] = [8, 2, 0, 0, 0, 1, 0, 0, 0, 0x78]
+    let text: [UInt8] = [0, 1, 0, 0, 0, 0x31]
+    // Sorted by name.
+    let exports = [1, 0, 0, 0, 0x61, 10, 0, 0, 0] + symbol + [1, 0, 0, 0, 0x62, 6, 0, 0, 0] + text
+    #expect(link(3) == LinkOutcome(generated: true, exports: exports))
   }
 
   @Test func leavesOtherDependenciesAlone() {
@@ -874,6 +895,14 @@ private func linkOutcome(
 
       #expect(graph.usedExports(of: 2) == ["export0", "export1"])
       #expect(graph.usedExports(of: 0) == [])
+
+      #expect(
+        graph.symbols(ofDependency: 4, of: 1) == [
+          DependencySymbol(name: "a", asset: 2, exportName: "b"),
+          DependencySymbol(name: "x", asset: nil, exportName: ""),
+        ])
+      #expect(graph.symbols(ofDependency: 0, of: 9) == [])
+      #expect(graph.symbols(ofDependency: -1, of: 1) == [])
     }
   }
 }

@@ -12,7 +12,7 @@ use parcel_core::{
   AssetIndex as CoreAssetIndex, BundleGraph as CoreBundleGraph, CodePart,
   Diagnostic as CoreDiagnostic, DiagnosticList, GenerateDependency as CoreGenerateDependency,
   GeneratedCode, GeneratedFor, GeneratedModule as CoreGeneratedModule,
-  LinkDependency as CoreLinkDependency, ParcelOptions,
+  LinkDependency as CoreLinkDependency, ParcelOptions, SymbolName,
 };
 
 use crate::{
@@ -22,9 +22,11 @@ use crate::{
 
 /// A run of UTF-8 text: a `uint32_t` byte length, then the bytes.
 pub const PARCEL_CODE_TEXT: u8 = 0;
-/// An expression for an asset's exports: a `uint32_t` asset index. Parcel makes sure the asset's
-/// bundle is loaded before the module runs. An asset that uses top-level await is evaluated first
-/// too, but only a module that replaces a static import can require one.
+/// An expression that evaluates an asset where it's written, for its exports object: a `uint32_t`
+/// asset index. It only has the exports something else uses, and the build fails if the asset isn't
+/// in a bundle. Parcel makes sure the asset's bundle is loaded before the module runs. An asset that
+/// uses top-level await is evaluated first too, but only a module that replaces a static import can
+/// require one.
 pub const PARCEL_CODE_REQUIRE: u8 = 1;
 /// A string literal of an asset's id, which it keeps in the output: a `uint32_t` asset index.
 pub const PARCEL_CODE_ASSET_ID: u8 = 2;
@@ -41,9 +43,15 @@ pub const PARCEL_CODE_IMPORT_MAP: u8 = 5;
 pub const PARCEL_CODE_QUOTE_START: u8 = 6;
 /// Ends the string literal the last unmatched `PARCEL_CODE_QUOTE_START` started.
 pub const PARCEL_CODE_QUOTE_END: u8 = 7;
+/// An expression for an export of an asset, e.g. a symbol from
+/// `parcel_bundle_graph_get_dependency_symbols()`: a `uint32_t` asset index, then the export's name
+/// as a `uint32_t` byte length and UTF-8. `*` is the whole exports object. Like an import, it
+/// evaluates the asset before the module, and loads its bundle first.
+pub const PARCEL_CODE_IMPORT_SYMBOL: u8 = 8;
 
-/// The dependency `parcel_plugin_link()` links, and what it resolved to. Parcel allocates it and
-/// sets `size`. Check fields after the first layout with `PARCEL_HAS_FIELD()`.
+/// The dependency `parcel_plugin_link()` links. The symbols it requests, and the assets they come
+/// from, are `parcel_bundle_graph_get_dependency_symbols()`. Parcel allocates it and sets `size`.
+/// Check fields after the first layout with `PARCEL_HAS_FIELD()`.
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct LinkDependency {
@@ -53,8 +61,6 @@ pub struct LinkDependency {
   pub importer: AssetIndex,
   /// The index of the dependency among the importer's.
   pub dependency_index: usize,
-  /// The asset the dependency resolved to.
-  pub target: AssetIndex,
   /// The bundle the dependency loads, when it resolved to an asset in another bundle, or
   /// `PARCEL_INVALID_BUNDLE_INDEX`.
   pub bundle: BundleIndex,
@@ -96,8 +102,15 @@ pub struct GeneratedModule {
   pub generated: bool,
   /// The module's code, in CommonJS form, as a sequence of parts written with
   /// `parcel_buffer_write()`. Each part is a `PARCEL_CODE_*` byte followed by its payload, with
-  /// integers in little-endian byte order.
+  /// integers in little-endian byte order. It runs before `exports` are evaluated, or may assign its
+  /// own.
   pub code: Buffer,
+  /// The module's exports, written with `parcel_buffer_write()`: for each, its name as a `uint32_t`
+  /// byte length and UTF-8, then an expression for it as a `uint32_t` byte length and parts, like
+  /// `code`. An export named `*` is the whole exports object. These should include every symbol the
+  /// dependency requests. An expression that uses `PARCEL_CODE_IMPORT_SYMBOL` is evaluated when the
+  /// export is first read.
+  pub exports: Buffer,
   /// The module's id in the output, which must be unique and stable between builds. Leave empty
   /// for one Parcel derives from the plugin and what the module was generated for.
   pub id: Buffer,
@@ -111,6 +124,7 @@ impl_extensible!(
 impl Drop for GeneratedModule {
   fn drop(&mut self) {
     parcel_buffer_free(&mut self.code);
+    parcel_buffer_free(&mut self.exports);
     parcel_buffer_free(&mut self.id);
   }
 }
@@ -146,12 +160,11 @@ fn decode_code(
       }
     };
     let part = match kind {
-      PARCEL_CODE_TEXT => {
-        let len = reader.u32()? as usize;
-        let text = std::str::from_utf8(reader.bytes(len)?)
-          .map_err(|_| "contains text that isn't valid UTF-8".to_owned())?;
-        CodePart::Text(text.to_owned())
-      }
+      PARCEL_CODE_TEXT => CodePart::Text(reader.text()?.to_owned()),
+      PARCEL_CODE_IMPORT_SYMBOL => CodePart::ImportSymbol {
+        asset: asset(&mut reader)?,
+        name: reader.text()?.into(),
+      },
       PARCEL_CODE_REQUIRE => CodePart::Require(asset(&mut reader)?),
       PARCEL_CODE_ASSET_ID => CodePart::AssetId(asset(&mut reader)?),
       PARCEL_CODE_BUNDLE_NAME => CodePart::BundleName(bundle(&mut reader)?),
@@ -190,6 +203,23 @@ fn decode_code(
   Ok(stack.pop().unwrap())
 }
 
+/// Decodes a generated module's exports, checking their code like `decode_code`.
+fn decode_exports(
+  bytes: &[u8],
+  asset_count: usize,
+  bundle_count: usize,
+) -> Result<Vec<(SymbolName, GeneratedCode)>, String> {
+  let mut reader = Reader { bytes, offset: 0 };
+  let mut exports = Vec::new();
+  while !reader.done() {
+    let name = reader.text()?;
+    let len = reader.u32()? as usize;
+    let code = decode_code(reader.bytes(len)?, asset_count, bundle_count)?;
+    exports.push((name.into(), code));
+  }
+  Ok(exports)
+}
+
 struct Reader<'a> {
   bytes: &'a [u8],
   offset: usize,
@@ -217,6 +247,13 @@ impl<'a> Reader<'a> {
 
   fn u32(&mut self) -> Result<u32, String> {
     Ok(u32::from_le_bytes(self.bytes(4)?.try_into().unwrap()))
+  }
+
+  /// A byte length, then UTF-8.
+  fn text(&mut self) -> Result<&'a str, String> {
+    let len = self.u32()? as usize;
+    std::str::from_utf8(self.bytes(len)?)
+      .map_err(|_| "contains text that isn't valid UTF-8".to_owned())
   }
 
   fn u64(&mut self) -> Result<u64, String> {
@@ -250,13 +287,19 @@ impl CPlugin {
       }
       .into()
     };
-    let bytes = if result.code.data.is_null() {
-      &[][..]
-    } else {
-      unsafe { std::slice::from_raw_parts(result.code.data, result.code.len) }
+    let bytes = |buffer: &Buffer| {
+      if buffer.data.is_null() {
+        &[][..]
+      } else {
+        unsafe { std::slice::from_raw_parts(buffer.data, buffer.len) }
+      }
     };
-    let code = decode_code(bytes, graph.asset_graph.assets.len(), graph.bundles.len())
-      .map_err(|message| error(format!("The code {} generated {message}.", self.origin)))?;
+    let asset_count = graph.asset_graph.assets.len();
+    let bundle_count = graph.bundles.len();
+    let malformed = |message| error(format!("The code {} generated {message}.", self.origin));
+    let code = decode_code(bytes(&result.code), asset_count, bundle_count).map_err(malformed)?;
+    let exports =
+      decode_exports(bytes(&result.exports), asset_count, bundle_count).map_err(malformed)?;
     let id = if result.id.data.is_null() || result.id.len == 0 {
       default_id()
     } else {
@@ -277,7 +320,7 @@ impl CPlugin {
     Ok(Some(CoreGeneratedModule::from_code(
       id,
       code,
-      Vec::new(),
+      exports,
       generated_for,
       graph,
     )))
@@ -347,7 +390,6 @@ impl parcel_core::Linker for CPlugin {
       size: size_of::<LinkDependency>(),
       importer: dependency.importer_index.0,
       dependency_index: dependency.dependency_index,
-      target: dependency.target_index.0,
       bundle: dependency
         .bundle_index
         .map_or(crate::PARCEL_INVALID_BUNDLE_INDEX, |index| index as usize),
@@ -473,6 +515,31 @@ mod tests {
     expected.push(CodePart::Quoted(quoted));
     expected.push_str(");");
     assert_eq!(code, expected);
+  }
+
+  #[test]
+  fn decodes_exports() {
+    let mut symbol = asset(PARCEL_CODE_IMPORT_SYMBOL, 1);
+    symbol.extend_from_slice(&text("add")[1..]);
+    let value = [text("log("), symbol, text(")")].concat();
+    let mut bytes = text("a-b")[1..].to_vec();
+    bytes.extend_from_slice(&(value.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(&value);
+    let mut expected = GeneratedCode::default();
+    expected.push_str("log(");
+    expected.push(CodePart::ImportSymbol {
+      asset: CoreAssetIndex(1),
+      name: "add".into(),
+    });
+    expected.push_str(")");
+    assert_eq!(
+      decode_exports(&bytes, 2, 0),
+      Ok(vec![("a-b".into(), expected)])
+    );
+    assert_eq!(decode_exports(&[], 0, 0), Ok(Vec::new()));
+    // The export's code is checked, and can't run past its length.
+    assert!(decode_exports(&bytes, 1, 0).is_err());
+    assert!(decode_exports(&bytes[..bytes.len() - 1], 2, 0).is_err());
   }
 
   #[test]

@@ -125,19 +125,35 @@ The IDs and names of assets and bundles aren't known until the module is package
 
 ```go
 func (*Framework) Link(graph *parcel.BundleGraph, dependency *parcel.LinkDependency, _ *parcel.Options) (*parcel.GeneratedModule, error) {
-	target, ok := graph.Asset(dependency.Target)
-	if !ok || !target.HasTag(serverFunctions) {
+	isLinked := false
+	exports := map[string]*parcel.GeneratedCode{}
+	for _, symbol := range graph.DependencySymbols(dependency.Importer, dependency.DependencyIndex) {
+		asset, ok := graph.Asset(symbol.Asset)
+		if !ok {
+			continue
+		}
+		code := &parcel.GeneratedCode{}
+		if asset.HasTag(serverFunctions) {
+			isLinked = true
+			code.WriteString("{id: ")
+			code.WriteAssetID(symbol.Asset)
+			fmt.Fprintf(code, ", name: %q}", symbol.ExportName)
+		} else {
+			code.WriteImportSymbol(symbol.Asset, symbol.ExportName)
+		}
+		exports[symbol.Name] = code
+	}
+	if !isLinked {
 		return nil, nil
 	}
-	var code parcel.GeneratedCode
-	for _, name := range graph.UsedExports(dependency.Target) {
-		fmt.Fprintf(&code, "exports[%q] = {id: ", name)
-		code.WriteAssetID(dependency.Target)
-		code.WriteString("};\n")
-	}
-	return &parcel.GeneratedModule{Code: &code}, nil
+	return &parcel.GeneratedModule{Exports: exports}, nil
 }
 ```
+
+`DependencySymbols` has the symbols an import uses, and the assets they come from, which may be ones the
+imported file re-exports. The module replaces all of them, so pass through those the linker doesn't
+handle with `WriteImportSymbol`. `WriteRequire` evaluates a module where it's written instead, for
+loading it later.
 
 `serverFunctions` is a tag, a marker a transformer puts on an asset with `asset.AddTag`, or a resolver
 with `parcel.Resolved(path, "").WithTag(tag)`, for a linker to find it by. Tags are namespaced by the

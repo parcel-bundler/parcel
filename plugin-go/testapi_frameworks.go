@@ -186,6 +186,16 @@ static bool fw_used_exports(struct Buffer *buf, BundleGraph graph, AssetIndex as
   fw_write(buf, names, len, false);
   return true;
 }
+// Dependency n of asset 1 requests "a" from asset 2, where it's "b", if n is 4, and
+// "x", which nothing provides.
+static bool fw_dependency_symbols(struct Buffer *buf, BundleGraph graph, AssetIndex asset, uintptr_t dependency) {
+  if (asset != 1) return false;
+  const uint8_t symbols[27] = {1, 0, 0, 0, 'a', 2, 0, 0, 0, 1, 0, 0, 0, 'b',
+                               1, 0, 0, 0, 'x', 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0};
+  if (dependency == 4) fw_write(buf, symbols, sizeof(symbols), false);
+  else fw_write(buf, symbols + 14, sizeof(symbols) - 14, false);
+  return true;
+}
 static bool fw_referenced_bundles(struct Buffer *buf, BundleGraph graph, BundleIndex bundle) {
   if (bundle > 9) return false;
   uint8_t indices[80] = {0};
@@ -234,6 +244,7 @@ static void install_framework_api(struct ParcelApi *api) {
   api->bundle_graph_get_asset = fw_get_asset;
   api->bundle_graph_get_assets_with_tag = fw_assets_with_tag;
   api->bundle_graph_get_used_exports = fw_used_exports;
+  api->bundle_graph_get_dependency_symbols = fw_dependency_symbols;
   api->bundle_graph_get_referenced_bundles = fw_referenced_bundles;
   api->options_get_dist_dir = fw_get_dist_dir;
   api->options_get_public_url = fw_get_public_url;
@@ -334,6 +345,7 @@ func callGenerateOutputs(plugin any, entries []BuiltEntry) string {
 type linkOutcome struct {
 	linked  bool
 	code    string
+	exports string
 	id      string
 	message string
 }
@@ -350,6 +362,7 @@ func withGeneratedModule(plugin any, call func(result *C.GeneratedModule, state 
 	outcome.message = withDiagnostic(func(diag *C.DiagnosticOptions) { call(result, state, diag) })
 	outcome.linked = bool(result.generated)
 	outcome.code = string(bufferBytes(&result.code))
+	outcome.exports = string(bufferBytes(&result.exports))
 	outcome.id = string(bufferBytes(&result.id))
 	return outcome
 }
@@ -366,14 +379,13 @@ const (
 	resolveResultWithoutHasCode = unsafe.Offsetof(C.ResolveResult{}.has_code)
 )
 
-// callLink calls parcel_plugin_link for dependency 4 of asset 1, which resolved to
-// asset 2 in bundle.
+// callLink calls parcel_plugin_link for dependency 4 of asset 1, which loads bundle.
 func callLink(plugin any, size, bundle uintptr) linkOutcome {
 	return withGeneratedModule(plugin, func(result *C.GeneratedModule, state unsafe.Pointer, diag *C.DiagnosticOptions) {
 		dependency := (*C.LinkDependency)(C.calloc(1, C.sizeof_LinkDependency))
 		defer C.free(unsafe.Pointer(dependency))
 		dependency.size = C.uintptr_t(size)
-		dependency.importer, dependency.dependency_index, dependency.target = 1, 4, 2
+		dependency.importer, dependency.dependency_index = 1, 4
 		dependency.bundle = C.BundleIndex(bundle)
 		parcel_plugin_link(1, dependency, 1, result, state, diag)
 	})

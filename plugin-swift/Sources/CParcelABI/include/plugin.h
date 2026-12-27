@@ -93,9 +93,11 @@
 #define PARCEL_CODE_TEXT 0
 
 /**
- * An expression for an asset's exports: a `uint32_t` asset index. Parcel makes sure the asset's
- * bundle is loaded before the module runs. An asset that uses top-level await is evaluated first
- * too, but only a module that replaces a static import can require one.
+ * An expression that evaluates an asset where it's written, for its exports object: a `uint32_t`
+ * asset index. It only has the exports something else uses, and the build fails if the asset isn't
+ * in a bundle. Parcel makes sure the asset's bundle is loaded before the module runs. An asset that
+ * uses top-level await is evaluated first too, but only a module that replaces a static import can
+ * require one.
  */
 #define PARCEL_CODE_REQUIRE 1
 
@@ -131,6 +133,14 @@
  * Ends the string literal the last unmatched `PARCEL_CODE_QUOTE_START` started.
  */
 #define PARCEL_CODE_QUOTE_END 7
+
+/**
+ * An expression for an export of an asset, e.g. a symbol from
+ * `parcel_bundle_graph_get_dependency_symbols()`: a `uint32_t` asset index, then the export's name
+ * as a `uint32_t` byte length and UTF-8. `*` is the whole exports object. Like an import, it
+ * evaluates the asset before the module, and loads its bundle first.
+ */
+#define PARCEL_CODE_IMPORT_SYMBOL 8
 
 enum BundleBehavior
 #if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
@@ -1504,6 +1514,10 @@ typedef struct ParcelApi {
                       uintptr_t path_len,
                       const uint8_t *contents,
                       uintptr_t contents_len);
+  bool (*bundle_graph_get_dependency_symbols)(struct Buffer *buf,
+                                              BundleGraph bundle_graph,
+                                              AssetIndex asset,
+                                              uintptr_t dependency_index);
 } ParcelApi;
 
 /**
@@ -1777,8 +1791,9 @@ typedef struct BuiltEntry {
 } BuiltEntry;
 
 /**
- * The dependency `parcel_plugin_link()` links, and what it resolved to. Parcel allocates it and
- * sets `size`. Check fields after the first layout with `PARCEL_HAS_FIELD()`.
+ * The dependency `parcel_plugin_link()` links. The symbols it requests, and the assets they come
+ * from, are `parcel_bundle_graph_get_dependency_symbols()`. Parcel allocates it and sets `size`.
+ * Check fields after the first layout with `PARCEL_HAS_FIELD()`.
  */
 typedef struct LinkDependency {
   /**
@@ -1793,10 +1808,6 @@ typedef struct LinkDependency {
    * The index of the dependency among the importer's.
    */
   uintptr_t dependency_index;
-  /**
-   * The asset the dependency resolved to.
-   */
-  AssetIndex target;
   /**
    * The bundle the dependency loads, when it resolved to an asset in another bundle, or
    * `PARCEL_INVALID_BUNDLE_INDEX`.
@@ -1842,9 +1853,18 @@ typedef struct GeneratedModule {
   /**
    * The module's code, in CommonJS form, as a sequence of parts written with
    * `parcel_buffer_write()`. Each part is a `PARCEL_CODE_*` byte followed by its payload, with
-   * integers in little-endian byte order.
+   * integers in little-endian byte order. It runs before `exports` are evaluated, or may assign its
+   * own.
    */
   struct Buffer code;
+  /**
+   * The module's exports, written with `parcel_buffer_write()`: for each, its name as a `uint32_t`
+   * byte length and UTF-8, then an expression for it as a `uint32_t` byte length and parts, like
+   * `code`. An export named `*` is the whole exports object. These should include every symbol the
+   * dependency requests. An expression that uses `PARCEL_CODE_IMPORT_SYMBOL` is evaluated when the
+   * export is first read.
+   */
+  struct Buffer exports;
   /**
    * The module's id in the output, which must be unique and stable between builds. Leave empty
    * for one Parcel derives from the plugin and what the module was generated for.
@@ -2644,6 +2664,20 @@ static inline bool parcel_outputs_add(Outputs outputs, const uint8_t *path, uint
     return zero;
   }
   return parcel_api->outputs_add(outputs, path, path_len, contents, contents_len);
+}
+
+/** Appended after the first layout: check `parcel_api_has_bundle_graph_get_dependency_symbols()`. */
+static inline bool parcel_api_has_bundle_graph_get_dependency_symbols(void) {
+  return PARCEL_API_HAS(bundle_graph_get_dependency_symbols);
+}
+
+/** Does nothing and returns zero when Parcel is too old to provide it. */
+static inline bool parcel_bundle_graph_get_dependency_symbols(struct Buffer *buf, BundleGraph bundle_graph, AssetIndex asset, uintptr_t dependency_index) {
+  if (!PARCEL_API_HAS(bundle_graph_get_dependency_symbols)) {
+    bool zero = {0};
+    return zero;
+  }
+  return parcel_api->bundle_graph_get_dependency_symbols(buf, bundle_graph, asset, dependency_index);
 }
 
 /**

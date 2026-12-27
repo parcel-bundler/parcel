@@ -172,8 +172,10 @@ public protocol Namer: Plugin {
 /// Every method generates nothing by default; implement those you need. Parcel
 /// calls them in parallel.
 public protocol Linker: Plugin {
-  /// Returns the module the importer of `dependency` sees in place of the asset it
-  /// resolved to, or `nil` to leave the dependency to the next linker.
+  /// Returns the module the importer of `dependency` sees in place of what it
+  /// resolved to, or `nil` to leave the dependency to the next linker. The module
+  /// replaces all of the symbols the dependency requests: see
+  /// ``BundleGraph/symbols(ofDependency:of:)``.
   ///
   /// For application targets, called for each dependency that resolves to an
   /// asset, so return quickly for those the linker doesn't handle.

@@ -5,6 +5,7 @@ package parcel
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -49,7 +50,7 @@ func TestLinkersGenerateModules(t *testing.T) {
 			expected linkOutcome
 		}{
 			{"Link", callLink(linker(func(d *LinkDependency) (*GeneratedModule, error) {
-				if *d != (LinkDependency{Importer: 1, DependencyIndex: 4, Target: 2, Bundle: 3}) {
+				if *d != (LinkDependency{Importer: 1, DependencyIndex: 4, Bundle: 3}) {
 					t.Errorf("unexpected dependency %+v", *d)
 				}
 				return module("a", "id"), nil
@@ -69,6 +70,15 @@ func TestLinkersGenerateModules(t *testing.T) {
 			{"LinkEntry", callLinkEntry(entryLinker(func(bundle BundleIndex) (*GeneratedModule, error) {
 				return module(fmt.Sprint(bundle), ""), nil
 			}), 7), linkOutcome{linked: true, code: text("7")}},
+
+			// Sorted by name.
+			{"exports", callLink(linker(func(*LinkDependency) (*GeneratedModule, error) {
+				var a, b GeneratedCode
+				a.WriteImportSymbol(2, "x")
+				b.WriteString("1")
+				return &GeneratedModule{Exports: map[string]*GeneratedCode{"b": &b, "a": &a}}, nil
+			}), linkDependencySize, 3), linkOutcome{linked: true, exports: "\x01\x00\x00\x00a\x0a\x00\x00\x00" +
+				"\x08\x02\x00\x00\x00\x01\x00\x00\x00x" + "\x01\x00\x00\x00b\x06\x00\x00\x00" + text("1")}},
 
 			// An empty module is a module.
 			{"an empty module", callLink(linker(func(*LinkDependency) (*GeneratedModule, error) {
@@ -151,6 +161,7 @@ func TestGeneratedCodeEncodesParts(t *testing.T) {
 	fmt.Fprintf(&code, "=%d", 1)
 	code.WriteRequire(0x01020304)
 	code.WriteAssetID(5)
+	code.WriteImportSymbol(3, "né")
 	code.WriteBundleName(0x0102030405)
 	code.WriteImportMap(1, 2)
 	code.WriteImportMap()
@@ -162,6 +173,7 @@ func TestGeneratedCodeEncodesParts(t *testing.T) {
 	expected := text("a=1") +
 		"\x01\x04\x03\x02\x01" +
 		"\x02\x05\x00\x00\x00" +
+		"\x08\x03\x00\x00\x00\x03\x00\x00\x00né" +
 		"\x03\x05\x04\x03\x02\x01\x00\x00\x00" +
 		"\x05\x02\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x02\x00\x00\x00\x00\x00\x00\x00" +
 		"\x05\x00\x00\x00\x00" +
@@ -211,6 +223,15 @@ func TestBundleGraphQueries(t *testing.T) {
 		}
 		if exports := graph.UsedExports(0); len(exports) != 0 {
 			t.Errorf("expected no exports, got %q", exports)
+		}
+		if symbols := graph.DependencySymbols(1, 4); !slices.Equal(symbols, []DependencySymbol{
+			{Name: "a", Asset: 2, ExportName: "b"},
+			{Name: "x", Asset: InvalidAssetIndex},
+		}) {
+			t.Errorf("unexpected symbols %+v", symbols)
+		}
+		if symbols := graph.DependencySymbols(9, 0); len(symbols) != 0 {
+			t.Errorf("expected no symbols, got %+v", symbols)
 		}
 		if bundles := graph.ReferencedBundles(2); fmt.Sprint(bundles) != "[2 1 0]" {
 			t.Errorf("unexpected bundles %v", bundles)

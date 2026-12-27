@@ -139,18 +139,28 @@ final ids and names Parcel fills in later:
 func link(_ dependency: LinkDependency, in bundleGraph: BundleGraph, options: Options)
   async throws -> GeneratedModule?
 {
-  guard bundleGraph.asset(at: dependency.target)?.hasTag(Self.serverModule) == true else {
-    return nil
+  var isLinked = false
+  var exports: [String: GeneratedCode] = [:]
+  for symbol in bundleGraph.symbols(
+    ofDependency: dependency.dependencyIndex, of: dependency.importer)
+  {
+    guard let asset = symbol.asset else { continue }
+    exports[symbol.name] = "\(importSymbol: symbol.exportName, from: asset)"
+    if bundleGraph.asset(at: asset)?.hasTag(Self.serverModule) == true {
+      isLinked = true
+      exports[symbol.name] = "{id: \(assetID: asset)}"
+    }
   }
-  return GeneratedModule(
-    """
-    exports.id = \(assetID: dependency.target);
-    exports.call = (...args) => \(require: dependency.target).default(...args);
-    """)
+  return isLinked ? GeneratedModule(exports: exports) : nil
 }
 ```
 
-There are also `\(bundleName:)`, `\(bundleURL:)`, `\(importMap:)`, and `\(quote:)`,
+`symbols(ofDependency:of:)` has the symbols an import uses, and the assets they come from,
+which may be ones the imported file re-exports. The module replaces all of them, so pass
+through those the linker doesn't handle with `\(importSymbol:from:)`.
+
+`\(require:)` evaluates a module where it's written instead, for loading it later. There are
+also `\(bundleName:)`, `\(bundleURL:)`, `\(importMap:)`, and `\(quote:)`,
 which makes a string literal of other `GeneratedCode`. Anything without a label is
 inserted as code, unescaped, so make a value a JavaScript string literal first.
 
