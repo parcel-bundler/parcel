@@ -4,6 +4,7 @@ package parcel
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -19,11 +20,11 @@ func (r *entryResolver) ResolveEntry(path string, options *Options) ([]EntryOpti
 
 type outputGenerator struct {
 	entryResolver
-	generate func(path string, graph *BundleGraph, options *Options) ([]OutputFile, error)
+	generate func(entries []BuiltEntry, graph *BundleGraph, options *Options) ([]OutputFile, error)
 }
 
-func (g *outputGenerator) GenerateOutputs(path string, graph *BundleGraph, options *Options) ([]OutputFile, error) {
-	return g.generate(path, graph, options)
+func (g *outputGenerator) GenerateOutputs(entries []BuiltEntry, graph *BundleGraph, options *Options) ([]OutputFile, error) {
+	return g.generate(entries, graph, options)
 }
 
 // resolvesTo returns an entry resolver that resolves any path to entries.
@@ -146,10 +147,11 @@ func TestResolveEntryFailures(t *testing.T) {
 
 func TestGenerateOutputs(t *testing.T) {
 	withFrameworkHost(0, func(host frameworkHost) {
+		built := []BuiltEntry{{Path: "/project", Bundle: 2}, {Path: "/project", Bundle: 0}, {Path: "/other.js", Bundle: 1}}
 		generates := func(outputs []OutputFile, err error) *outputGenerator {
-			return &outputGenerator{generate: func(path string, graph *BundleGraph, _ *Options) ([]OutputFile, error) {
-				if path != "/project" || graph.AssetCount() != 3 {
-					t.Errorf("unexpected arguments %q, %d assets", path, graph.AssetCount())
+			return &outputGenerator{generate: func(entries []BuiltEntry, graph *BundleGraph, _ *Options) ([]OutputFile, error) {
+				if !slices.Equal(entries, built) || graph.AssetCount() != 3 {
+					t.Errorf("unexpected arguments %+v, %d assets", entries, graph.AssetCount())
 				}
 				return outputs, err
 			}}
@@ -159,7 +161,7 @@ func TestGenerateOutputs(t *testing.T) {
 			{Path: heap("/dist/a.json"), Contents: StringContent(heap("{}"))},
 			{Path: heap("/dist/b.bin"), Contents: BytesContent(heap("bytes"))},
 			{Path: heap("/dist/empty"), Contents: BytesContent(nil)},
-		}, nil), "/project")
+		}, nil), built)
 		expected := "output path=\"/dist/a.json\" contents=\"{}\"\n" +
 			"output path=\"/dist/b.bin\" contents=\"bytes\"\n" +
 			"output path=\"/dist/empty\" contents=\"\"\n"
@@ -178,14 +180,14 @@ func TestGenerateOutputs(t *testing.T) {
 			{generates([]OutputFile{{Path: "/a", Contents: StringContent("\xff")}}, nil), "invalid UTF-8"},
 			{onlyTransformer{}, "plugin does not implement ResolveEntry"},
 		} {
-			message := callGenerateOutputs(test.plugin, "/project")
+			message := callGenerateOutputs(test.plugin, built)
 			if log := host.log(); log != "" || !strings.Contains(message, test.expected) {
 				t.Errorf("expected a failure with %q, got %q\n%s", test.expected, message, log)
 			}
 		}
 
 		// Parcel calls every entry resolver, and one that generates nothing is fine.
-		if message := callGenerateOutputs(resolvesTo(), "/project"); message != "" {
+		if message := callGenerateOutputs(resolvesTo(), nil); message != "" {
 			t.Errorf("unexpected failure %q", message)
 		}
 	})

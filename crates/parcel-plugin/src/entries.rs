@@ -3,8 +3,8 @@
 use std::path::{Path, PathBuf};
 
 use crate::{
-  Conditions, Diagnostic, Engines, Environment, ExportsConditions, OutputFormat, SourceType,
-  Version, ffi, with_sized,
+  BundleIndex, Conditions, Diagnostic, Engines, Environment, ExportsConditions, OutputFormat,
+  SourceType, Version, ffi, with_sized,
 };
 
 /// The target of an entry an entry resolver returns. Whatever is left `None` is filled in as for
@@ -348,6 +348,32 @@ impl EntryOptions {
       )));
     }
     Ok(())
+  }
+}
+
+/// An entry the plugin resolved in [`Plugin::resolve_entry`](crate::Plugin::resolve_entry), once
+/// it's built, for [`Plugin::generate_outputs`](crate::Plugin::generate_outputs).
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct BuiltEntry<'a> {
+  /// The path the build was given, which the plugin resolved to the entry.
+  pub path: &'a Path,
+  /// The entry's bundle, for [`BundleGraph::bundle`](crate::BundleGraph::bundle).
+  pub bundle: BundleIndex,
+}
+
+impl<'a> BuiltEntry<'a> {
+  /// # Safety
+  ///
+  /// `raw` must be from the array Parcel passed, and `'a` must not outlive the call.
+  pub(crate) unsafe fn from_raw(raw: &ffi::BuiltEntry) -> Result<Self, Diagnostic> {
+    let path = unsafe { std::slice::from_raw_parts(raw.path, raw.path_len) };
+    let path = std::str::from_utf8(path)
+      .map_err(|_| Diagnostic::new("Parcel passed an entry path that is not valid UTF-8"))?;
+    Ok(BuiltEntry {
+      path: Path::new(path),
+      bundle: raw.bundle,
+    })
   }
 }
 

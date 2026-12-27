@@ -476,7 +476,7 @@ pub use ffi::AssetFlags;
 /// Bitfield describing bundle state.
 pub use ffi::BundleFlags;
 
-pub use entries::{EntryOptions, OutputFile, TargetOptions};
+pub use entries::{BuiltEntry, EntryOptions, OutputFile, TargetOptions};
 pub use link::{GenerateDependency, GeneratedCode, GeneratedModule, LinkDependency};
 pub use tag::Tag;
 
@@ -2822,16 +2822,16 @@ pub trait Plugin: Sized + Send + Sync {
     Ok(None)
   }
 
-  /// Generates files from the finished build for the entry at `path`, which
-  /// [`resolve_entry`](Self::resolve_entry) resolved, e.g. a deployment platform's configuration
-  /// naming the server's modules and the browser's assets. Called once per build, after every bundle is
-  /// written, so bundle names are final. Parcel writes the files, skipping those whose contents
-  /// didn't change, and deletes those a later build no longer generates. Files read through
-  /// `options` are tracked: a change to one generates the files again. Override when acting as an
-  /// entry resolver.
+  /// Generates files from the finished build, e.g. a deployment platform's configuration naming the
+  /// server's modules and the browser's assets. `entries` are all those
+  /// [`resolve_entry`](Self::resolve_entry) returned, in order, for each path the build was given in
+  /// turn. Called once per build, after every bundle is written, so bundle names are final. Parcel
+  /// writes the files, skipping those whose contents didn't change, and deletes those a later build
+  /// no longer generates. Files read through `options` are tracked: a change to one generates the
+  /// files again. Override when acting as an entry resolver.
   fn generate_outputs(
     &self,
-    _path: &Path,
+    _entries: &[BuiltEntry],
     _bundle_graph: &BundleGraph,
     _options: &Options,
   ) -> Result<Vec<OutputFile>, Diagnostic> {
@@ -3088,8 +3088,8 @@ macro_rules! register_plugin {
 
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn parcel_plugin_generate_outputs(
-      path: *const u8,
-      path_len: usize,
+      entries: *const ::core::ffi::c_void,
+      entries_len: usize,
       bundle_graph: u64,
       options: u64,
       outputs: u64,
@@ -3098,8 +3098,8 @@ macro_rules! register_plugin {
     ) {
       unsafe {
         $crate::__private::generate_outputs::<$type>(
-          path,
-          path_len,
+          entries,
+          entries_len,
           bundle_graph,
           options,
           outputs,

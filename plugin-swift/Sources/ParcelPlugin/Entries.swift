@@ -206,6 +206,20 @@ struct TargetOptionFlags: OptionSet {
   static let conditions = Self(rawValue: 1 << 5)
 }
 
+/// An entry an ``EntryResolver`` resolved, once it's built. See
+/// ``EntryResolver/generateOutputs(for:in:options:)``.
+public struct BuiltEntry: Hashable, Sendable {
+  /// The path the build was given, which the resolver resolved to the entry.
+  public let path: String
+  /// The entry's bundle, for ``BundleGraph/bundle(at:)``.
+  public let bundle: BundleIndex
+
+  init(_ raw: CParcelABI.BuiltEntry) {
+    path = decodeString(raw.path, Int(raw.path_len))
+    bundle = BundleIndex(raw.bundle)
+  }
+}
+
 /// A file an ``EntryResolver`` generates from the finished build. See
 /// ``EntryResolver/generateOutputs(for:in:options:)``.
 public struct OutputFile: Hashable, Sendable {

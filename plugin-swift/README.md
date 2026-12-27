@@ -105,13 +105,14 @@ struct Framework: EntryResolver {
   }
 
   // Optional. Runs after every bundle is written, so bundle names are final.
-  func generateOutputs(for path: String, in bundleGraph: BundleGraph, options: Options)
+  // Each entry has its bundle, in the order `resolveEntry` returned them.
+  func generateOutputs(for entries: [BuiltEntry], in bundleGraph: BundleGraph, options: Options)
     async throws -> [OutputFile]
   {
-    let names = bundleGraph.bundles.compactMap(\.name)
-    return [
-      OutputFile(path: "\(path)/dist/bundles.txt", contents: .string(names.joined(separator: "\n")))
-    ]
+    entries.compactMap { bundleGraph.bundle(at: $0.bundle) }.map { bundle in
+      OutputFile(
+        path: "\(bundle.target.distDir)/\(bundle.name ?? "").txt", contents: .string("Built"))
+    }
   }
 }
 ```

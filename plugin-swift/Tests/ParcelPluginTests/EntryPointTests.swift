@@ -64,9 +64,12 @@ private struct FrameworkPlugin: EntryResolver, Linker, Resolver {
   }
 
   func generateOutputs(
-    for path: String, in bundleGraph: ParcelPlugin.BundleGraph, options: ParcelPlugin.Options
+    for entries: [ParcelPlugin.BuiltEntry], in bundleGraph: ParcelPlugin.BundleGraph,
+    options: ParcelPlugin.Options
   ) async throws -> [OutputFile] {
-    switch path {
+    switch entries.first?.path {
+    case "/entries":
+      return entries.map { OutputFile(path: "\($0.path)/\($0.bundle)", contents: .string("")) }
     case "/app":
       return [
         OutputFile(path: "/out/a.json", contents: .string("{}")),
@@ -552,18 +555,20 @@ private func linkOutcome(
     #expect(errors == ["NotOne is configured as an entry resolver, but is not one"])
   }
 
-  private func generateOutputs<P: Plugin>(for path: String, with plugin: P.Type) -> (
-    outputs: [RecordedOutput], errors: [String]
-  ) {
+  private func generateOutputs<P: Plugin>(
+    for entries: [(path: StaticString, bundle: UInt)], with plugin: P.Type
+  ) -> (outputs: [RecordedOutput], errors: [String]) {
+    let raw = entries.map {
+      CParcelABI.BuiltEntry(
+        path: $0.path.utf8Start, path_len: UInt($0.path.utf8CodeUnitCount), bundle: $0.bundle)
+    }
     let handle = nextHandle.add(1, ordering: .relaxed).newValue
     let ((), errors) = withState(of: plugin) { state in
       withDiagnostic { diagnostic in
-        withBytes(path) { path, count in
-          if plugin == FrameworkPlugin.self {
-            parcel_plugin_generate_outputs(path, count, 1, 1, handle, state, diagnostic)
-          } else {
-            PluginExports<P>.generateOutputs(path, Int(count), 1, 1, handle, state, diagnostic)
-          }
+        if plugin == FrameworkPlugin.self {
+          parcel_plugin_generate_outputs(raw, UInt(raw.count), 1, 1, handle, state, diagnostic)
+        } else {
+          PluginExports<P>.generateOutputs(raw, raw.count, 1, 1, handle, state, diagnostic)
         }
       }
     }
@@ -571,7 +576,7 @@ private func linkOutcome(
   }
 
   @Test func generatesOutputs() {
-    let (outputs, errors) = generateOutputs(for: "/app", with: FrameworkPlugin.self)
+    let (outputs, errors) = generateOutputs(for: [("/app", 0)], with: FrameworkPlugin.self)
     #expect(errors == [])
     #expect(
       outputs == [
@@ -581,14 +586,21 @@ private func linkOutcome(
       ])
   }
 
+  @Test func passesEveryEntry() {
+    let (outputs, errors) = generateOutputs(
+      for: [("/entries", 2), ("/entries", 0), ("/other.js", 1)], with: FrameworkPlugin.self)
+    #expect(errors == [])
+    #expect(outputs.map(\.path) == ["/entries/2", "/entries/0", "/other.js/1"])
+  }
+
   @Test func generatesNoOutputsByDefault() {
-    let (outputs, errors) = generateOutputs(for: "/app", with: Minimal.self)
+    let (outputs, errors) = generateOutputs(for: [("/app", 0)], with: Minimal.self)
     #expect(outputs == [] && errors == [])
   }
 
   @Test func reportsOutputErrors() {
-    #expect(generateOutputs(for: "/x", with: FrameworkPlugin.self).errors == ["no outputs"])
-    let errors = generateOutputs(for: "/relative", with: FrameworkPlugin.self).errors
+    #expect(generateOutputs(for: [("/x", 0)], with: FrameworkPlugin.self).errors == ["no outputs"])
+    let errors = generateOutputs(for: [("/relative", 0)], with: FrameworkPlugin.self).errors
     #expect(errors.count == 1 && errors[0].contains("a.json: its path must be absolute"))
   }
 
@@ -598,9 +610,10 @@ private func linkOutcome(
       processExitsWith: .failure, observing: [\.standardErrorContent]
     ) {
       withState(of: FrameworkPlugin.self) { state in
-        withBytes("/escape") {
-          parcel_plugin_generate_outputs($0, $1, 1, 1, 1, state, nil)
-        }
+        let path: StaticString = "/escape"
+        var entry = CParcelABI.BuiltEntry(
+          path: path.utf8Start, path_len: UInt(path.utf8CodeUnitCount), bundle: 0)
+        parcel_plugin_generate_outputs(&entry, 1, 1, 1, 1, state, nil)
       }
       _ = escapedGraph.withLock { $0 }?.assetCount
     }

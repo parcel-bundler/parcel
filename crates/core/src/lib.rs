@@ -99,9 +99,9 @@ pub struct Parcel {
   /// The files entry resolvers generated in the previous build, with hashes of their contents, so
   /// unchanged files aren't written again and files no longer generated are deleted.
   prev_outputs: HashMap<PathId, u64>,
-  /// The entry paths the build was given, and the entry resolvers that resolved them, which
-  /// generate outputs from each finished build.
-  resolved_paths: Vec<ResolvedEntryPath>,
+  /// The entries each entry resolver resolved, which it generates outputs for from each finished
+  /// build.
+  entry_resolutions: Vec<ResolvedEntries>,
   /// Original constructor inputs, retained so the build can be recreated from scratch when a
   /// configuration file changes.
   entries: Vec<String>,
@@ -234,7 +234,7 @@ impl Parcel {
 
     // Files entry resolvers read are tracked like configuration: changing one, e.g. creating a
     // file a framework generates a default for, resolves the entries again.
-    let (resolved_entries, resolved_paths) =
+    let (resolved_entries, entry_resolutions) =
       resolve_entries_with_resolvers(&expanded_entries, &config.entry_resolvers, &config_options)?;
 
     // The default resolver's glob and kind checks only track deletion of existing entries.
@@ -288,7 +288,7 @@ impl Parcel {
       prev_bundles: HashMap::new(),
       prev_inline_bundles: HashMap::new(),
       prev_outputs: HashMap::new(),
-      resolved_paths,
+      entry_resolutions,
       entries: entries.clone(),
       build_options,
       make_factory,
@@ -450,7 +450,7 @@ impl Parcel {
     )?;
     write_generated_outputs(
       &bundle_graph,
-      &self.resolved_paths,
+      &self.entry_resolutions,
       &self.options,
       &mut self.prev_outputs,
     )?;
@@ -477,7 +477,7 @@ impl Parcel {
       mut prev_bundles,
       mut prev_inline_bundles,
       mut prev_outputs,
-      resolved_paths,
+      entry_resolutions,
       ..
     } = self;
 
@@ -500,7 +500,7 @@ impl Parcel {
       &mut prev_inline_bundles,
     )
     .and_then(|result| {
-      write_generated_outputs(&result.0, &resolved_paths, &options, &mut prev_outputs)?;
+      write_generated_outputs(&result.0, &entry_resolutions, &options, &mut prev_outputs)?;
       Ok(result)
     }) {
       Ok(bundle_graph) => bundle_graph,
@@ -771,7 +771,7 @@ fn bundle_and_package<'a>(
 /// contents didn't change, and deletes those the previous build generated but this one doesn't.
 fn write_generated_outputs(
   bundle_graph: &BundleGraph,
-  resolved_paths: &[ResolvedEntryPath],
+  entry_resolutions: &[ResolvedEntries],
   options: &ParcelOptions,
   prev_outputs: &mut HashMap<PathId, u64>,
 ) -> Result<(), DiagnosticList> {
@@ -783,8 +783,12 @@ fn write_generated_outputs(
     .collect();
 
   let mut outputs: HashMap<PathId, u64> = HashMap::new();
-  for ResolvedEntryPath { path, resolver } in resolved_paths {
-    for output in resolver.generate_outputs(*path, bundle_graph, options)? {
+  for resolved in entry_resolutions {
+    let entries = resolved.built(bundle_graph);
+    for output in resolved
+      .resolver
+      .generate_outputs(&entries, bundle_graph, options)?
+    {
       if bundle_paths.contains(&output.path) {
         return Err(
           Diagnostic::from_message(format!(

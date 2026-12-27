@@ -1761,6 +1761,22 @@ typedef void (*ParcelPluginReportFn)(const struct ReportEvent *event,
                                      struct DiagnosticOptions *diagnostic);
 
 /**
+ * An entry `parcel_plugin_resolve_entry()` resolved, once it's built, in the array passed to
+ * `parcel_plugin_generate_outputs()`.
+ */
+typedef struct BuiltEntry {
+  /**
+   * The path the build was given, which the plugin resolved to the entry. Not NUL-terminated.
+   */
+  const uint8_t *path;
+  uintptr_t path_len;
+  /**
+   * The index of the entry's bundle in the bundle graph.
+   */
+  BundleIndex bundle;
+} BuiltEntry;
+
+/**
  * The dependency `parcel_plugin_link()` links, and what it resolved to. Parcel allocates it and
  * sets `size`. Check fields after the first layout with `PARCEL_HAS_FIELD()`.
  */
@@ -1891,17 +1907,17 @@ typedef bool (*ParcelPluginResolveEntryFn)(const uint8_t *path,
                                            struct DiagnosticOptions *diagnostic);
 
 /**
- * `parcel_plugin_generate_outputs()`: generates files from the finished build for the entry at
- * `path`, which `parcel_plugin_resolve_entry()` resolved, e.g. a deployment platform's
- * configuration naming the server's modules and the browser's assets, by adding each with
- * `parcel_outputs_add()`. Called once per build, after every bundle is written, so bundle
- * names are final. Parcel writes the files, skipping those whose contents didn't change, and
- * deletes those a later build no longer generates. Files read through `options` are tracked: a
- * change to one generates the files again. Fill in `diagnostic` to fail, which discards the files
- * added.
+ * `parcel_plugin_generate_outputs()`: generates files from the finished build, e.g. a deployment
+ * platform's configuration naming the server's modules and the browser's assets, by adding each
+ * with `parcel_outputs_add()`. `entries` is an array of `entries_len`: every entry
+ * `parcel_plugin_resolve_entry()` added, in order, for each path the build was given in turn.
+ * Called once per build, after every bundle is written, so bundle names are final. Parcel writes
+ * the files, skipping those whose contents didn't change, and deletes those a later build no longer
+ * generates. Files read through `options` are tracked: a change to one generates the files again.
+ * Fill in `diagnostic` to fail, which discards the files added.
  */
-typedef void (*ParcelPluginGenerateOutputsFn)(const uint8_t *path,
-                                              uintptr_t path_len,
+typedef void (*ParcelPluginGenerateOutputsFn)(const struct BuiltEntry *entries,
+                                              uintptr_t entries_len,
                                               BundleGraph bundle_graph,
                                               Options options,
                                               Outputs outputs,
@@ -2667,7 +2683,7 @@ void parcel_plugin_link_entry(BundleGraph bundle_graph, BundleIndex bundle, Opti
 
 bool parcel_plugin_resolve_entry(const uint8_t *path, uintptr_t path_len, Options options, Entries entries, void *state, struct DiagnosticOptions *diagnostic);
 
-void parcel_plugin_generate_outputs(const uint8_t *path, uintptr_t path_len, BundleGraph bundle_graph, Options options, Outputs outputs, void *state, struct DiagnosticOptions *diagnostic);
+void parcel_plugin_generate_outputs(const struct BuiltEntry *entries, uintptr_t entries_len, BundleGraph bundle_graph, Options options, Outputs outputs, void *state, struct DiagnosticOptions *diagnostic);
 
 #endif
 

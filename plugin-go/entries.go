@@ -29,16 +29,25 @@ type EntryResolver interface {
 }
 
 // OutputGenerator is implemented by an [EntryResolver] that generates files from
-// the finished build for the entry at path, which its ResolveEntry resolved,
-// e.g. a deployment platform's configuration naming the server's modules and the
-// browser's assets.
+// the finished build, e.g. a deployment platform's configuration naming the
+// server's modules and the browser's assets. entries are all those its
+// ResolveEntry returned, in order, for each path the build was given in turn.
 //
 // It's called once per build, after every bundle is written, so bundle names are
 // final. Parcel writes the files, skipping those whose contents didn't change,
 // and deletes those a later build no longer generates. Files read through
 // options are tracked: a change to one generates the files again.
 type OutputGenerator interface {
-	GenerateOutputs(path string, bundleGraph *BundleGraph, options *Options) ([]OutputFile, error)
+	GenerateOutputs(entries []BuiltEntry, bundleGraph *BundleGraph, options *Options) ([]OutputFile, error)
+}
+
+// BuiltEntry is an entry an [EntryResolver] resolved, once it's built.
+type BuiltEntry struct {
+	// Path is the path the build was given, which ResolveEntry resolved to the
+	// entry.
+	Path string
+	// Bundle is the entry's bundle, for [BundleGraph.Bundle].
+	Bundle BundleIndex
 }
 
 // OutputFile is a file an [OutputGenerator] generates from the finished build.
@@ -152,7 +161,7 @@ func parcel_plugin_resolve_entry(path *C.uint8_t, pathLen C.uintptr_t, rawOption
 }
 
 //export parcel_plugin_generate_outputs
-func parcel_plugin_generate_outputs(path *C.uint8_t, pathLen C.uintptr_t, rawGraph C.BundleGraph, rawOptions C.Options, rawOutputs C.Outputs, state unsafe.Pointer, diag *C.DiagnosticOptions) {
+func parcel_plugin_generate_outputs(rawEntries *C.BuiltEntry, entriesLen C.uintptr_t, rawGraph C.BundleGraph, rawOptions C.Options, rawOutputs C.Outputs, state unsafe.Pointer, diag *C.DiagnosticOptions) {
 	defer recoverDiagnostic("generate_outputs", diag)
 	// Parcel calls this for every entry resolver, whether it generates files or not.
 	plugin, err := pluginAs[EntryResolver](state, "ResolveEntry")
@@ -164,8 +173,15 @@ func parcel_plugin_generate_outputs(path *C.uint8_t, pathLen C.uintptr_t, rawGra
 	if !ok {
 		return
 	}
+	entries := make([]BuiltEntry, 0, int(entriesLen))
+	for _, entry := range unsafe.Slice(rawEntries, int(entriesLen)) {
+		entries = append(entries, BuiltEntry{
+			Path:   goString(unsafe.Pointer(entry.path), uintptr(entry.path_len)),
+			Bundle: BundleIndex(entry.bundle),
+		})
+	}
 	outputs, err := generator.GenerateOutputs(
-		goString(unsafe.Pointer(path), uintptr(pathLen)),
+		entries,
 		&BundleGraph{ptr: rawGraph, options: rawOptions},
 		&Options{ptr: rawOptions},
 	)

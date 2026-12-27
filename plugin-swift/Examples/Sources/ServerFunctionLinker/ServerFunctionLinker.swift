@@ -57,15 +57,14 @@ struct ServerFunctionLinker: EntryResolver, Transformer, Resolver, Linker {
     ]
   }
 
-  func generateOutputs(for path: String, in bundleGraph: BundleGraph, options: Options)
+  func generateOutputs(for entries: [BuiltEntry], in bundleGraph: BundleGraph, options: Options)
     async throws -> [OutputFile]
   {
-    // Written once bundles have their final names.
-    guard
-      let client = bundleGraph.bundles.first(where: {
-        $0.target.environment == .browser && $0.type == "js"
-      })
-    else { return [] }
+    // Written once bundles have their final names. `resolveEntry` returns the client's entry
+    // first.
+    guard let entry = entries.first, let client = bundleGraph.bundle(at: entry.bundle) else {
+      return []
+    }
     guard let name = client.name else { throw Diagnostic("the client bundle has no name") }
     return [
       OutputFile(

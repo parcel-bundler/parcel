@@ -1143,13 +1143,18 @@ export type EntryResolver<ConfigType> = {
   }): Async<ReadonlyArray<EntryResult> | null | undefined>;
 
   /**
-   * Generate files from the finished build for the entry at `path`, which `resolve` resolved, e.g.
-   * a deployment platform's configuration naming the server's modules and the browser's assets.
-   * It runs after every bundle is written, so bundle names are final. Parcel writes the files, skipping those whose contents didn't change, and
-   * deletes those a later build no longer generates. A thrown error fails the build.
+   * Generate files from the finished build, e.g. a deployment platform's configuration naming the
+   * server's modules and the browser's assets. It runs once per build, after every bundle is
+   * written, so bundle names are final. Parcel writes the files, skipping those whose contents
+   * didn't change, and deletes those a later build no longer generates. A thrown error fails the
+   * build.
    */
   generateOutputs?(args: {
-    path: FilePath;
+    /**
+     * Every entry this plugin resolved, in the order `resolve` returned them. If the build was given
+     * several paths, those of the first path come first, and so on.
+     */
+    entries: ReadonlyArray<BuiltEntry>;
     bundleGraph: BundleGraph;
     config: ConfigType;
     options: PluginOptions;
@@ -1159,6 +1164,14 @@ export type EntryResolver<ConfigType> = {
      */
     fs: PluginFileSystem;
   }): Async<ReadonlyArray<OutputFile> | null | undefined>;
+};
+
+/** An entry an entry resolver resolved, once it's built. */
+export type BuiltEntry = {
+  /** The path the build was given, which `resolve` resolved to the entry. */
+  readonly path: FilePath;
+  /** The entry's bundle. Its `target.distDir` is where it was written. */
+  readonly bundle: Bundle;
 };
 
 /** A file an entry resolver generates from the finished build. */

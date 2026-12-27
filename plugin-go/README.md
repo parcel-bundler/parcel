@@ -105,7 +105,8 @@ What a target leaves unset is filled in as for any entry. Fields whose zero valu
 own are pointers, which `parcel.Ptr` makes from a value.
 
 An entry resolver that implements `parcel.OutputGenerator` also generates files from the finished
-build, once every bundle has its final name, such as a deployment platform's configuration.
+build, once every bundle has its final name, such as a deployment platform's configuration. It gets
+each entry's bundle, whose target has the directory it was written to.
 
 ## Linkers
 

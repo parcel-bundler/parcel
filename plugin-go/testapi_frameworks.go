@@ -310,13 +310,23 @@ func callResolveEntry(plugin any, path string) (resolved bool, message string) {
 
 // callGenerateOutputs calls parcel_plugin_generate_outputs on plugin as Parcel
 // does, and returns its diagnostic's message.
-func callGenerateOutputs(plugin any, path string) string {
+func callGenerateOutputs(plugin any, entries []BuiltEntry) string {
 	state, free := pluginState(plugin)
 	defer free()
+	var raw *C.BuiltEntry
+	if len(entries) > 0 {
+		raw = (*C.BuiltEntry)(C.calloc(C.size_t(len(entries)), C.sizeof_BuiltEntry))
+		defer C.free(unsafe.Pointer(raw))
+		for i, entry := range unsafe.Slice(raw, len(entries)) {
+			path := C.CString(entries[i].Path)
+			defer C.free(unsafe.Pointer(path))
+			entry.path, entry.path_len = (*C.uint8_t)(unsafe.Pointer(path)), C.uintptr_t(len(entries[i].Path))
+			entry.bundle = C.BundleIndex(entries[i].Bundle)
+			unsafe.Slice(raw, len(entries))[i] = entry
+		}
+	}
 	return withDiagnostic(func(diag *C.DiagnosticOptions) {
-		withPath(path, func(path *C.uint8_t, length C.uintptr_t) {
-			parcel_plugin_generate_outputs(path, length, 1, 1, C.FW_OUTPUTS, state, diag)
-		})
+		parcel_plugin_generate_outputs(raw, C.uintptr_t(len(entries)), 1, 1, C.FW_OUTPUTS, state, diag)
 	})
 }
 

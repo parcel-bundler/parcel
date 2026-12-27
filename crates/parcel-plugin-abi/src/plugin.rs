@@ -11,16 +11,16 @@ use std::{
 use libloading::{Library, Symbol};
 use parcel_core::{
   Asset as CoreAsset, AssetRequest, AssetTag, AssetTags, AssetType, BufferContent,
-  BundleGraph as CoreBundleGraph, Content, ContentWithSourceMap, Dependency as CoreDependency,
-  DependencyResolution, Diagnostic as CoreDiagnostic, DiagnosticList, Entry as CoreEntry,
-  EntryResolver, FileContent, GenerateDependency, GeneratedModule, LoadContent,
+  BuiltEntry as CoreBuiltEntry, BundleGraph as CoreBundleGraph, Content, ContentWithSourceMap,
+  Dependency as CoreDependency, DependencyResolution, Diagnostic as CoreDiagnostic, DiagnosticList,
+  Entry as CoreEntry, EntryResolver, FileContent, GenerateDependency, GeneratedModule, LoadContent,
   LogLevel as CoreLogLevel, LogMessage, ModuleGenerator, Optimizer, OutputFile, ParcelOptions,
   PathId, PluginContext, Reporter, ReporterEvent, Resolver, SourceLocation, SourceUrl, Transformer,
 };
 
 use crate::{
-  Asset, AssetIndex, Buffer, Bundle, BundleGraph, Dependency, DiagnosticOptions, DiagnosticsRef,
-  InitArgs, LoadArgs, OptionsContext, ParcelPluginDeinitFn, ParcelPluginGenerateFn,
+  Asset, AssetIndex, Buffer, BuiltEntry, Bundle, BundleGraph, Dependency, DiagnosticOptions,
+  DiagnosticsRef, InitArgs, LoadArgs, OptionsContext, ParcelPluginDeinitFn, ParcelPluginGenerateFn,
   ParcelPluginGenerateOutputsFn, ParcelPluginInit2Fn, ParcelPluginInitFn, ParcelPluginLinkEntryFn,
   ParcelPluginLinkFn, ParcelPluginLoadFn, ParcelPluginNameFn, ParcelPluginOptimizeFn,
   ParcelPluginReportFn, ParcelPluginResolveEntryFn, ParcelPluginResolveFn, ParcelPluginTransformFn,
@@ -815,7 +815,7 @@ impl EntryResolver for CPlugin {
 
   fn generate_outputs(
     &self,
-    path: PathId,
+    entries: &[CoreBuiltEntry],
     bundle_graph: &CoreBundleGraph,
     options: &ParcelOptions,
   ) -> Result<Vec<OutputFile>, DiagnosticList> {
@@ -827,10 +827,22 @@ impl EntryResolver for CPlugin {
     let context = OptionsContext::with_plugin(&plugin_context);
     let outputs = OutputsContext::default();
     let mut diagnostic = context.out_param();
-    let path = path.to_path_buf().to_string_lossy().into_owned();
+    let paths: Vec<String> = entries
+      .iter()
+      .map(|entry| entry.path.to_path_buf().to_string_lossy().into_owned())
+      .collect();
+    let entries: Vec<BuiltEntry> = entries
+      .iter()
+      .zip(&paths)
+      .map(|(entry, path)| BuiltEntry {
+        path: path.as_ptr(),
+        path_len: path.len(),
+        bundle: entry.bundle,
+      })
+      .collect();
     generate_outputs(
-      path.as_ptr(),
-      path.len(),
+      entries.as_ptr(),
+      entries.len(),
       bundle_graph as *const CoreBundleGraph as BundleGraph,
       context.handle(),
       outputs.handle(),

@@ -151,17 +151,28 @@ pub type ParcelPluginResolveEntryFn = extern "C" fn(
   diagnostic: *mut DiagnosticOptions,
 ) -> bool;
 
-/// `parcel_plugin_generate_outputs()`: generates files from the finished build for the entry at
-/// `path`, which `parcel_plugin_resolve_entry()` resolved, e.g. a deployment platform's
-/// configuration naming the server's modules and the browser's assets, by adding each with
-/// `parcel_outputs_add()`. Called once per build, after every bundle is written, so bundle
-/// names are final. Parcel writes the files, skipping those whose contents didn't change, and
-/// deletes those a later build no longer generates. Files read through `options` are tracked: a
-/// change to one generates the files again. Fill in `diagnostic` to fail, which discards the files
-/// added.
+/// An entry `parcel_plugin_resolve_entry()` resolved, once it's built, in the array passed to
+/// `parcel_plugin_generate_outputs()`.
+#[repr(C)]
+pub struct BuiltEntry {
+  /// The path the build was given, which the plugin resolved to the entry. Not NUL-terminated.
+  pub path: *const u8,
+  pub path_len: usize,
+  /// The index of the entry's bundle in the bundle graph.
+  pub bundle: BundleIndex,
+}
+
+/// `parcel_plugin_generate_outputs()`: generates files from the finished build, e.g. a deployment
+/// platform's configuration naming the server's modules and the browser's assets, by adding each
+/// with `parcel_outputs_add()`. `entries` is an array of `entries_len`: every entry
+/// `parcel_plugin_resolve_entry()` added, in order, for each path the build was given in turn.
+/// Called once per build, after every bundle is written, so bundle names are final. Parcel writes
+/// the files, skipping those whose contents didn't change, and deletes those a later build no longer
+/// generates. Files read through `options` are tracked: a change to one generates the files again.
+/// Fill in `diagnostic` to fail, which discards the files added.
 pub type ParcelPluginGenerateOutputsFn = extern "C" fn(
-  path: *const u8,
-  path_len: usize,
+  entries: *const BuiltEntry,
+  entries_len: usize,
   bundle_graph: BundleGraph,
   options: Options,
   outputs: Outputs,

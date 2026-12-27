@@ -9,9 +9,9 @@ use std::{
 
 use parcel_core::{
   Asset, AssetFlags, AssetIndex, AssetRequest, AssetTag, AssetTags, AssetType, BufferContent,
-  Bundle, BundleBehavior, BundleFlags, BundleGraph, BundleGraphDependencyResolution, CodePart,
-  Conditions, Content, ContentWithSourceMap, DependencyFlags, DependencyResolution, Entry,
-  EntryResolver, Environment, EnvironmentFlags, FileContent, FileSystem, GenerateDependency,
+  BuiltEntry, Bundle, BundleBehavior, BundleFlags, BundleGraph, BundleGraphDependencyResolution,
+  CodePart, Conditions, Content, ContentWithSourceMap, DependencyFlags, DependencyResolution,
+  Entry, EntryResolver, Environment, EnvironmentFlags, FileContent, FileSystem, GenerateDependency,
   GeneratedCode, GeneratedFor, GeneratedModule, ImportType, LinkDependency, Linker, LoadContent,
   LogMessage, ModuleGenerator, Namer, Optimizer, OutputFile, OutputFormat, PathId, PluginContext,
   Priority, Reporter, ReporterEvent, Resolver, SourceLocation, SourceType, SourceUrl,
@@ -1033,7 +1033,7 @@ impl EntryResolver for JsPlugin {
 
   fn generate_outputs(
     &self,
-    path: PathId,
+    entries: &[BuiltEntry],
     bundle_graph: &BundleGraph,
     options: &parcel_core::ParcelOptions,
   ) -> Result<Vec<OutputFile>, parcel_core::DiagnosticList> {
@@ -1046,7 +1046,17 @@ impl EntryResolver for JsPlugin {
           return Ok(Vec::new());
         };
         let args = Object::new(ctx.clone())?;
-        args.set("path", path.to_path_buf().to_string_lossy().into_owned())?;
+        let built = rquickjs::Array::new(ctx.clone())?;
+        for (index, entry) in entries.iter().enumerate() {
+          let built_entry = Object::new(ctx.clone())?;
+          built_entry.set(
+            "path",
+            entry.path.to_path_buf().to_string_lossy().into_owned(),
+          )?;
+          built_entry.set("bundle", JsBundle::new(entry.bundle, graph.clone()))?;
+          built.set(index, built_entry)?;
+        }
+        args.set("entries", built)?;
         args.set("bundleGraph", JsBundleGraph::new(graph.clone()))?;
         args.set("config", self.config_to_js(ctx)?)?;
         args.set(

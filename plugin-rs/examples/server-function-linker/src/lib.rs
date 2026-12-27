@@ -1,9 +1,10 @@
 use std::{fmt::Write, path::Path};
 
 use parcel_plugin::{
-  Asset, BundleGraph, Dependency, Diagnostic, Engines, EntryOptions, Environment, FileKind,
-  GenerateDependency, GeneratedCode, GeneratedModule, LinkDependency, Options, OutputFile,
-  OutputFormat, Plugin, ResolveResult, Tag, TargetOptions, Version, register_plugin, tag,
+  Asset, BuiltEntry, BundleGraph, Dependency, Diagnostic, Engines, EntryOptions, Environment,
+  FileKind, GenerateDependency, GeneratedCode, GeneratedModule, LinkDependency, Options,
+  OutputFile, OutputFormat, Plugin, ResolveResult, Tag, TargetOptions, Version, register_plugin,
+  tag,
 };
 
 /// The module listing every page's URL and every server module, which only the complete bundle
@@ -81,15 +82,14 @@ impl Plugin for ServerFunctionLinker {
 
   fn generate_outputs(
     &self,
-    _path: &Path,
+    entries: &[BuiltEntry],
     bundle_graph: &BundleGraph,
     _options: &Options,
   ) -> Result<Vec<OutputFile>, Diagnostic> {
     // A deployment manifest naming the client's bundle, written once bundles have their final
     // names.
-    let Some(client) = bundle_graph.bundles().find(|bundle| {
-      bundle.target().environment() == Environment::Browser && bundle.asset_type() == "js"
-    }) else {
+    // `resolve_entry` returns the client's entry first.
+    let Some(client) = (entries.first()).and_then(|entry| bundle_graph.bundle(entry.bundle)) else {
       return Ok(Vec::new());
     };
     let name = client

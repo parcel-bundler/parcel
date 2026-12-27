@@ -248,8 +248,8 @@ public enum PluginExports<P: Plugin> {
   // ── Generate outputs ─────────────────────────────────────────────────────
 
   public static func generateOutputs(
-    _ path: UnsafePointer<UInt8>?,
-    _ pathLength: Int,
+    _ entries: UnsafeRawPointer?,
+    _ entryCount: Int,
     _ bundleGraph: UInt64,
     _ options: UInt64,
     _ outputs: UInt64,
@@ -259,14 +259,16 @@ public enum PluginExports<P: Plugin> {
     guard let resolver = role(state, diagnostic, \.entryResolver, "an entry resolver") else {
       return
     }
-    let path = decodeString(path, pathLength)
+    let entries = UnsafeBufferPointer(
+      start: entries?.assumingMemoryBound(to: CParcelABI.BuiltEntry.self), count: entryCount
+    ).map(BuiltEntry.init)
     let scope = CallScope("generateOutputs")
     defer { scope.close() }
 
     let result = runOnHostThread {
       let options = Options(raw: options, scope: scope)
       return try await resolver.generateOutputs(
-        for: path, in: BundleGraph(raw: bundleGraph, options: options), options: options)
+        for: entries, in: BundleGraph(raw: bundleGraph, options: options), options: options)
     }
     do {
       for output in try result.get() {

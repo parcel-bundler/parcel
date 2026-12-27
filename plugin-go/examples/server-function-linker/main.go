@@ -87,21 +87,20 @@ func (*ServerFunctionLinker) ResolveEntry(path string, options *parcel.Options) 
 
 // GenerateOutputs generates a deployment manifest naming the client's bundle,
 // written once bundles have their final names.
-func (*ServerFunctionLinker) GenerateOutputs(_ string, graph *parcel.BundleGraph, _ *parcel.Options) ([]parcel.OutputFile, error) {
-	for _, bundle := range graph.Bundles() {
-		if bundle.Target().Environment() != parcel.EnvironmentBrowser || bundle.Type() != "js" {
-			continue
-		}
-		name, ok := bundle.Name()
-		if !ok {
-			return nil, errors.New("the client bundle has no name")
-		}
-		return []parcel.OutputFile{{
-			Path:     filepath.Join(bundle.Target().DistDir(), "manifest.json"),
-			Contents: parcel.StringContent(fmt.Sprintf(`{"name": "app", "client": %q}`, name)),
-		}}, nil
+func (*ServerFunctionLinker) GenerateOutputs(entries []parcel.BuiltEntry, graph *parcel.BundleGraph, _ *parcel.Options) ([]parcel.OutputFile, error) {
+	// ResolveEntry returns the client's entry first.
+	client, ok := graph.Bundle(entries[0].Bundle)
+	if !ok {
+		return nil, errors.New("the client has no bundle")
 	}
-	return nil, nil
+	name, ok := client.Name()
+	if !ok {
+		return nil, errors.New("the client bundle has no name")
+	}
+	return []parcel.OutputFile{{
+		Path:     filepath.Join(client.Target().DistDir(), "manifest.json"),
+		Contents: parcel.StringContent(fmt.Sprintf(`{"name": "app", "client": %q}`, name)),
+	}}, nil
 }
 
 func (*ServerFunctionLinker) Resolve(_ *parcel.Dependency, specifier, _ string, _ *parcel.Options) (parcel.ResolveResult, error) {

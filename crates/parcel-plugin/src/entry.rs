@@ -15,8 +15,9 @@ use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use crate::{
-  Asset, Bundle, BundleGraph, Config, ContentBuffer, Dependency, Diagnostic, GenerateDependency,
-  GeneratedModule, LinkDependency, Options, Plugin, ReportEvent, api, ffi, panic_message,
+  Asset, BuiltEntry, Bundle, BundleGraph, Config, ContentBuffer, Dependency, Diagnostic,
+  GenerateDependency, GeneratedModule, LinkDependency, Options, Plugin, ReportEvent, api, ffi,
+  panic_message,
 };
 
 /// Runs `call`, turning a panic into a diagnostic naming `scope`, and writes
@@ -218,8 +219,8 @@ pub unsafe fn resolve_entry<T: Plugin>(
 ///
 /// Called only as `parcel_plugin_generate_outputs`, with the arguments Parcel passed.
 pub unsafe fn generate_outputs<T: Plugin>(
-  path: *const u8,
-  path_len: usize,
+  entries: *const c_void,
+  entries_len: usize,
   raw_bundle_graph: u64,
   raw_options: u64,
   outputs: ffi::Outputs,
@@ -231,11 +232,12 @@ pub unsafe fn generate_outputs<T: Plugin>(
   let options = unsafe { Options::from_raw(raw_options) };
   let plugin = unsafe { &*(state as *const T) };
   guard("generate_outputs", diagnostic, || {
-    let path = unsafe { std::slice::from_raw_parts(path, path_len) };
-    let path = std::str::from_utf8(path)
-      .map_err(|_| Diagnostic::new("Parcel passed an entry path that is not valid UTF-8"))?;
-    let path = std::path::Path::new(path);
-    for output in plugin.generate_outputs(path, &bundle_graph, &options)? {
+    let entries =
+      unsafe { std::slice::from_raw_parts(entries.cast::<ffi::BuiltEntry>(), entries_len) }
+        .iter()
+        .map(|entry| unsafe { BuiltEntry::from_raw(entry) })
+        .collect::<Result<Vec<_>, _>>()?;
+    for output in plugin.generate_outputs(&entries, &bundle_graph, &options)? {
       output.add(outputs)?;
     }
     Ok(())

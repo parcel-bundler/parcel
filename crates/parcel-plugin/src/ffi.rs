@@ -1759,6 +1759,24 @@ const _: () = {
   ["Offset of field: LoadArgs::asset"][::std::mem::offset_of!(LoadArgs, asset) - 8usize];
   ["Offset of field: LoadArgs::options"][::std::mem::offset_of!(LoadArgs, options) - 16usize];
 };
+#[doc = " An entry `parcel_plugin_resolve_entry()` resolved, once it's built, in the array passed to\n `parcel_plugin_generate_outputs()`."]
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct BuiltEntry {
+  #[doc = " The path the build was given, which the plugin resolved to the entry. Not NUL-terminated."]
+  pub path: *const u8,
+  pub path_len: usize,
+  #[doc = " The index of the entry's bundle in the bundle graph."]
+  pub bundle: BundleIndex,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+  ["Size of BuiltEntry"][::std::mem::size_of::<BuiltEntry>() - 24usize];
+  ["Alignment of BuiltEntry"][::std::mem::align_of::<BuiltEntry>() - 8usize];
+  ["Offset of field: BuiltEntry::path"][::std::mem::offset_of!(BuiltEntry, path) - 0usize];
+  ["Offset of field: BuiltEntry::path_len"][::std::mem::offset_of!(BuiltEntry, path_len) - 8usize];
+  ["Offset of field: BuiltEntry::bundle"][::std::mem::offset_of!(BuiltEntry, bundle) - 16usize];
+};
 #[doc = " The dependency `parcel_plugin_link()` links, and what it resolved to. Parcel allocates it and\n sets `size`. Check fields after the first layout with `PARCEL_HAS_FIELD()`."]
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
