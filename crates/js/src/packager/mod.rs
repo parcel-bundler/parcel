@@ -909,9 +909,12 @@ fn write_node_replacement_helpers(
     .target
     .flags
     .contains(EnvironmentFlags::SHOULD_OPTIMIZE);
-  // Hot updates may add modules that need the helpers (see `hmr::hot_update_code`).
-  let hot_updates_need_helpers =
-    options.hmr.is_some() && !should_optimize && bundle.target.environment.is_node();
+  // Hot updates may add modules that need the helpers (see `hmr::hot_update_code`). workerd reloads
+  // the whole worker instead, and may not support Node's modules.
+  let hot_updates_need_helpers = options.hmr.is_some()
+    && !should_optimize
+    && bundle.target.environment.is_node()
+    && bundle.target.environment != Environment::Workerd;
   if !hot_updates_need_helpers
     && !bundle.assets.iter().any(|asset_index| {
       bundle_graph

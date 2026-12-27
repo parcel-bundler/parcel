@@ -277,7 +277,7 @@ pub fn run(
         set_source_roots(server, &project_root, &graph);
       }
       if let Some(entry) = server_entry(&graph) {
-        runner.restart(&RunEntry::new(&graph.bundles[entry]));
+        runner.restart(&RunEntry::new(&graph, entry));
       }
       true
     }
@@ -301,7 +301,7 @@ pub fn run(
         let entry = server_entry(&result.bundle_graph);
         if !started {
           if let Some(entry) = entry {
-            runner.restart(&RunEntry::new(&result.bundle_graph.bundles[entry]));
+            runner.restart(&RunEntry::new(&result.bundle_graph, entry));
           }
           started = true;
           continue;
@@ -331,7 +331,7 @@ pub fn run(
         // code.
         match (entry, &updates.server) {
           (Some(entry), Some(update)) => {
-            runner.update(&RunEntry::new(&result.bundle_graph.bundles[entry]), update)
+            runner.update(&RunEntry::new(&result.bundle_graph, entry), update)
           }
           (Some(_), None) => {}
           (None, _) => runner.stop(),

@@ -3,14 +3,16 @@
 // Parcel (it can't do I/O outside a request), so this process does: on each update, it reloads
 // the worker with the new bundles in place, which is faster than restarting it.
 //
-// Usage: node workerd-host.mjs <entry> <dist dir>
+// Usage: node workerd-host.mjs <entry> <dist dir> <modules>, where <modules> is JSON listing the ES
+// modules (`esm`) and CommonJS modules (`cjs`) in the dist dir that the worker may load.
 import {existsSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import {dirname, join, resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 
 const entry = resolve(process.argv[1]);
-const distDir = resolve(process.argv[2] ?? dirname(entry));
+const distDir = resolve(process.argv[2]);
+const modules = JSON.parse(process.argv[3]);
 
 let wrangler;
 try {
@@ -49,10 +51,15 @@ const input = {
     bundle: false,
     findAdditionalModules: true,
     moduleRoot: distDir,
+    // Only the worker's own: the dist dir may have files for browsers too. The empty ones replace
+    // wrangler's defaults, which would match e.g. the HTML and WebAssembly browsers load.
     moduleRules: [
-      {type: 'ESModule', globs: ['**/*.js', '**/*.mjs']},
-      {type: 'CommonJS', globs: ['**/*.cjs']},
-    ],
+      {type: 'ESModule', globs: modules.esm},
+      {type: 'CommonJS', globs: modules.cjs},
+      {type: 'Text', globs: []},
+      {type: 'Data', globs: []},
+      {type: 'CompiledWasm', globs: []},
+    ].map(rule => ({...rule, fallthrough: false})),
   },
   dev: {
     // Parcel tells this process when the bundles change.

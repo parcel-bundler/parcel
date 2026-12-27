@@ -7,8 +7,12 @@ use std::{
 };
 
 use fixedbitset::FixedBitSet;
-use parcel_core::{AssetType, Bundle, BundleFlags, BundleGraph, Environment, PathId};
+use parcel_core::{
+  AssetType, Bundle, BundleBehavior, BundleFlags, BundleGraph, Environment, OutputFormat, PathId,
+};
 use parcel_js::hmr::HmrUpdate;
+use path_slash::PathExt;
+use serde::Serialize;
 
 use crate::server::{HmrServer, RunnerEvent, RunnerMessage};
 
@@ -65,11 +69,55 @@ pub struct RunEntry {
   pub path: PathId,
   pub dist_dir: PathId,
   pub environment: Environment,
+  /// For workerd, the modules it can load.
+  modules: WorkerModules,
+}
+
+/// The JS files in the entry's dist dir that can run in workerd, relative to it, by module format.
+/// It has to be told what they are, as it can't read files itself. Files for browsers are left out.
+#[derive(Clone, PartialEq, Debug, Default, Serialize)]
+struct WorkerModules {
+  esm: Vec<String>,
+  cjs: Vec<String>,
+}
+
+impl WorkerModules {
+  fn new(bundle_graph: &BundleGraph, entry: &Bundle) -> Self {
+    let mut modules = WorkerModules::default();
+    let dist_dir = entry.target.dist_dir.to_path_buf();
+    for bundle in &bundle_graph.bundles {
+      if bundle.ty != AssetType::Js
+        || bundle.bundle_behavior == BundleBehavior::Inline
+        || !bundle.target.environment.runs_in(Environment::Workerd)
+      {
+        continue;
+      }
+      let path = bundle.dist_path().to_path_buf();
+      if let Ok(path) = path.strip_prefix(&dist_dir) {
+        let path = path.to_slash_lossy();
+        match bundle.target.output_format {
+          OutputFormat::Commonjs => modules.cjs.push(path),
+          _ => modules.esm.push(path),
+        }
+      }
+    }
+    // The order of bundles can change between builds.
+    modules.esm.sort_unstable();
+    modules.cjs.sort_unstable();
+    modules
+  }
 }
 
 impl RunEntry {
-  pub fn new(bundle: &Bundle) -> Self {
+  /// The entry bundle at index `entry`.
+  pub fn new(bundle_graph: &BundleGraph, entry: usize) -> Self {
+    let bundle = &bundle_graph.bundles[entry];
     RunEntry {
+      modules: if bundle.target.environment == Environment::Workerd {
+        WorkerModules::new(bundle_graph, bundle)
+      } else {
+        WorkerModules::default()
+      },
       path: bundle.dist_path(),
       dist_dir: bundle.target.dist_dir.clone(),
       environment: bundle.target.environment,
@@ -83,6 +131,8 @@ impl RunEntry {
 pub struct Runner {
   child: Option<Child>,
   hmr: Option<RunnerHmr>,
+  /// The modules the running process was started with.
+  modules: WorkerModules,
   /// The NODE_ENV the build used, which may be a default the parent process doesn't have.
   node_env: Option<String>,
 }
@@ -104,6 +154,7 @@ impl Runner {
     install_signal_handlers();
     Runner {
       child: None,
+      modules: WorkerModules::default(),
       node_env,
       hmr: hmr.map(|(server, address, events)| {
         // The process connects locally even when the server listens on all interfaces.
@@ -126,6 +177,7 @@ impl Runner {
   /// has run its entry, so that pages reloaded afterwards reach it.
   pub fn restart(&mut self, entry: &RunEntry) {
     self.stop();
+    self.modules = entry.modules.clone();
     if let Some(hmr) = &mut self.hmr {
       hmr.token = format!(
         "{:016x}",
@@ -172,7 +224,8 @@ impl Runner {
         command
           .args(["--input-type=module", "--eval", WORKERD_HOST])
           .arg(&path)
-          .arg(entry.dist_dir.to_path_buf());
+          .arg(entry.dist_dir.to_path_buf())
+          .arg(serde_json::to_string(&entry.modules).unwrap());
         command
       }
       _ => {
@@ -198,9 +251,11 @@ impl Runner {
   /// Applies `update` to the running process, and restarts it with `entry` if the process doesn't
   /// accept it. Returns once the process is running the new code.
   pub fn update(&mut self, entry: &RunEntry, update: &HmrUpdate) {
-    // workerd's host reloads the worker in place, without restarting wrangler.
-    let reloads_in_place = entry.environment == Environment::Workerd;
-    let sent = (matches!(update, HmrUpdate::Update { .. }) || reloads_in_place)
+    // workerd's host reloads the worker in place, without restarting wrangler, unless its modules
+    // aren't those it was started with.
+    let sent = (matches!(update, HmrUpdate::Update { .. })
+      || entry.environment == Environment::Workerd)
+      && entry.modules == self.modules
       && self
         .hmr
         .as_ref()
@@ -305,7 +360,9 @@ pub fn entry_context_assets(bundle_graph: &BundleGraph, entry: usize) -> FixedBi
 
 #[cfg(test)]
 mod tests {
-  use std::{ffi::OsStr, path::Path};
+  use std::{ffi::OsStr, path::Path, sync::Arc};
+
+  use parcel_core::{BuildMode, BuildOptions, FileSystem, HmrOptions, LogLevel, MemoryFileSystem};
 
   use super::*;
 
@@ -314,6 +371,10 @@ mod tests {
       path: PathId::new(Path::new("/dist/index.js")),
       dist_dir: PathId::new(Path::new("/dist")),
       environment,
+      modules: WorkerModules {
+        esm: vec!["index.js".into()],
+        cjs: vec![],
+      },
     }
   }
 
@@ -356,6 +417,79 @@ mod tests {
     );
     let workerd = command(Environment::Workerd);
     assert_eq!(workerd[..3], ["node", "--input-type=module", "--eval"]);
-    assert_eq!(workerd[4..], [index, arg(entry.dist_dir)]);
+    assert_eq!(
+      workerd[4..],
+      [
+        index,
+        arg(entry.dist_dir),
+        r#"{"esm":["index.js"],"cjs":[]}"#.into()
+      ]
+    );
+  }
+
+  #[test]
+  fn workers_only_load_modules_that_run_in_workerd() {
+    let fs = MemoryFileSystem::new();
+    let path = |path: &str| {
+      PathId::new(
+        &std::env::temp_dir()
+          .join("parcel-worker-modules")
+          .join(path),
+      )
+    };
+    fs.create_dir_all(path("")).unwrap();
+    for (file, code) in [
+      (
+        "package.json",
+        r#"{"targets": {"worker": {"context": "workerd", "environments": {"browser": {"distDir": "dist/client"}}}}}"#,
+      ),
+      (
+        "worker.js",
+        "import client from './client.js' with {type: 'url', env: 'browser'};
+        export const load = () => import('./lazy.js');
+        console.log(client);",
+      ),
+      ("lazy.js", "export const lazy = 'lazy';"),
+      ("client.js", "import('./client-lazy.js');"),
+      ("client-lazy.js", "console.log('client lazy');"),
+    ] {
+      fs.write(path(file), code.as_bytes()).unwrap();
+    }
+    let fs = Arc::new(fs);
+    let graph = crate::build(
+      &vec!["worker.js".into()],
+      BuildOptions {
+        cwd: path(""),
+        input_fs: fs.clone(),
+        output_fs: fs.clone(),
+        config: None,
+        mode: BuildMode::Development,
+        optimize: None,
+        content_hash: None,
+        env: Default::default(),
+        log_level: LogLevel::Error,
+        source_map: None,
+        dist_dir: None,
+        public_url: Default::default(),
+        hmr: Some(HmrOptions {
+          host: "localhost".into(),
+          port: 1234,
+        }),
+        reporters: Vec::new(),
+      },
+    )
+    .unwrap();
+
+    let entry = RunEntry::new(&graph, server_entry(&graph).unwrap());
+    let [lazy, worker] = &entry.modules.esm[..] else {
+      panic!("expected two modules, got {:?}", entry.modules);
+    };
+    assert!(lazy.starts_with("server/lazy"), "{lazy}");
+    assert_eq!(worker, "worker.js");
+    assert!(entry.modules.cjs.is_empty());
+
+    // Only workers with the `nodejs_compat` flag support Node's modules.
+    let code = String::from_utf8(fs.read(entry.path).unwrap()).unwrap();
+    assert!(!code.contains("node:"), "{code}");
   }
 }
