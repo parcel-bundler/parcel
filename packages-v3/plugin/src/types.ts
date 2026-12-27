@@ -785,8 +785,8 @@ export interface BundleGraph {
 
   /**
    * Returns the asset for the file that the dependency's specifier resolved to, if any. The symbols
-   * the dependency requests may come from other assets, which the file re-exports. Use
-   * `getDependencySymbols` to find those.
+   * the dependency requests may come from other assets, which the file re-exports, or which Parcel
+   * split it into. Use `getDependencySymbols` to find those.
    */
   getResolvedAsset(dependency: Dependency): Asset | undefined;
 

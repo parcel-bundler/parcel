@@ -1,0 +1,6 @@
+{
+  "description": "a generated module can require each part of a tagged module that is split between pages",
+  "input": "index.js",
+  "options": {"mode": "production", "config": ".parcelrc"},
+  "output": ["add 3", "sub 4", [["add: add 4"], ["sub: sub 2"]]]
+}
