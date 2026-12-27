@@ -1,0 +1,8 @@
+{
+  "description": "a library's targets each set their own defines",
+  "input": ".",
+  "bundles": [
+    {"name": "main.js", "assets": ["index.js"], "contains": ["\"commonjs\""], "notContains": ["__FORMAT__", "\"esmodule\""]},
+    {"name": "module.mjs", "assets": ["index.js"], "contains": ["\"esmodule\""], "notContains": ["__FORMAT__", "\"commonjs\""]}
+  ]
+}

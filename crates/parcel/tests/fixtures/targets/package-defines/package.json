@@ -1,0 +1,9 @@
+{
+  "targets": {
+    "server": {
+      "context": "node",
+      "publicUrl": "/static/",
+      "defines": {"__VERSION__": "\"1.2.3\"", "process.env.API_URL": "\"/api\""}
+    }
+  }
+}

@@ -1,5 +1,5 @@
 use std::{
-  collections::HashSet,
+  collections::{HashMap, HashSet},
   path::{Component, Path, PathBuf},
   sync::Arc,
 };
@@ -7,10 +7,11 @@ use std::{
 use serde_json::Value;
 
 use crate::{
-  AssetNodeIndex, AssetRequest, AssetType, BuildOptions, Content, DefaultTargetOptions, Diagnostic,
-  DiagnosticList, Engines, EntryTargets, Environment, EnvironmentFlags, ExportsCondition,
-  FileContent, FileKind, FileSystem, IncludeNodeModules, OutputFormat, ParcelOptions, PathId,
-  SourceLocation, SourceType, SourceUrl, SubPath, Target, TargetConfig, Version, is_glob,
+  AssetNodeIndex, AssetRequest, AssetType, BuildOptions, Content, DefaultTargetOptions, Defines,
+  Diagnostic, DiagnosticList, Engines, EntryTargets, Environment, EnvironmentFlags,
+  ExportsCondition, FileContent, FileKind, FileSystem, IncludeNodeModules, OutputFormat,
+  ParcelOptions, PathId, SourceLocation, SourceType, SourceUrl, SubPath, Target, TargetConfig,
+  Version, is_glob,
 };
 
 /// An entry point of the build: a module built for a target, whose bundle the build outputs.
@@ -200,6 +201,11 @@ pub struct TargetOptions {
   pub include_node_modules: Option<IncludeNodeModules>,
   /// Default: the build's `--optimize`, else in production mode.
   pub should_optimize: Option<bool>,
+  /// Global names and member paths the target's code has replaced by JavaScript expressions,
+  /// given as source code: `{"__DEV__": "true"}`. Paths are rooted in a
+  /// global or `import.meta` (`import.meta.env.VERSION`). Default: none, or for the target of
+  /// another environment, the entry's.
+  pub defines: Option<HashMap<String, String>>,
   pub is_library: bool,
   /// The targets of other environments the entry's code switches to, e.g. the browser target of a
   /// server entry's client components. What they leave unset is that of the target derived from
@@ -276,6 +282,7 @@ fn resolve_target_in(
       .public_url
       .unwrap_or_else(|| defaults.public_url.clone()),
     source_map: defaults.source_map.clone(),
+    defines: options.defines.map_or_else(Defines::empty, Defines::new),
   };
   with_environments(path, entry, options.environments)
 }
@@ -353,20 +360,51 @@ fn package_environments(
           Some(Value::String(dir)) => Some(pkg_dir.join(Path::new(dir))),
           _ => None,
         },
-        public_url: match options.get("publicUrl") {
-          Some(Value::String(url)) => Some(url.clone()),
-          _ => None,
-        },
+        public_url: package_public_url(options.get("publicUrl")),
         include_node_modules: options
           .get("includeNodeModules")
           .and_then(|t| serde_json::from_value(t.clone()).ok()),
         // As for the parent target, only turned off: otherwise it's the parent's.
         should_optimize: matches!(options.get("optimize"), Some(Value::Bool(false)))
           .then_some(false),
+        defines: package_defines(options.get("defines"))?,
         ..Default::default()
       })
     })
     .collect()
+}
+
+/// A package.json target's `publicUrl`.
+fn package_public_url(public_url: Option<&Value>) -> Option<String> {
+  public_url.and_then(Value::as_str).map(Into::into)
+}
+
+/// A package.json target's `defines`: see [`TargetOptions::defines`].
+fn package_defines(defines: Option<&Value>) -> Result<Option<HashMap<String, String>>, Diagnostic> {
+  let Some(defines) = defines else {
+    return Ok(None);
+  };
+  let Some(defines) = defines.as_object() else {
+    return Err(Diagnostic::from_message(
+      "A package.json target's \"defines\" must be an object of expressions, keyed by name".into(),
+    ));
+  };
+  defines
+    .iter()
+    .map(|(name, expression)| match expression {
+      Value::String(expression) => Ok((name.clone(), expression.clone())),
+      _ => Err(Diagnostic {
+        hints: vec![format!(
+          "Write it as source code in a string, e.g. {}",
+          Value::String(expression.to_string())
+        )],
+        ..Diagnostic::from_message(format!(
+          "{name:?} in a package.json target's \"defines\" must be a string, but got {expression}"
+        ))
+      }),
+    })
+    .collect::<Result<_, _>>()
+    .map(Some)
 }
 
 /// `target` with what `options` sets.
@@ -393,6 +431,9 @@ fn configure(mut target: TargetConfig, options: TargetOptions) -> TargetConfig {
     target
       .flags
       .set(EnvironmentFlags::SHOULD_OPTIMIZE, should_optimize);
+  }
+  if let Some(defines) = options.defines {
+    target.defines = Defines::new(defines);
   }
   target
 }
@@ -574,6 +615,7 @@ impl EntryCollector {
           output_format,
           engines,
           dist_dir,
+          public_url: package_public_url(target.and_then(|t| t.get("publicUrl"))),
           include_node_modules: target
             .and_then(|t| t.get("includeNodeModules"))
             .and_then(|t| serde_json::from_value(t.clone()).ok()),
@@ -583,6 +625,7 @@ impl EntryCollector {
             Some(Value::Bool(false))
           )
           .then_some(false),
+          defines: package_defines(target.and_then(|t| t.get("defines")))?,
           environments: package_environments(
             pkg,
             pkg_dir,
@@ -619,6 +662,8 @@ impl EntryCollector {
       output_format: None,
       include_node_modules: None,
       optimize: None,
+      public_url: None,
+      defines: None,
       environments: None,
     };
 
@@ -876,6 +921,8 @@ struct ExportsContext<'a> {
   output_format: Option<&'a Value>,
   include_node_modules: Option<&'a Value>,
   optimize: Option<&'a Value>,
+  public_url: Option<&'a Value>,
+  defines: Option<&'a Value>,
   environments: Option<&'a Value>,
 }
 
@@ -912,6 +959,8 @@ impl<'a> ExportsContext<'a> {
       optimize: target
         .and_then(|t| t.get("optimize"))
         .or(self.optimize.clone()),
+      public_url: target.and_then(|t| t.get("publicUrl")).or(self.public_url),
+      defines: target.and_then(|t| t.get("defines")).or(self.defines),
       environments: target
         .and_then(|t| t.get("environments"))
         .or(self.environments),
@@ -1010,7 +1059,8 @@ impl<'a> ExportsContext<'a> {
       include_node_modules,
       engines: package_engines(pkg, self.engines, context, output_format),
       dist_dir: dir,
-      public_url: options.public_url.clone(),
+      public_url: package_public_url(self.public_url).unwrap_or_else(|| options.public_url.clone()),
+      defines: package_defines(self.defines)?.map_or_else(Defines::empty, Defines::new),
     })
   }
 }
@@ -2536,6 +2586,105 @@ mod tests {
         .flags
         .contains(EnvironmentFlags::MODULE_TYPE_EXTENSION)
     );
+  }
+
+  #[test]
+  fn package_targets_set_defines_and_public_url() {
+    let defines = |target: &Target| -> Vec<(String, String)> {
+      let defines = target.defines.iter();
+      defines.map(|(k, v)| (k.clone(), v.clone())).collect()
+    };
+    let define = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+
+    // An app's target.
+    let targets = file_entry_targets(
+      r#"{"targets": {"server": {
+        "context": "node",
+        "publicUrl": "/assets/",
+        "defines": {"__SERVER__": "true", "process.env.API": "\"/api\""},
+        "environments": {
+          "browser": {"defines": {"__SERVER__": "false"}},
+          "react-server": {}
+        }
+      }}}"#,
+      "index.js",
+      None,
+    );
+    let [server] = &targets[..] else {
+      panic!("expected one target, got {targets:?}");
+    };
+    assert_eq!(server.public_url, "/assets/");
+    let expected = [
+      define("__SERVER__", "true"),
+      define("process.env.API", "\"/api\""),
+    ];
+    assert_eq!(defines(server), expected);
+    // Other environments have the target's own, unless they set theirs.
+    let browser = server.with_environment(Environment::Browser);
+    assert_eq!(browser.public_url, "/assets/");
+    assert_eq!(defines(&browser), [define("__SERVER__", "false")]);
+    let react_server = server.with_environment(Environment::ReactServer);
+    assert_eq!(defines(&react_server), expected);
+
+    // Library targets, from fields and nested export conditions.
+    let entries = package_entries(
+      r#"{
+        "source": "./src/foo.js",
+        "main": "./dist/main.js",
+        "exports": {
+          "source": "./src/foo.js",
+          "node": {"import": "./dist/node.mjs", "require": "./dist/node.cjs"}
+        },
+        "targets": {
+          "main": {"publicUrl": "/main/", "defines": {"TARGET": "'main'"}},
+          "node": {"publicUrl": "/node/", "defines": {"TARGET": "'node'"}},
+          "require": {"defines": {"TARGET": "'require'"}}
+        }
+      }"#,
+      None,
+    )
+    .unwrap();
+    let mut targets: Vec<_> = entries
+      .iter()
+      .map(|entry| (&*entry.target.public_url, defines(&entry.target)))
+      .collect();
+    targets.sort();
+    assert_eq!(
+      targets,
+      [
+        ("/main/", vec![define("TARGET", "'main'")]),
+        ("/node/", vec![define("TARGET", "'node'")]),
+        ("/node/", vec![define("TARGET", "'require'")]),
+      ]
+    );
+  }
+
+  #[test]
+  fn package_target_defines_must_be_source_code() {
+    for (defines, message) in [
+      (
+        r#"{"__DEV__": true}"#,
+        r#""__DEV__" in a package.json target's "defines" must be a string, but got true"#,
+      ),
+      (
+        r#"["__DEV__"]"#,
+        r#"A package.json target's "defines" must be an object of expressions, keyed by name"#,
+      ),
+    ] {
+      for target in [
+        format!(r#"{{"defines": {defines}}}"#),
+        format!(r#"{{"environments": {{"web-worker": {{"defines": {defines}}}}}}}"#),
+      ] {
+        let library = format!(
+          r#"{{"source": "./src/foo.js", "main": "./dist/foo.js", "targets": {{"main": {target}}}}}"#
+        );
+        let app = format!(r#"{{"source": "./src/foo.js", "targets": {{"app": {target}}}}}"#);
+        for pkg in [library, app] {
+          let error = package_entries(&pkg, None).expect_err(&pkg);
+          assert_eq!(error.message, message, "{pkg}");
+        }
+      }
+    }
   }
 
   #[test]

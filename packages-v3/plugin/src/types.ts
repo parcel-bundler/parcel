@@ -1060,6 +1060,13 @@ export type TargetDescriptor = {
     | ReadonlyArray<PackageName>
     | Readonly<Record<PackageName, boolean>>;
   readonly shouldOptimize?: boolean;
+  /**
+   * Global names and member paths the target's code has replaced by JavaScript expressions, given
+   * as source code: `{__DEV__: 'false', 'import.meta.env.VERSION': '"1.2.3"'}`. Paths are rooted
+   * in a global or `import.meta`. Replaced in every module, including those in node_modules.
+   * Targets of other environments derived from this one have them too, unless they set their own.
+   */
+  readonly defines?: {readonly [name: string]: string};
   readonly isLibrary?: boolean;
   /**
    * The targets of other environments the entry's code switches to, keyed by environment, e.g.

@@ -1,0 +1,5 @@
+{
+  "description": "a package.json target sets defines and its public URL",
+  "input": "index.js",
+  "output": ["1.2.3", "/api", "/static/"]
+}
