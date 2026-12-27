@@ -53,8 +53,9 @@ func TestResolveResultsWithCodeAndTags(t *testing.T) {
 		}{
 			{"generated", Generated(), writtenResult{kind: 4}},
 			{"code", Resolved("/a.js", "").WithCode("a"), writtenResult{kind: 1, filePath: "/a.js", code: "a"}},
-			{"each tag once", Resolved("/a.js", "").WithTag(a).WithTag(b).WithTag(a),
-				writtenResult{kind: 1, filePath: "/a.js", tags: string(a.id[:]) + string(b.id[:])}},
+			{"code replaces load", Virtual("/a.js", "").WithCode("a"), writtenResult{kind: 1, filePath: "/a.js", code: "a"}},
+			{"each tag once", Virtual("/a.js", "").WithTag(a).WithTag(b).WithTag(a),
+				writtenResult{kind: 1, filePath: "/a.js", tags: string(a.id[:]) + string(b.id[:]), load: true}},
 			// Only a file has either.
 			{"external", External().WithTag(a).WithCode("a"), writtenResult{kind: 2}},
 			{"excluded", Excluded(), writtenResult{kind: 3}},

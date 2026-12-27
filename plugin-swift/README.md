@@ -63,7 +63,9 @@ Then build it with `swift build -c release`, and add `.build/release/libTxtTrans
 ```
 
 A plugin conforms to one or more of `Transformer`, `Resolver`, `EntryResolver`,
-`Namer`, `Linker`, `Optimizer`, and `Reporter`. Its `Config` is decoded from the plugin's options in
+`Namer`, `Linker`, `Optimizer`, and `Reporter`. A resolver that returns `.virtual`
+results also conforms to `Loader`, whose `load` generates each virtual module's
+contents when it's transformed. Its `Config` is decoded from the plugin's options in
 the `.parcelrc` with `JSONDecoder`. A plugin without options declares
 `init(config: NoConfig, context: InitContext)`. `#parcelPlugin` exports the type, and must appear
 exactly once in a library.

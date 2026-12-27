@@ -10,8 +10,11 @@
 //! Reading with the plugin's own file APIs instead would work once, and then
 //! serve stale output forever.
 //!
-//! Only init, transform and resolve calls have such a file system. Called from
-//! any other entry point, these functions report `PARCEL_IO_ERROR`.
+//! Reads while naming, optimizing, linking or generating outputs invalidate the
+//! bundles, which are named, linked and packaged again.
+//!
+//! Every call has such a file system but reports and custom content's, from
+//! which these functions report `PARCEL_IO_ERROR`.
 
 use parcel_core::{FileKind as CoreFileKind, PathId};
 
@@ -65,7 +68,7 @@ unsafe fn write_error(buf: *mut Buffer, message: String) -> IoStatus {
 }
 
 const NO_FS: &str =
-  "File system access is only available while initializing, transforming or resolving";
+  "File system access isn't available while reporting, or reading or packaging custom content";
 
 /// Reads the file at the absolute `path` into `*buf`.
 ///

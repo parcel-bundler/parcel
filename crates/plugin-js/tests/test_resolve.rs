@@ -418,3 +418,67 @@ fn test_resolver_must_return_an_object() {
   .unwrap();
   assert!(matches!(result, DependencyResolution::External));
 }
+
+#[test]
+fn resolver_fs_reads_invalidate_only_the_asset() {
+  use parcel_core::TrackingFileSystem;
+  let fs = Arc::new(OverlayFileSystem::new());
+  let root = PathId::new(Path::new(env!("CARGO_MANIFEST_DIR")));
+  fs.create_dir_all(root).unwrap();
+  let path = root.child("resolver-fs-plugin.cjs");
+  let input_path = root.child("resolver-fs-input.json");
+  let source = format!(
+    r#"
+    module.exports = {{[Symbol.for('parcel.plugin.v3.resolver')]: {{
+      async resolve({{fs}}) {{
+        const sync = JSON.parse(fs.readFileSync({path}, 'utf8')).value;
+        const promised = JSON.parse(await fs.promises.readFile({path}, 'utf8')).value;
+        const exists = fs.existsSync({path} + '.missing');
+        return {{filePath: {path}, code: JSON.stringify({{sync, promised, exists}})}};
+      }}
+    }}}};
+  "#,
+    path = serde_json::to_string(&input_path.to_path_buf().to_string_lossy()).unwrap()
+  );
+  fs.write(path, test_utils::js(&source).as_bytes()).unwrap();
+  fs.write(input_path, br#"{"value": "first"}"#).unwrap();
+  let plugin = JsPlugin::new(path, "test-plugin", "test-plugin", None);
+  let plugin_tracker = Arc::new(TrackingFileSystem::new(fs.clone()));
+  let options = ParcelOptions {
+    input_fs: fs.clone(),
+    plugin_tracker: Some(plugin_tracker.clone()),
+    ..Default::default()
+  };
+  plugin_tracker.take();
+  let asset_tracker = Arc::new(TrackingFileSystem::new(fs.clone()));
+  let asset_fs: Arc<dyn FileSystem> = asset_tracker.clone();
+  let result = plugin
+    .resolve(
+      &test_dependency(),
+      "input",
+      None,
+      &parcel_core::PluginContext::new(&options, &asset_fs),
+    )
+    .unwrap();
+  let DependencyResolution::Deferred(request) = result else {
+    panic!("expected a resolution");
+  };
+  let output: serde_json::Value = serde_json::from_slice(&request.content.read().unwrap()).unwrap();
+  assert_eq!(
+    output,
+    serde_json::json!({"sync": "first", "promised": "first", "exists": false})
+  );
+  // The reads invalidate the asset with the dependency, rather than the whole build.
+  let recorded = asset_tracker.take();
+  assert_eq!(recorded.invalidate_on_file_change, [input_path]);
+  assert_eq!(
+    recorded.invalidate_on_file_create,
+    [root.child("resolver-fs-input.json.missing")]
+  );
+  assert!(
+    !plugin_tracker
+      .take()
+      .invalidate_on_file_change
+      .contains(&input_path)
+  );
+}

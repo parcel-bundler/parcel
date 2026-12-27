@@ -13,18 +13,19 @@ use parcel_core::{
   Asset as CoreAsset, AssetRequest, AssetTag, AssetTags, AssetType, BufferContent, Content,
   ContentWithSourceMap, Dependency as CoreDependency, DependencyResolution,
   Diagnostic as CoreDiagnostic, DiagnosticList, Entry as CoreEntry, EntryResolver, FileContent,
-  GenerateDependency, GeneratedModule, LogLevel as CoreLogLevel, LogMessage, ModuleGenerator,
-  Optimizer, ParcelOptions, PathId, PluginContext, Reporter, ReporterEvent, Resolver,
-  SourceLocation, SourceUrl, Transformer,
+  GenerateDependency, GeneratedModule, LoadContent, LogLevel as CoreLogLevel, LogMessage,
+  ModuleGenerator, Optimizer, ParcelOptions, PathId, PluginContext, Reporter, ReporterEvent,
+  Resolver, SourceLocation, SourceUrl, Transformer,
 };
 
 use crate::{
   Asset, AssetIndex, Buffer, Bundle, BundleGraph, Dependency, DiagnosticOptions, DiagnosticsRef,
-  InitArgs, OptionsContext, ParcelPluginDeinitFn, ParcelPluginGenerateFn, ParcelPluginInit2Fn,
-  ParcelPluginInitFn, ParcelPluginLinkEntryFn, ParcelPluginLinkFn, ParcelPluginNameFn,
-  ParcelPluginOptimizeFn, ParcelPluginReportFn, ParcelPluginResolveEntryFn, ParcelPluginResolveFn,
-  ParcelPluginTransformFn, diagnostics::DiagnosticsView, entry::EntriesContext, parcel_buffer_free,
-  plugin_path, read_cdiagnostic, trusted_str, trusted_utf8,
+  InitArgs, LoadArgs, OptionsContext, ParcelPluginDeinitFn, ParcelPluginGenerateFn,
+  ParcelPluginInit2Fn, ParcelPluginInitFn, ParcelPluginLinkEntryFn, ParcelPluginLinkFn,
+  ParcelPluginLoadFn, ParcelPluginNameFn, ParcelPluginOptimizeFn, ParcelPluginReportFn,
+  ParcelPluginResolveEntryFn, ParcelPluginResolveFn, ParcelPluginTransformFn,
+  diagnostics::DiagnosticsView, entry::EntriesContext, parcel_buffer_free, plugin_path,
+  read_cdiagnostic, trusted_str, trusted_utf8,
 };
 
 /// Result of a plugin's `parcel_plugin_init2()` (or `parcel_plugin_init()`).
@@ -106,6 +107,13 @@ pub struct ResolveResult {
   /// empty: buffers hold no bytes as NULL. Implied by any other `code`. Check
   /// `PARCEL_HAS_FIELD(result, has_code)` before writing it.
   pub has_code: bool,
+  /// Whether the resolver generates the asset's contents itself, with `parcel_plugin_load()`,
+  /// when the asset is transformed: a virtual module. `file_path` then only names it, as with
+  /// `code`, but unlike `code` the contents are generated once however many dependencies resolve
+  /// to it, and the files read generating them invalidate only the asset, not the assets with
+  /// those dependencies. Can't be combined with `code`. Parcel never sets it in
+  /// `parcel_asset_resolve()`. Check `PARCEL_HAS_FIELD(result, load)` before writing it.
+  pub load: bool,
 }
 
 impl_extensible!(
@@ -249,6 +257,7 @@ impl PluginKind {
 pub(crate) struct EntryPoints {
   transform: Option<ParcelPluginTransformFn>,
   resolve: Option<ParcelPluginResolveFn>,
+  load: Option<ParcelPluginLoadFn>,
   name: Option<ParcelPluginNameFn>,
   optimize: Option<ParcelPluginOptimizeFn>,
   report: Option<ParcelPluginReportFn>,
@@ -269,6 +278,7 @@ impl EntryPoints {
     EntryPoints {
       transform: get(lib, "parcel_plugin_transform"),
       resolve: get(lib, "parcel_plugin_resolve"),
+      load: get(lib, "parcel_plugin_load"),
       name: get(lib, "parcel_plugin_name"),
       optimize: get(lib, "parcel_plugin_optimize"),
       report: get(lib, "parcel_plugin_report"),
@@ -662,7 +672,19 @@ impl Resolver for CPlugin {
           pipeline: result_pipeline,
           target: dep.target.clone(),
           content: match code {
+            Some(_) if result.load => {
+              return Err(self.resolve_error(specifier, "with both `code` and `load`"));
+            }
             Some(code) => Arc::new(BufferContent::new(code)),
+            None if result.load => {
+              if self.entry_points.load.is_none() {
+                return Err(self.resolve_error(
+                  specifier,
+                  "with `load`, but the plugin doesn't export `parcel_plugin_load()`",
+                ));
+              }
+              Arc::new(LoadContent::new(ctx).map_err(DiagnosticList::from)?)
+            }
             None => Arc::new(FileContent::new(
               PathId::new(&file_path),
               options.input_fs.clone(),
@@ -693,6 +715,22 @@ impl Resolver for CPlugin {
     }
   }
 
+  fn load(&self, mut asset: CoreAsset, ctx: &PluginContext) -> Result<CoreAsset, DiagnosticList> {
+    let load = (self.entry_points.load).ok_or_else(|| self.missing("parcel_plugin_load"))?;
+    let context = OptionsContext::with_plugin(ctx);
+    let mut diagnostic = context.out_param();
+    let args = LoadArgs {
+      asset: &mut asset as *mut CoreAsset as Asset,
+      options: context.handle(),
+      ..Default::default()
+    };
+    load(&args, self.state, &mut diagnostic);
+    if let Some(diagnostics) = self.read_diagnostic(&mut diagnostic, &context) {
+      return Err(diagnostics);
+    }
+    Ok(asset)
+  }
+
   fn generate(
     &self,
     dependency: &GenerateDependency,
@@ -700,6 +738,44 @@ impl Resolver for CPlugin {
     options: &ParcelOptions,
   ) -> Result<Option<GeneratedModule>, DiagnosticList> {
     self.generate_module(dependency, bundle_graph, options)
+  }
+}
+
+#[cfg(test)]
+impl CPlugin {
+  /// A resolver whose entry points are `resolve` and `load`, for testing them.
+  pub(crate) fn test_resolver(
+    resolve: ParcelPluginResolveFn,
+    load: Option<ParcelPluginLoadFn>,
+  ) -> CPlugin {
+    CPlugin {
+      entry_points: EntryPoints {
+        transform: None,
+        resolve: Some(resolve),
+        load,
+        name: None,
+        optimize: None,
+        report: None,
+        link: None,
+        link_entry: None,
+        generate: None,
+        resolve_entry: None,
+        deinit: None,
+      },
+      state: ptr::null_mut(),
+      origin: "test-resolver".into(),
+    }
+  }
+}
+
+impl CPlugin {
+  /// A diagnostic for resolving `specifier` with an invalid result, `problem`.
+  fn resolve_error(&self, specifier: &str, problem: &str) -> DiagnosticList {
+    CoreDiagnostic {
+      origin: Some(self.origin.clone()),
+      ..CoreDiagnostic::from_message(format!("Resolved {specifier:?} {problem}"))
+    }
+    .into()
   }
 }
 
@@ -791,7 +867,9 @@ impl parcel_core::Namer for CPlugin {
   ) -> Result<Option<PathId>, DiagnosticList> {
     let name_fn = (self.entry_points.name).ok_or_else(|| self.missing("parcel_plugin_name"))?;
 
-    let context = OptionsContext::new(options);
+    let fs = options.bundle_fs();
+    let plugin_context = PluginContext::new(options, &fs);
+    let context = OptionsContext::with_plugin(&plugin_context);
     let mut name = Buffer::default();
     let mut diagnostic = context.out_param();
     name_fn(
@@ -930,7 +1008,9 @@ impl Optimizer for CPlugin {
       .map(|contents| contents.source_map().to_vec());
     let contents = contents.read()?;
     let mut result = OptimizeResult::default();
-    let context = OptionsContext::new(options);
+    let fs = options.bundle_fs();
+    let plugin_context = PluginContext::new(options, &fs);
+    let context = OptionsContext::with_plugin(&plugin_context);
     let mut diagnostic = context.out_param();
 
     optimize(

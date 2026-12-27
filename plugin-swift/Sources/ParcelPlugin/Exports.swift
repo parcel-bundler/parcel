@@ -128,7 +128,7 @@ public enum PluginExports<P: Plugin> {
         return
       }
       // Parcel allocated and sized this, so it is written field by field. Every
-      // field here is in the first layout but `code` and `tags`, which are
+      // field here is in the first layout but `code`, `tags` and `load`, which are
       // checked against `size` first, so an error leaves nothing written.
       if case .file(let file) = resolution,
         let unsupported = unsupportedFeature(of: file, size: output.pointee.size)
@@ -157,6 +157,9 @@ public enum PluginExports<P: Plugin> {
         if !file.tags.isEmpty {
           withBytes(file.tags.flatMap(\.id)) { parcel_buffer_write(&output.pointee.tags, $0, $1) }
         }
+        if file.isVirtual {
+          output.pointee.load = true
+        }
       case .external:
         output.pointee.resolution_type = 2
       case .excluded:
@@ -175,12 +178,39 @@ public enum PluginExports<P: Plugin> {
     func has<T>(_ field: KeyPath<Raw, T>) -> Bool {
       size >= UInt(MemoryLayout<Raw>.offset(of: field)! + MemoryLayout<T>.stride)
     }
+    if file.isVirtual, !has(\.load) { return "load virtual modules" }
     if file.code != nil, !has(\.code) { return "generate code" }
     if file.code == .string("") || file.code == .bytes([]), !has(\.has_code) {
       return "generate empty code"
     }
     if !file.tags.isEmpty, !has(\.tags) { return "tag assets" }
     return nil
+  }
+
+  // ── Load ─────────────────────────────────────────────────────────────────
+
+  public static func load(
+    _ args: UnsafeRawPointer?,
+    _ state: UnsafeMutableRawPointer?,
+    _ diagnostic: UnsafeMutableRawPointer?
+  ) {
+    guard let loader = role(state, diagnostic, \.loader, "a loader") else { return }
+    // Every field read here is in the first layout, which any Parcel calling
+    // `parcel_plugin_load` fills in.
+    guard let args = args?.assumingMemoryBound(to: LoadArgs.self).pointee else {
+      reportError(Diagnostic("Parcel passed no arguments to load"), to: diagnostic)
+      return
+    }
+    let scope = CallScope("load")
+    defer { scope.close() }
+
+    let result = runOnHostThread {
+      let options = Options(raw: args.options, scope: scope)
+      try await loader.load(Asset(raw: args.asset, options: options), options: options)
+    }
+    if case .failure(let error) = result {
+      reportError(error, to: diagnostic)
+    }
   }
 
   // ── Resolve entry ────────────────────────────────────────────────────────
@@ -499,6 +529,7 @@ public enum PluginExports<P: Plugin> {
     switch description {
     case "a transformer": "Transformer"
     case "a resolver": "Resolver"
+    case "a loader": "Loader"
     case "an entry resolver": "EntryResolver"
     case "a namer": "Namer"
     case "a linker": "Linker"
@@ -513,6 +544,7 @@ final class PluginState: Sendable {
   let typeName: String
   let transformer: (any Transformer)?
   let resolver: (any Resolver)?
+  let loader: (any Loader)?
   let entryResolver: (any EntryResolver)?
   let namer: (any Namer)?
   let linker: (any Linker)?
@@ -523,6 +555,7 @@ final class PluginState: Sendable {
     typeName = String(describing: type(of: plugin))
     transformer = plugin as? any Transformer
     resolver = plugin as? any Resolver
+    loader = plugin as? any Loader
     entryResolver = plugin as? any EntryResolver
     namer = plugin as? any Namer
     linker = plugin as? any Linker
