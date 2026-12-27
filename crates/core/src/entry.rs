@@ -321,15 +321,13 @@ fn with_environments(
 }
 
 /// The `conditions` option of a package.json target.
-fn package_conditions(
-  target: &serde_json::Map<String, Value>,
-) -> Result<Option<Conditions>, Diagnostic> {
+fn package_conditions(conditions: Option<&Value>) -> Result<Option<Conditions>, Diagnostic> {
   let not_strings = || {
     Diagnostic::from_message(
       "A package.json target's \"conditions\" must be an array of strings".into(),
     )
   };
-  let conditions = match target.get("conditions") {
+  let conditions = match conditions {
     Some(Value::Array(conditions)) => Some(Conditions::from_names(
       conditions
         .iter()
@@ -375,7 +373,7 @@ fn package_environments(
         Some(Value::String(format)) => Some(OutputFormat::try_from(format.as_str())?),
         _ => None,
       };
-      let conditions = package_conditions(options)?;
+      let conditions = package_conditions(options.get("conditions"))?;
       Ok(TargetOptions {
         environment,
         output_format,
@@ -624,10 +622,7 @@ impl EntryCollector {
         Some(Value::String(format)) => Some(OutputFormat::try_from(format.as_str())?),
         _ => None,
       };
-      let conditions = match target {
-        Some(target) => package_conditions(target)?,
-        None => None,
-      };
+      let conditions = package_conditions(target.and_then(|t| t.get("conditions")))?;
 
       // A target's own engines replace the package's.
       let engines = target
@@ -706,6 +701,7 @@ impl EntryCollector {
       optimize: None,
       public_url: None,
       defines: None,
+      conditions: None,
       environments: None,
     };
 
@@ -965,6 +961,7 @@ struct ExportsContext<'a> {
   optimize: Option<&'a Value>,
   public_url: Option<&'a Value>,
   defines: Option<&'a Value>,
+  conditions: Option<&'a Value>,
   environments: Option<&'a Value>,
 }
 
@@ -1003,6 +1000,7 @@ impl<'a> ExportsContext<'a> {
         .or(self.optimize.clone()),
       public_url: target.and_then(|t| t.get("publicUrl")).or(self.public_url),
       defines: target.and_then(|t| t.get("defines")).or(self.defines),
+      conditions: target.and_then(|t| t.get("conditions")).or(self.conditions),
       environments: target
         .and_then(|t| t.get("environments"))
         .or(self.environments),
@@ -1103,7 +1101,7 @@ impl<'a> ExportsContext<'a> {
       dist_dir: dir,
       public_url: package_public_url(self.public_url).unwrap_or_else(|| options.public_url.clone()),
       defines: package_defines(self.defines)?.map_or_else(Defines::empty, Defines::new),
-      conditions: Conditions::default(),
+      conditions: package_conditions(self.conditions)?.unwrap_or_default(),
     })
   }
 }
@@ -2945,6 +2943,31 @@ mod tests {
       browser.conditions,
       crate::Conditions::from_names(["client"])
     );
+
+    // Library targets, from fields and nested export conditions.
+    let library = package_entries(
+      r#"{
+        "source": "./src/foo.js",
+        "main": "./dist/main.js",
+        "exports": {
+          "source": "./src/foo.js",
+          "node": {"import": "./dist/node.mjs", "require": "./dist/node.cjs"}
+        },
+        "targets": {
+          "main": {"conditions": ["main"]},
+          "node": {"conditions": ["node-build"]},
+          "require": {"conditions": ["require-build"]}
+        }
+      }"#,
+      None,
+    )
+    .unwrap();
+    let mut conditions: Vec<_> = library
+      .iter()
+      .map(|entry| entry.target.conditions.custom().to_vec())
+      .collect();
+    conditions.sort();
+    assert_eq!(conditions, [["main"], ["node-build"], ["require-build"]]);
 
     for pkg in [
       r#"{"targets": {"worker": {"context": "lambda"}}}"#,
