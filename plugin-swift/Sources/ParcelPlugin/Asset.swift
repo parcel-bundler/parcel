@@ -195,6 +195,7 @@ public struct Asset {
     bundleBehavior: BundleBehavior = .none,
     flags: DependencyFlags = [],
     conditions: ExportsConditions = [],
+    customConditions: [String] = [],
     importType: ImportType = .javaScript,
     environment: Environment? = nil
   ) throws(Diagnostic) {
@@ -202,7 +203,7 @@ public struct Asset {
       DependencyOptions(
         specifier, specifierType: specifierType, priority: priority,
         bundleBehavior: bundleBehavior, flags: flags, conditions: conditions,
-        importType: importType, environment: environment))
+        customConditions: customConditions, importType: importType, environment: environment))
   }
 
   /// Resolves `dependency` with the configured resolvers, exactly as if it had

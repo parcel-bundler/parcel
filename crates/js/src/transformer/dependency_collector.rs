@@ -170,13 +170,12 @@ impl Config {
       import_type: kind.import_type(),
       flags: kind.flags(),
       concurrent_group: 0,
-      custom_conditions: Default::default(),
       target: self.dependency_target(&kind, source_type),
       loc,
       placeholder: None,
       resolve_from: Some(self.url.clone()),
       range: None,
-      conditions: kind.conditions(),
+      conditions: kind.conditions().into(),
       resolution: DependencyResolution::None,
     }
   }

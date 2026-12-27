@@ -107,13 +107,13 @@ func TestDependencyEnvironment(t *testing.T) {
 		for _, dep := range []DependencyOptions{
 			{Specifier: heap("./a")},
 			{Specifier: heap("./a"), Environment: Ptr(EnvironmentBrowser)},
-			{Specifier: heap("./a"), Environment: Ptr(EnvironmentNode)},
+			{Specifier: heap("./a"), Environment: Ptr(EnvironmentNode), CustomConditions: []string{heap("x")}},
 		} {
 			if err := assetWithHandle(1).AddDependency(dep); err != nil {
 				t.Fatal(err)
 			}
 		}
-		expected := "dependency env=0,0\ndependency env=1,0\ndependency env=1,4\n"
+		expected := "dependency env=0,0 conditions=0\ndependency env=1,0 conditions=0\ndependency env=1,4 conditions=1\n"
 		if log := host.log(); log != expected {
 			t.Errorf("expected\n%sgot\n%s", expected, log)
 		}

@@ -130,10 +130,9 @@ fn test_dependency() -> Dependency {
       SourceUrl::parse(test_utils::url("file:///project/src/index.js").as_str()).unwrap(),
     ),
     range: Some("^1.2.3".into()),
-    conditions: ExportsCondition::REQUIRE | ExportsCondition::BROWSER,
+    conditions: (ExportsCondition::REQUIRE | ExportsCondition::BROWSER).into(),
     resolution: DependencyResolution::None,
     concurrent_group: 0,
-    custom_conditions: Default::default(),
   }
 }
 

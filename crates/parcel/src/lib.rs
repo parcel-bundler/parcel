@@ -9,7 +9,7 @@ use parcel_js::hmr::{HmrUpdate, get_hmr_update};
 
 use crate::{
   plugin_factory::DefaultPluginFactory,
-  run::{NodeRunner, entry_context_assets, node_entry},
+  run::{RunEntry, Runner, entry_context_assets, server_entry},
 };
 
 pub use open_browser::is_browser_name;
@@ -258,7 +258,7 @@ pub fn run(
     offer_trust(&server_options, &parcel.options);
   }
   let project_root = parcel.project_root();
-  let mut runner = NodeRunner::new(hmr, node_env);
+  let mut runner = Runner::new(hmr, node_env);
   if let Some(server) = &hmr_server {
     server.set_reporters(parcel.options.reporters.clone());
     server.set_source_roots(
@@ -276,8 +276,8 @@ pub fn run(
       if let Some(server) = &hmr_server {
         set_source_roots(server, &project_root, &graph);
       }
-      if let Some(entry) = node_entry(&graph) {
-        runner.restart(graph.bundles[entry].dist_path());
+      if let Some(entry) = server_entry(&graph) {
+        runner.restart(&RunEntry::new(&graph, entry));
       }
       true
     }
@@ -298,10 +298,10 @@ pub fn run(
         if let Some(server) = &hmr_server {
           set_source_roots(server, &project_root, &result.bundle_graph);
         }
-        let entry = node_entry(&result.bundle_graph);
+        let entry = server_entry(&result.bundle_graph);
         if !started {
           if let Some(entry) = entry {
-            runner.restart(result.bundle_graph.bundles[entry].dist_path());
+            runner.restart(&RunEntry::new(&result.bundle_graph, entry));
           }
           started = true;
           continue;
@@ -331,7 +331,7 @@ pub fn run(
         // code.
         match (entry, &updates.server) {
           (Some(entry), Some(update)) => {
-            runner.update(result.bundle_graph.bundles[entry].dist_path(), update)
+            runner.update(&RunEntry::new(&result.bundle_graph, entry), update)
           }
           (Some(_), None) => {}
           (None, _) => runner.stop(),

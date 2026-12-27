@@ -12,9 +12,9 @@ use html5ever::{Attribute, ExpandedName, QualName, expanded_name, local_name, na
 use parcel_core::{
   Asset, AssetFlags, AssetRequest, AssetSymbols, AssetType, BufferContent, BundleBehavior,
   CodeFrame, CodeHighlight, Dependency, DependencyFlags, DependencyResolution, Diagnostic,
-  DiagnosticSeverity, EnvironmentFeature, ExportsCondition, ImportType, ImportedSymbol, Location,
-  OutputFormat, ParcelOptions, Priority, SourceLocation, SourceType, SourceUrl, SpecifierType,
-  SymbolResolution, Target, UrlReference,
+  DiagnosticSeverity, EnvironmentFeature, ImportType, ImportedSymbol, Location, OutputFormat,
+  ParcelOptions, Priority, SourceLocation, SourceType, SourceUrl, SpecifierType, SymbolResolution,
+  Target, UrlReference,
 };
 use typed_arena::Arena;
 use xml5ever::LocalName;
@@ -138,7 +138,7 @@ fn collect<'arena, 'a>(
       loc: None,
       resolve_from: None,
       range: None,
-      conditions: ExportsCondition::empty(),
+      conditions: Default::default(),
       resolution: DependencyResolution::Deferred(Arc::new(AssetRequest {
         loc: asset.loc.clone(),
         ty: asset.ty.clone(),
@@ -150,7 +150,6 @@ fn collect<'arena, 'a>(
         tags: Default::default(),
       })),
       concurrent_group: 0,
-      custom_conditions: Default::default(),
     });
   }
 
@@ -171,7 +170,7 @@ fn collect<'arena, 'a>(
         loc: None,
         resolve_from: Some(collector.url.clone()),
         range: None,
-        conditions: ExportsCondition::empty(),
+        conditions: Default::default(),
         resolution: DependencyResolution::Deferred(Arc::new(AssetRequest {
           loc: SourceLocation {
             url: collector.url.clone(),
@@ -187,7 +186,6 @@ fn collect<'arena, 'a>(
           tags: Default::default(),
         })),
         concurrent_group: 0,
-        custom_conditions: Default::default(),
       };
       let src: StrTendril = dep.set_placeholder().into();
       collector.deps.push(dep);
@@ -466,10 +464,9 @@ impl<'arena, 'a> DependencyCollector<'arena, 'a> {
             loc: self.create_loc(node.line),
             resolve_from: Some(self.url.clone()),
             range: None,
-            conditions: ExportsCondition::empty(),
+            conditions: Default::default(),
             resolution: DependencyResolution::None,
             concurrent_group: 0,
-            custom_conditions: Default::default(),
           };
 
           node.set_attribute(expanded_name!("", "href"), dep.set_placeholder());
@@ -548,10 +545,9 @@ impl<'arena, 'a> DependencyCollector<'arena, 'a> {
             loc: self.create_loc(node.line),
             resolve_from: Some(self.url.clone()),
             range: None,
-            conditions: ExportsCondition::empty(),
+            conditions: Default::default(),
             resolution: DependencyResolution::None,
             concurrent_group: 0,
-            custom_conditions: Default::default(),
           };
 
           node.set_attribute(src_attr, dep.set_placeholder());
@@ -828,10 +824,9 @@ impl<'arena, 'a> DependencyCollector<'arena, 'a> {
             loc: self.create_loc(node.line),
             resolve_from: Some(self.url.clone()),
             range: None,
-            conditions: ExportsCondition::empty(),
+            conditions: Default::default(),
             resolution: DependencyResolution::None,
             concurrent_group: 0,
-            custom_conditions: Default::default(),
           };
 
           node.set_attribute(expanded_name!("", "src"), dep.set_placeholder());
@@ -1025,10 +1020,9 @@ impl<'arena, 'a> DependencyCollector<'arena, 'a> {
           loc: self.create_loc(line),
           resolve_from: Some(self.url.clone()),
           range: None,
-          conditions: ExportsCondition::empty(),
+          conditions: Default::default(),
           resolution: DependencyResolution::None,
           concurrent_group: 0,
-          custom_conditions: Default::default(),
         };
 
         img.url = dep.set_placeholder().into();
@@ -1066,10 +1060,9 @@ impl<'arena, 'a> DependencyCollector<'arena, 'a> {
       loc: self.create_loc(line),
       range: None,
       resolve_from: Some(self.url.clone()),
-      conditions: ExportsCondition::empty(),
+      conditions: Default::default(),
       resolution: DependencyResolution::None,
       concurrent_group: 0,
-      custom_conditions: Default::default(),
     };
 
     let placeholder = dep.set_placeholder().into();

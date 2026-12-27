@@ -257,10 +257,9 @@ impl Transformer for CssTransformer {
                 placeholder: None,
                 resolve_from: Some(asset.loc.url.clone()),
                 range: None,
-                conditions: ExportsCondition::STYLE,
+                conditions: (ExportsCondition::STYLE).into(),
                 resolution: DependencyResolution::None,
                 concurrent_group: 0,
-                custom_conditions: Default::default(),
               });
 
               // Only this class uses the composed class, so it is only needed if this class is.
@@ -306,10 +305,9 @@ impl Transformer for CssTransformer {
                 placeholder: None,
                 resolve_from: Some(asset.loc.url.clone()),
                 range: None,
-                conditions: ExportsCondition::STYLE,
+                conditions: (ExportsCondition::STYLE).into(),
                 resolution: DependencyResolution::None,
                 concurrent_group: 0,
-                custom_conditions: Default::default(),
               });
 
               let index = asset.symbols.imports.len();
@@ -518,10 +516,9 @@ impl<'i, 'a> lightningcss::visitor::Visitor<'i> for DependencyCollector<'a> {
         placeholder: None,
         resolve_from: Some(self.url.clone()),
         range: None,
-        conditions: ExportsCondition::STYLE,
+        conditions: (ExportsCondition::STYLE).into(),
         resolution: DependencyResolution::None,
         concurrent_group: 0,
-        custom_conditions: Default::default(),
       });
 
       Ok(())
@@ -604,10 +601,9 @@ impl<'i, 'a> lightningcss::visitor::Visitor<'i> for DependencyCollector<'a> {
       placeholder: None,
       resolve_from: Some(self.url.clone()),
       range: None,
-      conditions: ExportsCondition::empty(),
+      conditions: Default::default(),
       resolution: DependencyResolution::None,
       concurrent_group: 0,
-      custom_conditions: Default::default(),
     };
 
     // Whether the url() is an image or references an element (e.g. a mask or filter) depends on

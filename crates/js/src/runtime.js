@@ -1,4 +1,4 @@
-/* global parcelRequireName, modules, localModules, mainEntry, entries, awaitedBundles, externals, manifest, distDir, publicUrl, bundleUrl */
+/* global parcelRequireName, modules, localModules, mainEntry, entries, awaitedBundles, externals, manifest, distDir, publicUrl, bundleUrl, commonjsModule */
 
 var require = createRequire(modules, localModules, externals, manifest);
 function createRequire(modules, localModules, externals, manifest) {
@@ -39,9 +39,9 @@ function createRequire(modules, localModules, externals, manifest) {
 
   // Do not use `require` to prevent Webpack from trying to bundle this call
   var nodeRequire =
-    typeof module !== 'undefined' &&
-    typeof module.require === 'function' &&
-    module.require.bind(module);
+    commonjsModule &&
+    typeof commonjsModule.require === 'function' &&
+    commonjsModule.require.bind(commonjsModule);
 
   function require(name, jumped) {
     // Modules numbered within this bundle are only required by its own modules.
@@ -237,8 +237,8 @@ function runEntries() {
     var mainExports = require(mainEntry);
 
     // CommonJS
-    if (typeof exports === 'object' && typeof module !== 'undefined') {
-      module.exports = mainExports;
+    if (commonjsModule) {
+      commonjsModule.exports = mainExports;
 
       // RequireJS
     } else if (typeof define === 'function' && define.amd) {

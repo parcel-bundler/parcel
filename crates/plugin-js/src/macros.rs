@@ -3,8 +3,8 @@ use std::{cell::RefCell, rc::Rc, sync::Arc};
 use indexmap::IndexMap;
 use parcel_core::{
   AssetRequest, AssetType, BufferContent, BundleBehavior, Dependency, DependencyFlags,
-  DependencyResolution, ExportsCondition, ImportType, Location, ParcelOptions, PathId, Priority,
-  SourceLocation, SourceUrl, SpecifierType, Target,
+  DependencyResolution, ImportType, Location, ParcelOptions, PathId, Priority, SourceLocation,
+  SourceUrl, SpecifierType, Target,
 };
 use parcel_macros::{JsValue, MacroError};
 use parcel_sourcemap::{OriginalLocation, SourceMap};
@@ -90,7 +90,7 @@ impl MacroContext {
       placeholder: None,
       resolve_from: None,
       range: None,
-      conditions: ExportsCondition::empty(),
+      conditions: Default::default(),
       resolution: DependencyResolution::Deferred(Arc::new(AssetRequest {
         loc: SourceLocation {
           url: self.url.clone(),
@@ -112,7 +112,6 @@ impl MacroContext {
         tags: Default::default(),
       })),
       concurrent_group: 0,
-      custom_conditions: Default::default(),
     })
   }
 
