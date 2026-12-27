@@ -134,8 +134,9 @@ impl<'a> Specifier<'a> {
                   )
                 }
                 // Treat Deno's "jsr:" dependencies as builtins so they get marked as external.
+                // Also Bun's modules, e.g. "bun:sqlite".
                 // Also Cloudflare schemes: https://github.com/cloudflare/workerd/blob/b7bcb543812dfd9fdc0d9b391801ec1bc4f0973a/src/workerd/jsg/commonjs.c%2B%2B#L27
-                "node" | "jsr" | "cloudflare" | "workerd" => {
+                "node" | "bun" | "jsr" | "cloudflare" | "workerd" => {
                   // Node does not URL decode or support query params here.
                   // See https://github.com/nodejs/node/issues/39710.
                   (Specifier::Builtin(scheme, Cow::Borrowed(path)), None)
@@ -174,7 +175,7 @@ impl<'a> Specifier<'a> {
           }
           SpecifierType::Cjs => {
             if let Some((scheme, module)) = specifier.split_once(':') {
-              if matches!(scheme, "node" | "jsr" | "cloudflare" | "workerd") {
+              if matches!(scheme, "node" | "bun" | "jsr" | "cloudflare" | "workerd") {
                 return Ok((
                   Specifier::Builtin(Cow::Borrowed(scheme), Cow::Borrowed(module)),
                   None,

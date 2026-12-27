@@ -2648,6 +2648,23 @@ mod tests {
         module: "workers".into()
       }
     );
+    for specifier_type in [SpecifierType::Esm, SpecifierType::Cjs] {
+      assert_eq!(
+        test_resolver()
+          .resolve(
+            "bun:sqlite",
+            root().join(Path::new("foo.js")),
+            specifier_type
+          )
+          .result
+          .unwrap()
+          .resolution,
+        Resolution::Builtin {
+          scheme: "bun".into(),
+          module: "sqlite".into()
+        }
+      );
+    }
   }
 
   #[test]

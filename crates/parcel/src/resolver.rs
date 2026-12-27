@@ -33,6 +33,11 @@ impl Resolver for DefaultResolver {
       return Ok(DependencyResolution::External);
     }
 
+    // Likewise Bun and the `bun` module. Its others have a scheme, e.g. `bun:sqlite`.
+    if dep.target.environment == Environment::Bun && specifier == "bun" {
+      return Ok(DependencyResolution::External);
+    }
+
     let options = ctx.options;
     let virtual_url = |path: &str| {
       SourceUrl::from_path(
