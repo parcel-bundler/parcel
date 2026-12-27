@@ -58,6 +58,11 @@ to a direct call or constructor invocation. Parcel checks the arguments
 separately. A single annotation on a method chain doesn't establish that
 evaluating the receiver and reading the method are safe.
 
+The transformer turns `export default <expression>` into a declaration when
+the module has other exports, so the same rules apply to it. For example,
+`export default memo(View)` can move, because React's `memo` is annotated
+and `View` is a function declared above.
+
 A call can have no side effects and still read mutable state. When a local
 callee captures another top-level binding or reads a global, Parcel keeps
 the call in its original initialization order. For imported factories, the

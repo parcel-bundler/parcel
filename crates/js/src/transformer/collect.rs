@@ -1363,7 +1363,13 @@ impl Collect {
 
   /// Records the module's static imports and numbers its top-level declarations, whose references
   /// `add_reference` then records (see `find_import_owners`).
-  pub fn find_owned(&mut self, module: &Module, comments: &super::ModuleComments) {
+  /// `default_export` is the variable `declare_default_export` added, which nothing reassigns.
+  pub fn find_owned(
+    &mut self,
+    module: &Module,
+    default_export: Option<Id>,
+    comments: &super::ModuleComments,
+  ) {
     self.find_import_owners = true;
     for item in &module.body {
       let decl = match item {
@@ -1416,7 +1422,7 @@ impl Collect {
               && let Some(init) = &decl.init
             {
               if !matches!(init.unwrap_parens(), Expr::Fn(_) | Expr::Arrow(_)) {
-                if var.kind != VarDeclKind::Const {
+                if var.kind != VarDeclKind::Const && default_export != Some(id!(name.id)) {
                   continue;
                 }
                 if !self.pure_initializer(init, comments) {
@@ -1455,6 +1461,10 @@ impl Collect {
     };
     let args = match expr.unwrap_parens() {
       Expr::Lit(_) | Expr::Fn(_) | Expr::Arrow(_) => return true,
+      // Declared above, and the module isn't split if anything reassigns it.
+      Expr::Ident(id) => {
+        return (self.owned.get(&id!(id))).is_some_and(|binding| binding.declaration.is_some());
+      }
       Expr::Call(call)
         if comments.has_flag(call.span.lo, "PURE")
           && matches!(&call.callee, Callee::Expr(callee) if direct(callee)) =>
@@ -1594,6 +1604,76 @@ impl Collect {
       bailouts.push(Bailout { span: span, reason })
     }
   }
+}
+
+/// Declares a variable for `export default <expression>`, and exports that, since only declarations
+/// can be split into another bundle. This makes the code longer, so it's only for modules that may be
+/// split: those with other exports, and no re-exports. Not a `const`, so that importers in a cycle that
+/// read it before it's evaluated get undefined rather than an error, as they do in development.
+pub fn declare_default_export(module: &mut Module) -> Option<Id> {
+  let mut has_other_exports = false;
+  for item in &module.body {
+    match item {
+      ModuleItem::ModuleDecl(ModuleDecl::ExportAll(_)) => return None,
+      ModuleItem::ModuleDecl(ModuleDecl::ExportNamed(export)) => {
+        if export.src.is_some() {
+          return None;
+        }
+        has_other_exports |= !export.specifiers.is_empty();
+      }
+      ModuleItem::ModuleDecl(ModuleDecl::ExportDecl(_)) => has_other_exports = true,
+      _ => {}
+    }
+  }
+  if !has_other_exports {
+    return None;
+  }
+  let index = module.body.iter().position(|item| {
+    matches!(
+      item,
+      ModuleItem::ModuleDecl(ModuleDecl::ExportDefaultExpr(_))
+    )
+  })?;
+  let ModuleItem::ModuleDecl(ModuleDecl::ExportDefaultExpr(export)) = module.body.remove(index)
+  else {
+    unreachable!()
+  };
+  let name = Ident::new_private("_default".into(), DUMMY_SP);
+  let id = id!(name);
+  let declaration = VarDecl {
+    span: export.span,
+    kind: VarDeclKind::Var,
+    decls: vec![VarDeclarator {
+      span: export.span,
+      name: Pat::Ident(name.clone().into()),
+      init: Some(export.expr),
+      definite: false,
+    }],
+    ..Default::default()
+  };
+  let specifier = ExportNamedSpecifier {
+    span: export.span,
+    orig: ModuleExportName::Ident(name),
+    exported: Some(ModuleExportName::Ident(Ident::new_no_ctxt(
+      "default".into(),
+      export.span,
+    ))),
+    is_type_only: false,
+  };
+  module.body.splice(
+    index..index,
+    [
+      ModuleItem::Stmt(Stmt::Decl(Decl::Var(Box::new(declaration)))),
+      ModuleItem::ModuleDecl(ModuleDecl::ExportNamed(NamedExport {
+        span: export.span,
+        specifiers: vec![ExportSpecifier::Named(specifier)],
+        src: None,
+        type_only: false,
+        with: None,
+      })),
+    ],
+  );
+  Some(id)
 }
 
 /// Edges between movable top-level declarations, indexed in lowered source order.
@@ -2023,7 +2103,7 @@ mod tests {
         false,
         true,
       );
-      collect.find_owned(&module, &Default::default());
+      collect.find_owned(&module, None, &Default::default());
       module.visit_with(&mut collect);
       collect.into_symbols(|_| 0)
     });
@@ -2175,7 +2255,7 @@ mod tests {
         false,
         true,
       );
-      collect.find_owned(&module, &Default::default());
+      collect.find_owned(&module, None, &Default::default());
       module.visit_with(&mut collect);
       collect.into_symbols(|_| 0)
     });

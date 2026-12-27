@@ -28,7 +28,7 @@ use std::{
 };
 
 pub use collect::DeclarationGraph;
-use collect::{Collect, import_namespace};
+use collect::{Collect, declare_default_export, import_namespace};
 use define_replacer::DefineReplacer;
 pub use dependency_collector::{DependencyKind, dependency_collector};
 use env_replacer::*;
@@ -780,7 +780,7 @@ pub fn transform_to_ast(
 
           // Collect dependencies
           let ignore_mark = Mark::fresh(Mark::root());
-          let module = dependency_collector(
+          let mut module = dependency_collector(
             module,
             source_map.clone(),
             &mut result.dependencies,
@@ -822,7 +822,8 @@ pub fn transform_to_ast(
               )
             }))
           {
-            collect.find_owned(&module, &comments);
+            let default_export = declare_default_export(&mut module);
+            collect.find_owned(&module, default_export, &comments);
           }
           module.visit_with(&mut collect);
           if let Some(bailouts) = &collect.bailouts {
@@ -842,7 +843,6 @@ pub fn transform_to_ast(
 
           let mut used_esm_helpers = EsmHelpers::empty();
           let mut converted_esm = false;
-          let mut module = module;
           if !config.is_library() || !config.is_esm_output() {
             let (helpers, prologue_len, is_esm) = esm2cjs(&mut module, unresolved_mark, versions);
             used_esm_helpers = helpers;

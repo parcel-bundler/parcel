@@ -40,7 +40,16 @@ globalThis.probe = fn => {
 };
 "#;
 
-// Every exported fN is callable. Edges point backwards so evaluating the
+/// The name of a random export of a generated module.
+fn export_name(rng: &mut Rng, width: usize) -> String {
+  if rng.chance(15) {
+    "default".into()
+  } else {
+    format!("f{}", rng.below(width))
+  }
+}
+
+// Every exported fN is callable, and so is the default. Edges point backwards so evaluating the
 // generated expressions terminates, even when several paths share a callee.
 fn module(rng: &mut Rng, i: usize, width: usize) -> String {
   let mut js = String::new();
@@ -48,8 +57,8 @@ fn module(rng: &mut Rng, i: usize, width: usize) -> String {
   if i > 0 {
     for k in 0..=rng.below(3) {
       let dep = rng.below(i);
-      let symbol = rng.below(width);
-      writeln!(js, "import {{f{symbol} as dep{k}}} from './m{dep}.js';").unwrap();
+      let symbol = export_name(rng, width);
+      writeln!(js, "import {{{symbol} as dep{k}}} from './m{dep}.js';").unwrap();
       inputs.push(format!("dep{k}()"));
     }
     if rng.chance(30) {
@@ -65,6 +74,7 @@ fn module(rng: &mut Rng, i: usize, width: usize) -> String {
     writeln!(js, "mark('start{i}');").unwrap();
   }
   let mut locals = Vec::new();
+  let default = rng.below(width);
   for j in 0..width {
     let label = format!("m{i}.{j}");
     let value = match rng.below(6) {
@@ -110,11 +120,25 @@ fn module(rng: &mut Rng, i: usize, width: usize) -> String {
       13 => format!(
         "function read{j}() {{ return state.n; }} const v{j} = /*#__PURE__*/ read{j}(); export function f{j}() {{ return v{j}; }}"
       ),
-      14 if j == 0 => format!("export default function f0() {{ return {value}; }} export {{f0}};"),
+      14 if j == default => {
+        format!("export default function f{j}() {{ return {value}; }} export {{f{j}}};")
+      }
       _ => format!("export function f{j}() {{ return {value}; }}"),
     };
     locals.push(local);
     writeln!(js, "{decl}").unwrap();
+    if j == default && !decl.starts_with("export default") {
+      let local = &locals[rng.below(locals.len())];
+      let expr = match rng.below(6) {
+        0 => local.clone(),
+        1 => format!("/*#__PURE__*/ make({local})"),
+        2 => format!("/*#__PURE__*/ make(() => {value})"),
+        3 => format!("make(() => {value})"),
+        4 => format!("mark('default{i}', {local})"),
+        _ => format!("() => {value}"),
+      };
+      writeln!(js, "export default {expr};").unwrap();
+    }
     if rng.chance(20) {
       writeln!(js, "mark('after{label}', state.n++);").unwrap();
     }
@@ -174,6 +198,10 @@ fn generate(seed: u64) -> Files {
       if rng.chance(10) {
         writeln!(imports, "import * as {local} from './{name}.js';").unwrap();
         calls.push(format!("probe({local}.f{j})"));
+      } else if name != "barrel" && rng.chance(20) {
+        // Barrels don't re-export defaults.
+        writeln!(imports, "import {local} from './{name}.js';").unwrap();
+        calls.push(format!("probe({local})"));
       } else {
         writeln!(imports, "import {{f{j} as {local}}} from './{name}.js';").unwrap();
         calls.push(format!("probe({local})"));
