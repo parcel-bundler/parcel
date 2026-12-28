@@ -101,7 +101,8 @@ pub struct Collect {
   /// (source, property) of static accesses of requires that aren't bound to a variable, e.g.
   /// `require('foo').bar`
   pub static_require_access: Vec<(JsWord, JsWord, Span)>,
-  pub non_static_requires: HashSet<JsWord>,
+  /// Sources whose whole namespace may be used, and where, for `import()`.
+  non_static_requires: HashMap<JsWord, References>,
   /// Exports the module reads from its own exports object (e.g. `exports.foo`), with the export
   /// whose function the read is in, if the read only happens when that export is used.
   pub self_references: Vec<(JsWord, Option<JsWord>)>,
@@ -156,7 +157,7 @@ impl Collect {
       non_static_access: HashMap::new(),
       static_access: HashMap::new(),
       static_require_access: Vec::new(),
-      non_static_requires: HashSet::new(),
+      non_static_requires: HashMap::new(),
       self_references: Vec::new(),
       find_import_owners: false,
       owned: HashMap::new(),
@@ -230,8 +231,12 @@ impl Collect {
     // passing the namespace around or re-assigning the binding, observes the whole namespace.
     // Each with the binding it is imported as, if any.
     let mut imported: Vec<(Span, &JsWord, &JsWord, &JsWord, Option<&Id>)> = Vec::new();
+    let mut has_unused_dynamic_import = false;
     for (local, import) in &imports {
       if !used_imports.contains(local) {
+        // It still loads the module, but has no symbol to say where. Static imports have no users.
+        has_unused_dynamic_import |= (owned.get(local))
+          .is_some_and(|o| matches!(&o.references, References::Declarations(d) if !d.is_empty()));
         continue;
       }
 
@@ -338,6 +343,7 @@ impl Collect {
       if symbols.exports.len() > 1
         && symbols.indirect.is_empty()
         && exports_all.is_empty()
+        && !has_unused_dynamic_import
         && !owned
           .values()
           .any(|o| matches!(o.references, References::Elsewhere))
@@ -392,17 +398,6 @@ impl Collect {
       }
       let mut needed = needed.into_iter();
       symbols.imports.retain(|_| needed.next().unwrap());
-      if let Some(graph) = &mut graph
-        && !symbols.imports.is_sorted_by_key(|i| i.dep_index)
-      {
-        // asset_symbols sorts the imports by dependency after collecting them.
-        let mut users = std::mem::take(&mut graph.import_users)
-          .into_iter()
-          .zip(&symbols.imports)
-          .collect::<Vec<_>>();
-        users.sort_by_key(|(_, import)| import.dep_index);
-        graph.import_users = users.into_iter().map(|(users, _)| users).collect();
-      }
     }
 
     local_references.sort_by_key(|reference| (reference.from, reference.to));
@@ -431,29 +426,51 @@ impl Collect {
     // Unknown require or dynamic import usage must retain the full namespace because any export
     // could be observed at runtime.
     let mut non_static_requires: Vec<_> = non_static_requires.into_iter().collect();
-    non_static_requires.sort();
-    for source in non_static_requires {
-      import_namespace(&mut symbols, dep_index(&source));
+    non_static_requires.sort_by(|(a, _), (b, _)| a.cmp(b));
+    for (source, references) in non_static_requires {
+      let index = import_namespace(&mut symbols, dep_index(&source));
+      // It may also be imported by a declaration that only some exports need.
+      symbols.imports[index].owners.clear();
+      match (&mut graph, references) {
+        (Some(graph), References::Declarations(users)) => {
+          graph
+            .import_users
+            .resize_with(symbols.imports.len(), Vec::new);
+          graph.import_users[index].extend(users);
+        }
+        _ => graph = None,
+      }
+    }
+
+    if let Some(graph) = &mut graph
+      && !symbols.imports.is_sorted_by_key(|i| i.dep_index)
+    {
+      // asset_symbols sorts the imports by dependency after collecting them.
+      let mut users = std::mem::take(&mut graph.import_users)
+        .into_iter()
+        .zip(&symbols.imports)
+        .collect::<Vec<_>>();
+      users.sort_by_key(|(_, import)| import.dep_index);
+      graph.import_users = users.into_iter().map(|(users, _)| users).collect();
     }
 
     (symbols, graph)
   }
 }
 
-/// Imports the namespace of a dependency, unless it is already imported.
-pub fn import_namespace(symbols: &mut AssetSymbols, dep_index: u32) {
-  if !symbols
-    .imports
-    .iter()
-    .any(|symbol| symbol.dep_index == dep_index && symbol.symbol == SymbolName::Namespace)
-  {
+/// Imports the namespace of a dependency, unless it is already imported. Returns the import's index.
+pub fn import_namespace(symbols: &mut AssetSymbols, dep_index: u32) -> usize {
+  let existing = (symbols.imports.iter())
+    .position(|symbol| symbol.dep_index == dep_index && symbol.symbol == SymbolName::Namespace);
+  existing.unwrap_or_else(|| {
     symbols.imports.push(ImportedSymbol {
       dep_index,
       symbol: SymbolName::Namespace,
       resolved: SymbolResolution::None,
       owners: Vec::new(),
     });
-  }
+    symbols.imports.len() - 1
+  })
 }
 
 impl Visit for Collect {
@@ -953,7 +970,7 @@ impl Visit for Collect {
     // declaration. We need to wrap the referenced module to preserve side effect ordering.
     // Any export of the required module could be observed.
     if let Some(source) = self.match_require(node) {
-      self.non_static_requires.insert(source);
+      self.add_non_static_import(source, ImportKind::Require);
       let span = match node {
         Expr::Call(c) => c.span,
         _ => unreachable!(),
@@ -962,7 +979,7 @@ impl Visit for Collect {
     }
 
     if let Some(source) = match_import(node) {
-      self.non_static_requires.insert(source.clone());
+      self.add_non_static_import(source, ImportKind::DynamicImport);
       let span = match node {
         Expr::Call(c) => c.span,
         _ => unreachable!(),
@@ -1155,7 +1172,7 @@ impl Visit for Collect {
                 if let Some(param) = param {
                   self.add_pat_imports(param, &source, ImportKind::DynamicImport);
                 } else {
-                  self.non_static_requires.insert(source.clone());
+                  self.add_non_static_import(source.clone(), ImportKind::DynamicImport);
                   self.add_bailout(node.span, BailoutReason::NonStaticDynamicImport);
                 }
 
@@ -1178,10 +1195,40 @@ impl Collect {
     match_require(node, self.unresolved_mark, self.ignore_mark)
   }
 
+  /// Records what the current declaration uses of an `import()`, like `add_reference` does for static
+  /// imports. A `require` isn't attributed, as moving it could change when the module runs.
+  fn dynamic_references(&self, kind: ImportKind) -> References {
+    match self.declaration {
+      Some(decl) if kind == ImportKind::DynamicImport => References::Declarations(vec![decl]),
+      _ => References::Elsewhere,
+    }
+  }
+
+  fn add_import(&mut self, local: Id, import: Import, kind: ImportKind) {
+    if self.find_import_owners && kind == ImportKind::DynamicImport {
+      let owned = Owned {
+        declaration: None,
+        references: self.dynamic_references(kind),
+      };
+      self.owned.insert(local.clone(), owned);
+    }
+    self.imports.insert(local, import);
+  }
+
+  fn add_non_static_import(&mut self, source: JsWord, kind: ImportKind) {
+    let references = self.dynamic_references(kind);
+    let existing = (self.non_static_requires.entry(source))
+      .or_insert_with(|| References::Declarations(Vec::new()));
+    match (existing, references) {
+      (References::Declarations(users), References::Declarations(new)) => users.extend(new),
+      (existing, _) => *existing = References::Elsewhere,
+    }
+  }
+
   fn add_pat_imports(&mut self, node: &Pat, src: &JsWord, kind: ImportKind) {
     if !self.in_top_level {
       if kind != ImportKind::DynamicImport {
-        self.non_static_requires.insert(src.clone());
+        self.add_non_static_import(src.clone(), kind);
         let span = match node {
           Pat::Ident(id) => id.id.span,
           Pat::Array(arr) => arr.span,
@@ -1199,16 +1246,20 @@ impl Collect {
       Pat::Ident(ident) => {
         // let x = require('y');
         // Need to track member accesses of `x`.
-        self.imports.insert(
+        self.add_import(
           id!(ident.id),
           Import {
             source: src.clone(),
             specifier: "*".into(),
             span: ident.id.span,
           },
+          kind,
         );
       }
       Pat::Object(object) => {
+        if object.props.is_empty() {
+          self.add_non_static_import(src.clone(), kind);
+        }
         for prop in &object.props {
           match prop {
             ObjectPatProp::KeyValue(kv) => {
@@ -1217,7 +1268,7 @@ impl Collect {
                 PropName::Str(str) => str.value.to_string_lossy().into(),
                 _ => {
                   // Non-static. E.g. computed property.
-                  self.non_static_requires.insert(src.clone());
+                  self.add_non_static_import(src.clone(), kind);
                   self.add_bailout(object.span, BailoutReason::NonStaticDestructuring);
                   continue;
                 }
@@ -1227,18 +1278,19 @@ impl Collect {
                 Pat::Ident(ident) => {
                   // let {x: y} = require('y');
                   // Need to track `x` as a used symbol.
-                  self.imports.insert(
+                  self.add_import(
                     id!(ident.id),
                     Import {
                       source: src.clone(),
                       specifier: imported,
                       span: ident.id.span,
                     },
+                    kind,
                   );
                 }
                 _ => {
                   // Non-static.
-                  self.non_static_requires.insert(src.clone());
+                  self.add_non_static_import(src.clone(), kind);
                   self.add_bailout(object.span, BailoutReason::NonStaticDestructuring);
                 }
               }
@@ -1247,19 +1299,20 @@ impl Collect {
               // let {x} = require('y');
               // let {x = 2} = require('y');
               // Need to track `x` as a used symbol.
-              self.imports.insert(
+              self.add_import(
                 id!(assign.key),
                 Import {
                   source: src.clone(),
                   specifier: assign.key.sym.clone(),
                   span: assign.key.span,
                 },
+                kind,
               );
             }
             ObjectPatProp::Rest(_rest) => {
               // let {x, ...y} = require('y');
               // Non-static. We don't know what keys are used.
-              self.non_static_requires.insert(src.clone());
+              self.add_non_static_import(src.clone(), kind);
               self.add_bailout(object.span, BailoutReason::NonStaticDestructuring);
             }
           }
@@ -1267,7 +1320,7 @@ impl Collect {
       }
       _ => {
         // Non-static.
-        self.non_static_requires.insert(src.clone());
+        self.add_non_static_import(src.clone(), kind);
         let span = match node {
           Pat::Ident(id) => id.id.span,
           Pat::Array(arr) => arr.span,

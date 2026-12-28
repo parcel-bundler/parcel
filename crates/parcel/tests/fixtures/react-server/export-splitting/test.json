@@ -6,6 +6,8 @@
   "bundles": [
     {"assets": ["index.js", "route.js"], "contains": ["server value"], "notContains": ["lazy value", "client value"]},
     {"assets": ["page.js", "route.js"], "contains": ["lazy value"], "notContains": ["server value", "client value"]},
-    {"assets": ["Client.js", "route.js"], "contains": ["client value"], "notContains": ["server value", "lazy value"]}
+    {"assets": ["Client.js", "route.js"], "contains": ["client value"], "notContains": ["server value", "lazy value"]},
+    {"assets": ["data.js"]},
+    {"assets": ["data.js"]}
   ]
 }

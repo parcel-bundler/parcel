@@ -58,13 +58,21 @@ pub fn declaration_graph(asset: &Asset) -> Option<&DeclarationGraph> {
       .flags
       .intersects(AssetFlags::HAS_NODE_REPLACEMENTS | AssetFlags::HAS_TOP_LEVEL_AWAIT)
     || asset.dependencies.iter().any(|dep| {
-      !dep.is_static_import()
+      let is_dynamic_import =
+        dep.specifier_type == SpecifierType::Esm && dep.priority == Priority::Lazy;
+      !(dep.is_static_import() || is_dynamic_import)
         || !matches!(dep.resolution, parcel_core::DependencyResolution::Asset(_))
     })
   {
     return None;
   }
   Some(graph)
+}
+
+/// Whether an imported symbol is of `dep`. Each `import()` of a file is a dependency, with the same
+/// placeholder.
+fn is_same_import(asset: &Asset, import: &ImportedSymbol, dep: &Dependency) -> bool {
+  asset.dependencies[import.dep_index as usize].placeholder == dep.placeholder
 }
 
 fn binding(item: &ModuleItem) -> Option<&Ident> {
@@ -133,22 +141,64 @@ pub fn module_parts(
   let exports = &*call.args.first()?.expr;
   let initialization = partitions.iter().position(|p| p.initializes);
 
+  let mut owners = vec![None; declarations.len()];
+  for (part, partition) in partitions.iter().enumerate() {
+    for &decl in &partition.declarations {
+      owners[decl] = Some(part);
+    }
+  }
+  // Only the parts containing an `import()` depend on what it loads. Otherwise the others would
+  // also count as loading it, without having loaded what these did. One without symbols is unused.
+  let dep_indices: Vec<Vec<Option<u32>>> = (0..partitions.len())
+    .map(|part| {
+      let mut next = 0;
+      (asset.dependencies.iter())
+        .map(|dep| {
+          let is_used = dep.priority != Priority::Lazy
+            || (asset.symbols.imports.iter().zip(&graph.import_users)).any(|(import, users)| {
+              is_same_import(asset, import, dep)
+                && users
+                  .iter()
+                  .any(|&decl| owners[decl as usize] == Some(part))
+            });
+          is_used.then(|| {
+            next += 1;
+            next - 1
+          })
+        })
+        .collect()
+    })
+    .collect();
+  let import = |part: usize, import: &ImportedSymbol| {
+    Some(ImportedSymbol {
+      dep_index: dep_indices[part][import.dep_index as usize]?,
+      owners: Vec::new(),
+      ..import.clone()
+    })
+  };
+
   let mut bodies: Vec<_> = partitions
     .iter()
-    .map(|partition| {
-      let mut dependencies = asset.dependencies.clone();
-      if !partition.initializes {
-        // The initialization part evaluates effectful dependencies in source order.
-        for dep in &mut dependencies {
-          dep.flags.remove(DependencyFlags::SIDE_EFFECTS);
-        }
-      }
+    .enumerate()
+    .map(|(part, partition)| {
+      let dependencies = (asset.dependencies.iter())
+        .zip(&dep_indices[part])
+        .filter(|(_, index)| index.is_some())
+        .map(|(dep, _)| {
+          let mut dep = dep.clone();
+          // The initialization part evaluates effectful dependencies in source order.
+          if !partition.initializes && dep.priority == Priority::Sync {
+            dep.flags.remove(DependencyFlags::SIDE_EFFECTS);
+          }
+          dep
+        })
+        .collect();
       let mut symbols = AssetSymbols::default();
       if content.rsc_runtime_dep.is_some() {
         // The injected runtime is a packaging dependency of every RSC part.
         symbols
           .imports
-          .push(asset.symbols.imports.last().unwrap().clone());
+          .extend(import(part, asset.symbols.imports.last().unwrap()));
       }
       Body {
         items: vec![flag.clone()],
@@ -161,13 +211,9 @@ pub fn module_parts(
       }
     })
     .collect();
-  let mut owners = vec![None; declarations.len()];
   let mut names = HashSet::new();
   let mut exposed = vec![None; declarations.len()];
   for (part, partition) in partitions.iter().enumerate() {
-    for &decl in &partition.declarations {
-      owners[decl] = Some(part);
-    }
     for &i in &partition.exports {
       let export = &asset.symbols.exports[i];
       names.insert(export.exported.as_str());
@@ -179,16 +225,13 @@ pub fn module_parts(
   }
   // Keep an external binding only where it is read, even if the reading
   // declaration was moved to a private part. The parts are already tree shaken.
-  for (import, users) in asset.symbols.imports.iter().zip(&graph.import_users) {
+  for (imported, users) in asset.symbols.imports.iter().zip(&graph.import_users) {
     let mut seen = HashSet::new();
     for &user in users {
       if let Some(part) = owners[user as usize]
         && seen.insert(part)
       {
-        bodies[part].symbols.imports.push(ImportedSymbol {
-          owners: Vec::new(),
-          ..import.clone()
-        });
+        bodies[part].symbols.imports.extend(import(part, imported));
       }
     }
   }
@@ -256,7 +299,7 @@ pub fn module_parts(
   })?;
 
   let mut parts = Vec::with_capacity(partitions.len());
-  for (partition, body) in partitions.iter().zip(bodies) {
+  for (part, (partition, body)) in partitions.iter().zip(bodies).enumerate() {
     let Body {
       items: mut body,
       bindings,
@@ -304,7 +347,7 @@ pub fn module_parts(
       esm_prologue_len,
       directives: Vec::new(),
       shebang: None,
-      rsc_runtime_dep: content.rsc_runtime_dep,
+      rsc_runtime_dep: (content.rsc_runtime_dep).and_then(|dep| dep_indices[part][dep as usize]),
       needs_dirname: content.needs_dirname,
       needs_filename: content.needs_filename,
       react_refresh: false,

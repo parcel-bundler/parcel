@@ -31,6 +31,9 @@ globalThis.id = obj => {
   if (!ids.has(obj)) ids.set(obj, ids.size);
   return ids.get(obj);
 };
+// Lazy imports settle in any order, so their results are collected in the order they started.
+globalThis.lazy = [];
+globalThis.later = promise => { lazy.push(promise); };
 globalThis.probe = fn => {
   try { return [id(fn), fn()]; }
   catch (e) {
@@ -49,9 +52,36 @@ fn export_name(rng: &mut Rng, width: usize) -> String {
   }
 }
 
+/// An `import()` of a file without side effects, so when it loads isn't observable. It's a leaf, or
+/// reads an export of module `i` itself, whose local names so far are `locals`.
+fn lazy_import(rng: &mut Rng, files: &mut Files, i: usize, locals: &[String]) -> String {
+  let (path, expected) = if locals.is_empty() || rng.chance(30) {
+    let n = rng.below(3);
+    files.insert(format!("lazy{n}.js"), format!("export const g = {n};"));
+    (format!("./lazy{n}.js"), n.to_string())
+  } else {
+    let j = rng.below(locals.len());
+    files.insert(
+      format!("lazy{i}_{j}.js"),
+      format!("import * as m from './m{i}.js';\nexport const g = m.f{j};"),
+    );
+    (format!("./lazy{i}_{j}.js"), locals[j].clone())
+  };
+  match rng.below(4) {
+    0 => format!("import('{path}').then(m => m.g === {expected})"),
+    1 => format!("import('{path}').then(({{g}}) => g === {expected})"),
+    2 => format!("import('{path}').then(m => [m][0].g === {expected})"),
+    _ => {
+      format!(
+        "(async () => {{ const {{g}} = await import('{path}'); return g === {expected}; }})()"
+      )
+    }
+  }
+}
+
 // Every exported fN is callable, and so is the default. Edges point backwards so evaluating the
 // generated expressions terminates, even when several paths share a callee.
-fn module(rng: &mut Rng, i: usize, width: usize) -> String {
+fn module(rng: &mut Rng, files: &mut Files, i: usize, width: usize, lazy: bool) -> String {
   let mut js = String::new();
   let mut inputs = Vec::new();
   if i > 0 {
@@ -70,6 +100,10 @@ fn module(rng: &mut Rng, i: usize, width: usize) -> String {
   js.push_str(
     "function make(fn) { return fn; }\nclass Box { constructor(fn) { this.fn = fn; } }\n",
   );
+  if lazy {
+    let import = lazy_import(rng, files, i, &[]);
+    writeln!(js, "const load = () => {import};").unwrap();
+  }
   if rng.chance(45) {
     writeln!(js, "mark('start{i}');").unwrap();
   }
@@ -77,12 +111,17 @@ fn module(rng: &mut Rng, i: usize, width: usize) -> String {
   let default = rng.below(width);
   for j in 0..width {
     let label = format!("m{i}.{j}");
-    let value = match rng.below(6) {
+    let value = match rng.below(if lazy { 8 } else { 6 }) {
       0 if !inputs.is_empty() => inputs[rng.below(inputs.len())].clone(),
       1 if j > 0 => format!("{}()", locals[rng.below(j)]),
       2 => "state.n++".into(),
       3 => "id(state)".into(),
       4 => format!("mark('call{label}', state.n)"),
+      6 => format!("(later(load()), '{label}')"),
+      7 => format!(
+        "(later({}), '{label}')",
+        lazy_import(rng, files, i, &locals)
+      ),
       _ => format!("'{label}'"),
     };
     let mut local = format!("f{j}");
@@ -142,6 +181,9 @@ fn module(rng: &mut Rng, i: usize, width: usize) -> String {
     if rng.chance(20) {
       writeln!(js, "mark('after{label}', state.n++);").unwrap();
     }
+    if lazy && rng.chance(10) {
+      writeln!(js, "later({});", lazy_import(rng, files, i, &locals)).unwrap();
+    }
   }
   js
 }
@@ -163,7 +205,9 @@ fn generate(seed: u64) -> Files {
   let routes = 2 + rng.below(3);
   let shared = modules - 1;
   for i in 0..modules {
-    files.insert(format!("m{i}.js"), module(&mut rng, i, width));
+    let lazy = rng.chance(40);
+    let source = module(&mut rng, &mut files, i, width, lazy);
+    files.insert(format!("m{i}.js"), source);
   }
   files.insert(
     "barrel.js".into(),
@@ -229,7 +273,7 @@ fn generate(seed: u64) -> Files {
     )
     .unwrap();
   }
-  index.push_str("  return {results, events};\n})();\n");
+  index.push_str("  return {results, events, lazy: await Promise.all(lazy)};\n})();\n");
   // Import cycles are safe here: only function bodies read other modules'
   // bindings, after initialization. No call cycle is introduced.
   if rng.chance(20) {

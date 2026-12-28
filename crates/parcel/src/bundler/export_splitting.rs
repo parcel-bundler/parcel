@@ -203,7 +203,7 @@ impl Splitter {
       || asset
         .dependencies
         .iter()
-        .any(|d| d.flags.contains(DependencyFlags::SIDE_EFFECTS));
+        .any(|d| d.is_static_import() && d.flags.contains(DependencyFlags::SIDE_EFFECTS));
     if initializes {
       for &stmt in &declarations.initialization {
         let row = *rows[stmt as usize].get_or_insert_with(|| {
