@@ -34,6 +34,16 @@ test('launcher forwards arguments and the native executable exit status', t => {
   assert.equal(version.status, 0, version.stderr);
   assert.equal(version.stdout.trim(), process.version);
 
+  const args = ['src/my entry.js', '', 'مسار', 'lib\\', '--flag'];
+  const echo = 'console.log(JSON.stringify(process.argv.slice(1)))';
+  const forwarded = spawnSync(
+    process.execPath,
+    [launcher, '-e', echo, '--', ...args],
+    options,
+  );
+  assert.equal(forwarded.status, 0, forwarded.stderr);
+  assert.deepEqual(JSON.parse(forwarded.stdout), args);
+
   const failure = spawnSync(
     process.execPath,
     [launcher, '-e', 'process.exit(23)'],
