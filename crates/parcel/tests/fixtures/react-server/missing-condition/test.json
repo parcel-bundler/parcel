@@ -1,0 +1,10 @@
+{
+  "description": "only entries with the \"react-server\" condition have a React server to switch to",
+  "input": "index.js",
+  "diagnostics": [
+    {
+      "message": "The entry has no React server environment",
+      "codeFrames": [{"codeHighlights": [{"start": {"line": 1, "column": 20}}]}]
+    }
+  ]
+}

@@ -45,10 +45,8 @@ fn is_rsc_boundary_candidate(
   bundle_index: Option<u32>,
   bundle_graph: &BundleGraph,
 ) -> bool {
-  matches!(
-    importer.target.environment,
-    Environment::ReactServer | Environment::ReactClient
-  ) && dependency.specifier_type != SpecifierType::Url
+  importer.target.is_react()
+    && dependency.specifier_type != SpecifierType::Url
     && dependency.bundle_behavior != BundleBehavior::Inline
     && !bundle_index.is_some_and(|bundle_index| {
       bundle_graph.bundles[bundle_index as usize].bundle_behavior == BundleBehavior::Inline
@@ -78,16 +76,16 @@ fn resource_plan(
       plan
         .resources
         .push((RscResourceKind::Stylesheet, bundle_index));
-      if importer.target.environment == Environment::ReactClient {
+      if importer.target.is_react_client() {
         plan.client_css.push(bundle_index);
       }
     } else if bundle.ty == AssetType::Js {
       if bundle.target.environment == importer.target.environment {
         plan.load_bundles.push(bundle_index);
       }
-      if bundle.target.environment == Environment::ReactClient {
+      if bundle.target.is_react_client() {
         plan.bootstrap_modules.push(bundle_index);
-        if importer.target.environment == Environment::ReactClient {
+        if importer.target.is_react_client() {
           // Preload scripts for dynamic imports during SSR.
           // Can't use <script> because there might not be a prelude available yet.
           plan.resources.push((
@@ -101,7 +99,7 @@ fn resource_plan(
         }
 
         // Find the client entry in this bundle group if any.
-        if importer.target.environment == Environment::ReactServer && plan.client_entry.is_none() {
+        if importer.target.is_react_server() && plan.client_entry.is_none() {
           plan.client_entry = client_entry(bundle_graph, bundle);
         }
       }
@@ -133,7 +131,7 @@ fn client_entry(bundle_graph: &BundleGraph, bundle: &Bundle) -> Option<AssetInde
 /// and this one brings the runtime for them instead.
 pub(super) fn hosts_client_runtime(bundle_graph: &BundleGraph, bundle: &Bundle) -> bool {
   bundle.ty == AssetType::Js
-    && bundle.target.environment == Environment::ReactClient
+    && bundle.target.is_react_client()
     && client_entry(bundle_graph, bundle).is_some()
 }
 
@@ -242,7 +240,7 @@ fn client_reference_bundles(
     let bundle = &bundle_graph.bundles[bundle_index];
     if bundle.bundle_behavior != BundleBehavior::Inline
       && (bundle.ty == AssetType::Css
-        || (bundle.ty == AssetType::Js && bundle.target.environment == Environment::ReactClient))
+        || (bundle.ty == AssetType::Js && bundle.target.is_react_client()))
       && !bundles.contains(&bundle_index)
     {
       bundles.push(bundle_index);
@@ -265,7 +263,7 @@ fn import_map_dependencies(
   for index in bundles {
     let bundle = &bundle_graph.bundles[index];
     if bundle.ty == AssetType::Js
-      && bundle.target.environment == Environment::ReactClient
+      && bundle.target.is_react_client()
       && bundle.bundle_behavior != BundleBehavior::Inline
     {
       dependencies.push(index);
@@ -273,17 +271,6 @@ fn import_map_dependencies(
     }
   }
   dependencies
-}
-
-/// The client JS bundles `bundle_index` references, and the bundles they may load in turn.
-pub(super) fn client_bundle_import_map_dependencies(
-  bundle_graph: &BundleGraph,
-  bundle_index: u32,
-) -> Vec<usize> {
-  import_map_dependencies(
-    bundle_graph,
-    bundle_graph.referenced_bundles(bundle_index as usize),
-  )
 }
 
 fn server_actions(bundle_graph: &BundleGraph) -> Result<Vec<RscServerAction>, DiagnosticList> {
@@ -318,8 +305,7 @@ fn server_actions(bundle_graph: &BundleGraph) -> Result<Vec<RscServerAction>, Di
       .referenced_bundles(bundle_index)
       .filter_map(|bundle_index| {
         let bundle = &bundle_graph.bundles[bundle_index];
-        (bundle.ty == AssetType::Js && bundle.target.environment == Environment::ReactServer)
-          .then(|| bundle.stable_key())
+        (bundle.ty == AssetType::Js && bundle.target.is_react_server()).then(|| bundle.stable_key())
       })
       .collect::<Vec<_>>();
     let id = bundle_graph.asset_id(asset_index);
@@ -418,8 +404,7 @@ impl Linker for RscLinker {
     let symbols = bundle_graph
       .asset_graph
       .dependency_symbols(importer_index, dependency_index);
-    let environment = importer.target.environment;
-    let is_reference = |asset: &Asset| Reference::new(environment, asset).is_some();
+    let is_reference = |asset: &Asset| Reference::new(&importer.target, asset).is_some();
     if symbols
       .iter()
       .filter_map(|(_, resolved)| resolved.as_ref())
@@ -430,7 +415,7 @@ impl Linker for RscLinker {
     }
     // Resource proxies require the original module, and resource_plan only loads JS
     // bundles in the importer's environment.
-    if environment == target.target.environment
+    if importer.target.environment == target.target.environment
       && let Some(bundle_index) = bundle_index
     {
       return link_resources(dependency, bundle_index, bundle_graph);
@@ -446,7 +431,7 @@ impl Linker for RscLinker {
   ) -> Result<Option<GeneratedModule>, DiagnosticList> {
     let bundle = &bundle_graph.bundles[bundle_index];
     if bundle.flags.contains(BundleFlags::ENTRY)
-      && bundle.target.environment == Environment::ReactServer
+      && bundle.target.is_react_server()
       && let Some(entry) = bundle.main_entry_asset
     {
       link_server_entry(entry, bundle_graph).map(Some)
@@ -500,23 +485,24 @@ enum Reference {
 }
 
 impl Reference {
-  fn new(importer: Environment, asset: &Asset) -> Option<Self> {
+  fn new(importer: &Target, asset: &Asset) -> Option<Self> {
     let content = asset.content.downcast_ref::<JsContent>()?;
     let has_directive = |name: &str| content.directives.iter().any(|directive| directive == name);
-    let is_server = importer == Environment::ReactServer;
-    match asset.target.environment {
-      Environment::ReactClient if is_server && has_directive("use client-entry") => {
-        Some(Reference::ClientEntry)
-      }
-      Environment::ReactClient if is_server && is_client_component(asset) => {
-        Some(Reference::Client)
-      }
-      Environment::ReactServer if has_directive("use server") => Some(if is_server {
+    let is_server = importer.is_react_server();
+    if asset.target.is_react_server() && has_directive("use server") {
+      Some(if is_server {
         Reference::Action
       } else {
         Reference::ActionProxy
-      }),
-      _ => None,
+      })
+    } else if !is_server {
+      None
+    } else if asset.target.is_react_client() && has_directive("use client-entry") {
+      Some(Reference::ClientEntry)
+    } else if is_client_component(asset) {
+      Some(Reference::Client)
+    } else {
+      None
     }
   }
 }
@@ -536,7 +522,6 @@ fn link_references(
     ..
   } = *dependency;
   let asset_graph = &bundle_graph.asset_graph;
-  let environment = importer.target.environment;
   // Names in modules whose exports aren't all known can only be the ones that are.
   let symbols: Vec<_> = symbols
     .into_iter()
@@ -544,7 +529,7 @@ fn link_references(
     .flat_map(|(name, (asset, export_name))| {
       if name == SymbolName::Namespace {
         asset_graph
-          .get_exports(asset, environment)
+          .get_exports(asset, importer.target.environment)
           .into_iter()
           .filter_map(|(name, resolution)| {
             let (asset, export_name) = resolution.target()?;
@@ -558,7 +543,7 @@ fn link_references(
     .collect();
   let references: Vec<_> = symbols
     .iter()
-    .map(|(_, (asset, _))| Reference::new(environment, asset_graph.asset(*asset)))
+    .map(|(_, (asset, _))| Reference::new(&importer.target, asset_graph.asset(*asset)))
     .collect();
 
   let mut code = GeneratedCode::default();
@@ -590,7 +575,7 @@ fn link_references(
 
   let mut exports = Vec::new();
   for ((name, (asset, export_name)), reference) in symbols.into_iter().zip(references) {
-    let id = serde_json::to_string(bundle_graph.asset_id(asset))?;
+    let id = CodePart::AssetId(asset);
     let export = serde_json::to_string(export_name.as_str())?;
     let mut value = GeneratedCode::default();
     match (reference, &client) {
@@ -599,7 +584,9 @@ fn link_references(
         if client.has_resources {
           value.push_str("$rsc.wrapClientReferenceWithResources(");
         }
-        write!(value, "$rsc.createClientReference({id},{export},")?;
+        value.push_str("$rsc.createClientReference(");
+        value.push(id);
+        write!(value, ",{export},")?;
         value.extend(&client.bundles);
         value.push_str(")");
         if client.has_resources {
@@ -612,10 +599,14 @@ fn link_references(
           asset,
           name: export_name,
         });
-        write!(value, ",{id},{export})")?;
+        value.push_str(",");
+        value.push(id);
+        write!(value, ",{export})")?;
       }
       (Some(Reference::ActionProxy), _) => {
-        write!(value, "$rsc.createServerReference({id},{export})")?;
+        value.push_str("$rsc.createServerReference(");
+        value.push(id);
+        write!(value, ",{export})")?;
       }
       _ => value.push(CodePart::ImportSymbol {
         asset,
@@ -796,11 +787,9 @@ fn link_resources(
       script.push(CodePart::BundleUrl(bundle));
       script.push_str(")");
     }
-    write!(
-      script,
-      "]).then(()=>parcelRequire({}))",
-      serde_json::to_string(&bundle_graph.asset_id(client_entry))?
-    )?;
+    script.push_str("]).then(()=>parcelRequire(");
+    script.push(CodePart::AssetId(client_entry));
+    script.push_str("))");
     code.push_str("let $bootstrapScript=");
     code.push(CodePart::Quoted(script));
     code.push_str(";\n");

@@ -4,8 +4,8 @@
     "input": "index.jsx",
     "skipNodeModules": true,
     "bundles": [
-      {"assets": ["actions.js", "impl.js", "index.jsx"], "context": "react-server", "contains": ["registerServerActions", "reexported action", "star reexported action"]},
-      {"assets": ["client.jsx"], "context": "react-client", "contains": ["createServerReference", "reexportedAction", "starReexportedAction"]}
+      {"assets": ["actions.js", "impl.js", "index.jsx"], "context": "node", "contains": ["registerServerActions", "reexported action", "star reexported action"]},
+      {"assets": ["client.jsx"], "context": "browser", "contains": ["createServerReference", "reexportedAction", "starReexportedAction"]}
     ]
   },
   {
@@ -14,8 +14,8 @@
     "options": {"minify": true},
     "skipNodeModules": true,
     "bundles": [
-      {"assets": ["actions.js", "impl.js", "index.jsx"], "context": "react-server", "contains": ["reexported action", "star reexported action"]},
-      {"assets": ["client.jsx"], "context": "react-client", "contains": ["reexportedAction", "starReexportedAction"]}
+      {"assets": ["actions.js", "impl.js", "index.jsx"], "context": "node", "contains": ["reexported action", "star reexported action"]},
+      {"assets": ["client.jsx"], "context": "browser", "contains": ["reexportedAction", "starReexportedAction"]}
     ]
   }
 ]

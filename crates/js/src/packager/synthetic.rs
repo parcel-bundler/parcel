@@ -396,17 +396,14 @@ fn load_bundles<W: std::fmt::Write>(
   // Load everything the bundle depends on, transitively, rather than relying on each bundle to
   // import its own siblings. Only JS and CSS bundles have loaders, and only bundles whose code
   // runs here are loaded: code in other environments, e.g. a server's copy of the bundle's
-  // modules, runs elsewhere (see `Environment::runs_in`).
+  // modules, runs elsewhere (see `Target::runs_in`).
   let dependencies: Vec<usize> = bundle_graph
     .referenced_bundles(bundle_index)
     .skip(1)
     .filter(|&index| {
       let referenced = &bundle_graph.bundles[index];
       matches!(referenced.ty, AssetType::Js | AssetType::Css)
-        && referenced
-          .target
-          .environment
-          .runs_in(bundle.target.environment)
+        && referenced.target.runs_in(bundle.target.environment)
     })
     .collect();
 

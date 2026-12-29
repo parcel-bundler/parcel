@@ -7,13 +7,13 @@
     "bundles": [
       {
         "assets": ["index.jsx"],
-        "context": "react-server",
+        "context": "node",
         "contains": ["createClientReference", "ensureAsyncLocalStorage"],
         "notContains": ["\"],{"]
       },
       {
         "assets": ["client.jsx"],
-        "context": "react-client",
+        "context": "browser",
         "contains": ["var distDir = \"../\";"]
       }
     ]
@@ -26,12 +26,12 @@
     "bundles": [
       {
         "assets": ["index.jsx"],
-        "context": "react-server",
+        "context": "node",
         "contains": ["\"],{\"client/"]
       },
       {
         "assets": ["client.jsx"],
-        "context": "react-client"
+        "context": "browser"
       }
     ]
   }

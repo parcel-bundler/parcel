@@ -161,7 +161,7 @@ impl GeneratedModule {
         let referenced = &bundle_graph.bundles[index];
         if referenced.ty == AssetType::Js
           && referenced.bundle_behavior != BundleBehavior::Inline
-          && referenced.target.environment.runs_in(environment)
+          && referenced.target.runs_in(environment)
           && loaded.insert(index)
         {
           requires_bundles.push(index);

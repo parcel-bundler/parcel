@@ -20,18 +20,18 @@ fn commonjs_servers_load_client_bundles_first() {
     for (file, code) in [
       (
         "package.json",
-        r#"{"private": true, "engines": {"node": ">=18"}}"#,
+        r#"{"private": true, "targets": {"default": {"context": "node", "conditions": ["react-server"]}}}"#,
       ),
       (
         "index.js",
         "import {client} from './client' with {env: 'react-client'};
 import {basename} from 'node:path';
-import('./lazy').then(async ({server}) => console.log(client, basename('/a/b'), await server));",
+import('./lazy').then(async ({server}) => console.log(client, basename('/a/b'), await server()));",
       ),
       ("client.js", "export const client = 'client';"),
       (
         "lazy.js",
-        "export const server = import('./nested').then(({name}) => name);",
+        "export const server = () => import('./nested').then(({name}) => name);",
       ),
       (
         "nested.js",

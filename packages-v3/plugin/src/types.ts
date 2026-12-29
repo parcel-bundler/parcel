@@ -183,12 +183,21 @@ export type EnvironmentContext =
   | 'node'
   | 'electron-main'
   | 'electron-renderer'
-  | 'react-client'
-  | 'react-server'
   | 'bun'
   | 'deno'
   /** Cloudflare Workers. */
   | 'workerd';
+
+/**
+ * How an environment is named in options. `react-server` is shorthand for `node` with the
+ * `react-server` condition, or when switching to it from other code, the entry's React server
+ * environment, in any runtime. `react-client` is the same as `browser`. Targets have neither as
+ * their <code>environment</code>.
+ */
+export type EnvironmentName =
+  | EnvironmentContext
+  | 'react-client'
+  | 'react-server';
 
 /** The JS module format for the bundle output */
 export type OutputFormat = 'esmodule' | 'commonjs' | 'global';
@@ -234,7 +243,7 @@ export interface Target {
   /** Whether <code>environment</code> specifies an electron context. */
   isElectron(): boolean;
 
-  /** Whether <code>environment</code> specifies a server context (node or react-server). */
+  /** Whether <code>environment</code> specifies a server context (node, bun, deno, or workerd). */
   isServer(): boolean;
 
   /** Whether <code>environment</code> specifies a worker context. */
@@ -405,7 +414,7 @@ export type DependencyOptions = {
    * The environment to resolve and build the dependency in, rather than the target's, as with the
    * `with {env: '...'}` import attribute.
    */
-  readonly env?: EnvironmentContext | null;
+  readonly env?: EnvironmentName | null;
 
   /** A list of package.json "exports" and "imports" conditions to use when resolving the dependency. */
   readonly packageConditions?: Array<PackageConditionName> | null;
@@ -1062,7 +1071,7 @@ export type Resolver<ConfigType> = {
  */
 export type TargetDescriptor = {
   /** Defaults to `browser`. */
-  readonly environment?: EnvironmentContext;
+  readonly environment?: EnvironmentName;
   readonly outputFormat?: OutputFormat;
   readonly sourceType?: SourceType;
   /**
@@ -1104,7 +1113,7 @@ export type TargetDescriptor = {
    * isn't configured, not filled in as for an entry.
    */
   readonly environments?: {
-    readonly [E in EnvironmentContext]?: EnvironmentTargetDescriptor;
+    readonly [E in EnvironmentName]?: EnvironmentTargetDescriptor;
   };
 };
 

@@ -307,9 +307,10 @@ impl DependencyOptions {
     }
     let specifier = unsafe { plugin_str(options.specifier, options.specifier_len) }?;
     let target = if options.has_environment {
-      asset
-        .target
-        .with_environment(Environment::try_from(options.environment).ok()?.into())
+      match Environment::try_from(options.environment).ok()? {
+        Environment::PARCEL_ENV_REACT_SERVER => asset.target.react_server()?,
+        environment => asset.target.with_environment(environment.into()),
+      }
     } else {
       asset.target.clone()
     };

@@ -214,7 +214,7 @@ impl Config {
   }
 
   fn replace_env(&self) -> bool {
-    !self.is_node() || self.environment() == Environment::ReactServer
+    !self.is_node() || self.target.is_react_server()
   }
 
   fn is_jsx(&self) -> bool {
@@ -244,16 +244,13 @@ fn directive_target(target: &Arc<Target>, directives: &[JsWord]) -> Option<Arc<T
   }
 
   let has_directive = |directive: &str| directives.iter().any(|d| d == directive);
-  match target.environment {
-    Environment::ReactServer
-      if has_directive("use client") || has_directive("use client-entry") =>
-    {
-      Some(target.with_environment(Environment::ReactClient))
-    }
-    Environment::ReactClient if has_directive("use server") => {
-      Some(target.with_environment(Environment::ReactServer))
-    }
-    _ => None,
+  if target.is_react_server() {
+    (has_directive("use client") || has_directive("use client-entry"))
+      .then(|| target.with_environment(Environment::Browser))
+  } else if target.is_react_client() && has_directive("use server") {
+    target.react_server()
+  } else {
+    None
   }
 }
 
@@ -812,15 +809,13 @@ pub fn transform_to_ast(
           // up by name at runtime.
           if config.minify()
             && !config.is_library()
-            && !(matches!(
-              config.environment(),
-              Environment::ReactServer | Environment::ReactClient
-            ) && result.directives.iter().any(|directive| {
-              matches!(
-                directive.as_str(),
-                "use client" | "use server" | "use client-entry" | "use server-entry"
-              )
-            }))
+            && !(config.target.is_react()
+              && result.directives.iter().any(|directive| {
+                matches!(
+                  directive.as_str(),
+                  "use client" | "use server" | "use client-entry" | "use server-entry"
+                )
+              }))
           {
             let default_export = declare_default_export(&mut module);
             collect.find_owned(&module, default_export, &comments);
@@ -834,10 +829,7 @@ pub fn transform_to_ast(
             );
           }
 
-          if matches!(
-            config.environment(),
-            Environment::ReactClient | Environment::ReactServer
-          ) {
+          if config.target.is_react() {
             module.visit_with(&mut ReactLazy::new(&collect, &mut result.dependencies));
           }
 
@@ -898,10 +890,12 @@ pub fn transform_to_ast(
 
           result.used_esm_helpers = used_esm_helpers;
 
-          let rsc_runtime = match config.environment() {
-            Environment::ReactServer => Some("@parcel/rsc/runtime/server"),
-            Environment::ReactClient => Some("@parcel/rsc/runtime/client"),
-            _ => None,
+          let rsc_runtime = if config.target.is_react_server() {
+            Some("@parcel/rsc/runtime/server")
+          } else if config.target.is_react_client() {
+            Some("@parcel/rsc/runtime/client")
+          } else {
+            None
           };
           if let Some(specifier) = rsc_runtime
             && !result
@@ -1360,30 +1354,32 @@ mod tests {
 
   #[test]
   fn directives_retarget_react_environments_only() {
-    let target = |environment| {
-      Arc::new(Target {
+    let target = |environment, conditions: &[&str]| {
+      let config = parcel_core::TargetConfig {
         environment,
+        conditions: parcel_core::Conditions::from_names(conditions.iter().copied()),
         ..Default::default()
-      })
+      };
+      Arc::new(parcel_core::EntryTargets::new(config, []).entry_target())
     };
     let use_client = ["use client".into()];
     let use_server = ["use server".into()];
 
-    let client = directive_target(&target(Environment::ReactServer), &use_client).unwrap();
-    assert_eq!(client.environment, Environment::ReactClient);
-    assert_eq!(client.output_format, OutputFormat::Esmodule);
-    let server = directive_target(&target(Environment::ReactClient), &use_server).unwrap();
-    assert_eq!(server.environment, Environment::ReactServer);
+    // Client code moves back to the runtime of the entry's React server.
+    for environment in [Environment::Node, Environment::Workerd] {
+      let server = target(environment, &["react-server"]);
+      let client = directive_target(&server, &use_client).unwrap();
+      assert!(client.is_react_client());
+      assert_eq!(client.output_format, OutputFormat::Esmodule);
+      assert_eq!(directive_target(&client, &use_server), Some(server));
+    }
 
     // Outside React environments the directives keep the module where it is, so it is compiled
     // for the target it is bundled with.
-    assert!(directive_target(&target(Environment::Node), &use_client).is_none());
-    assert!(directive_target(&target(Environment::Browser), &use_server).is_none());
-    let library = Arc::new(Target {
-      environment: Environment::ReactServer,
-      flags: EnvironmentFlags::IS_LIBRARY,
-      ..Default::default()
-    });
+    assert!(directive_target(&target(Environment::Node, &[]), &use_client).is_none());
+    assert!(directive_target(&target(Environment::Browser, &[]), &use_server).is_none());
+    let mut library = target(Environment::Node, &["react-server"]);
+    Arc::make_mut(&mut library).flags = EnvironmentFlags::IS_LIBRARY;
     assert!(directive_target(&library, &use_client).is_none());
   }
 

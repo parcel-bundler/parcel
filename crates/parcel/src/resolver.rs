@@ -116,10 +116,6 @@ impl Resolver for DefaultResolver {
       _ => {}
     }
 
-    if environment == Environment::ReactServer {
-      conditions.flags |= ExportsCondition::REACT_SERVER;
-    }
-
     if options.mode == BuildMode::Production {
       conditions.flags |= ExportsCondition::PRODUCTION;
     } else if options.mode == BuildMode::Development {
@@ -243,7 +239,6 @@ impl Resolver for DefaultResolver {
         Resolution::Builtin { module, .. } => {
           if dep.target.flags.contains(EnvironmentFlags::IS_LIBRARY)
             || dep.target.environment.is_node()
-            || dep.target.environment == Environment::ReactServer
           {
             return Ok(DependencyResolution::External);
           }

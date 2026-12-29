@@ -46,8 +46,7 @@ impl Files {
     };
     let environment = bundle_graph.bundles[bundle_index].target.environment;
     let is_listed = |bundle: &Bundle| {
-      bundle.bundle_behavior != BundleBehavior::Inline
-        && bundle.target.environment.runs_in(environment)
+      bundle.bundle_behavior != BundleBehavior::Inline && bundle.target.runs_in(environment)
     };
     for index in bundle_graph.referenced_bundles(bundle_index) {
       let bundle = &bundle_graph.bundles[index];

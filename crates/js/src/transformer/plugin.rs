@@ -218,11 +218,11 @@ impl Transformer for JsTransformer {
 
     // Avoid unnecessary shared bundles between actual client code and server code that explicitly
     // runs in the client environment (e.g. React during SSR).
-    if asset.target.environment != Environment::ReactClient
+    if asset.target.environment.is_server()
       && res
         .dependencies
         .iter()
-        .any(|dep| dep.target.environment == Environment::ReactClient)
+        .any(|dep| dep.target.is_react_client())
     {
       asset.flags.remove(AssetFlags::IS_BUNDLE_SPLITTABLE);
     }
@@ -305,7 +305,7 @@ impl Transformer for JsTransformer {
     // Its exports are server references, including those it re-exports from other modules.
     asset.flags.set(
       AssetFlags::KEEPS_REEXPORTS,
-      asset.target.environment == Environment::ReactServer
+      asset.target.is_react_server()
         && directives.iter().any(|directive| directive == "use server"),
     );
     let output = if JsContent::keeps_ast(&asset.target) {

@@ -1358,9 +1358,9 @@ fn server_files_do_not_spend_the_client_request_budget() {
     );
     for (i, asset) in graph.assets.to_mut().iter_mut().enumerate() {
       std::sync::Arc::make_mut(&mut asset.target).environment = if i < 3 {
-        Environment::ReactServer
+        Environment::Node
       } else {
-        Environment::ReactClient
+        Environment::Browser
       };
     }
     let graph = DefaultBundler {
@@ -1384,8 +1384,8 @@ fn server_files_do_not_spend_the_client_request_budget() {
         .filter(|b| b.target.environment == env)
         .count()
     };
-    assert_eq!(count(Environment::ReactServer), 3);
-    assert_eq!(count(Environment::ReactClient), client_files);
+    assert_eq!(count(Environment::Node), 3);
+    assert_eq!(count(Environment::Browser), client_files);
   }
 }
 

@@ -4,18 +4,18 @@
   "skipNodeModules": true,
   "options": {"mode": "production", "contentHash": true},
   "bundles": [
-    {"assets": ["index.js"], "context": "react-server"},
-    {"assets": ["home.js"], "context": "react-server"},
-    {"assets": ["about.js"], "context": "react-server"},
-    {"assets": ["other.js"], "context": "react-server"},
+    {"assets": ["index.js"], "context": "node"},
+    {"assets": ["home.js"], "context": "node"},
+    {"assets": ["about.js"], "context": "node"},
+    {"assets": ["other.js"], "context": "node"},
     {
       "assets": ["layout.js"],
-      "context": "react-server",
+      "context": "node",
       "contains": ["\"Header\",[\"{{bundleName:header.js}}\"]"]
     },
-    {"assets": ["home-client.js"], "context": "react-client"},
-    {"assets": ["about-client.js"], "context": "react-client"},
-    {"assets": ["header.js", "title.js"], "context": "react-client"},
-    {"assets": ["other-client.js", "title.js"], "context": "react-client"}
+    {"assets": ["home-client.js"], "context": "browser"},
+    {"assets": ["about-client.js"], "context": "browser"},
+    {"assets": ["header.js", "title.js"], "context": "browser"},
+    {"assets": ["other-client.js", "title.js"], "context": "browser"}
   ]
 }

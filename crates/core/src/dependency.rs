@@ -42,7 +42,7 @@ pub struct Dependency {
 impl Dependency {
   /// Whether the importer can load what the dependency resolves to: code that it evaluates
   /// ([`ImportType::None`] evaluates to nothing, and [`ImportType::Assets`] to the files that load
-  /// it), in an environment that runs in the importer's (see `Environment::runs_in`). Otherwise the
+  /// it), in an environment that runs in the importer's (see [`Target::runs_in`]). Otherwise the
   /// target is built as a root of its own that something else starts, e.g. browser code a server
   /// renders a script tag for.
   ///
@@ -58,8 +58,7 @@ impl Dependency {
   /// environment of the page that uses it, whichever the dependency asks for. E.g. a module
   /// `"use client"` moves to the client depends on what macros emitted before for the server.
   pub fn crosses_environments(&self, importer: Environment, resolved: Option<&Target>) -> bool {
-    !self.target.environment.runs_in(importer)
-      && resolved.is_none_or(|target| !target.environment.runs_in(importer))
+    !self.target.runs_in(importer) && resolved.is_none_or(|target| !target.runs_in(importer))
   }
 
   /// Whether this is a static `import`/`export ... from` of a JS module, which the importer

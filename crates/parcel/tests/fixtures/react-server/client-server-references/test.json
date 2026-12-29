@@ -3,10 +3,10 @@
   "input": "index.jsx",
   "skipNodeModules": true,
   "bundles": [
-    {"assets": ["actions.js", "index.jsx"], "context": "react-server", "contains": ["registerServerActions", "ensureAsyncLocalStorage"]},
+    {"assets": ["actions.js", "index.jsx"], "context": "node", "contains": ["registerServerActions", "ensureAsyncLocalStorage"]},
     {
       "assets": ["client.jsx"],
-      "context": "react-client",
+      "context": "browser",
       "contains": ["createServerReference"]
     }
   ]

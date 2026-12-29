@@ -1,1 +1,1 @@
-export default import('./client', {with: {env: 'browser'}});
+export default import('./client', {with: {env: 'web-worker'}});

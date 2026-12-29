@@ -1,6 +1,8 @@
 use std::{collections::BTreeMap, hash::Hash, num::NonZeroU16, str::FromStr, sync::Arc};
 
-use crate::{Conditions, Defines, Diagnostic, PathId, SourceUrl, impl_bitflags_serde};
+use crate::{
+  Conditions, Defines, Diagnostic, ExportsCondition, PathId, SourceUrl, impl_bitflags_serde,
+};
 use bitflags::bitflags;
 use browserslist::Distrib;
 use serde::{Deserialize, Serialize};
@@ -83,26 +85,20 @@ impl TargetConfig {
     if environment.is_browser() != self.environment.is_browser() {
       target.conditions = Conditions::default();
     }
-    match environment {
-      Environment::ReactServer => {
-        if target.output_format == OutputFormat::Global {
-          target.output_format = OutputFormat::Esmodule;
-        }
+    if environment.is_browser() {
+      target.output_format = OutputFormat::Esmodule;
+      if !self.environment.is_browser() && !self.flags.contains(EnvironmentFlags::IS_LIBRARY) {
         target.include_node_modules = IncludeNodeModules::Bool(true);
       }
-      _ if environment.is_browser() => {
-        target.output_format = OutputFormat::Esmodule;
-        if !self.environment.is_browser() && !self.flags.contains(EnvironmentFlags::IS_LIBRARY) {
-          target.include_node_modules = IncludeNodeModules::Bool(true);
-        }
-      }
-      _ => {
-        if target.output_format == OutputFormat::Global {
-          target.output_format = OutputFormat::Esmodule;
-        }
-      }
+    } else if target.output_format == OutputFormat::Global {
+      target.output_format = OutputFormat::Esmodule;
     }
     target
+  }
+
+  /// See [`Target::is_react_server`].
+  fn is_react_server(&self) -> bool {
+    is_react_server(self.environment, &self.conditions)
   }
 
   /// Whether `target` is this configuration's target, apart from its group and style condition.
@@ -181,6 +177,11 @@ impl EntryTargets {
   /// The configuration for `environment`, if the entry resolver gave one.
   pub fn get(&self, environment: Environment) -> Option<&TargetConfig> {
     self.targets.iter().find(|t| t.environment == environment)
+  }
+
+  /// The configuration of the group's React server environment, if it has one.
+  fn react_server(&self) -> Option<&TargetConfig> {
+    self.targets.iter().find(|t| t.is_react_server())
   }
 
   /// The entry's target.
@@ -324,9 +325,8 @@ impl Target {
   /// derived from the entry's target, so it's the same whichever environment the code switches
   /// from: everything is inherited except what code in the new environment can't use. Browsers
   /// load ES modules and can't resolve bare specifiers, so browser code is ESM with its
-  /// node_modules bundled (except in libraries, whose consumers' bundlers resolve them). React
-  /// server code bundles its node_modules to resolve them with the `react-server` condition.
-  /// Server code is never a classic script.
+  /// node_modules bundled (except in libraries, whose consumers' bundlers resolve them). Server
+  /// code is never a classic script.
   ///
   /// Workers have targets of their own (see the JS transformer), which this doesn't derive.
   pub fn with_environment(self: &Arc<Self>, environment: Environment) -> Arc<Target> {
@@ -338,6 +338,62 @@ impl Target {
       .clone()
       .unwrap_or_else(|| self.as_entry_targets());
     Arc::new(targets.target(environment))
+  }
+
+  /// The target of code in the environment `name` names, e.g. in `with {env: 'react-client'}`.
+  /// Besides environments' own names, `react-client` is the browser environment, and
+  /// `react-server` is the entry's React server environment, whichever runtime that is.
+  pub fn with_named_environment(self: &Arc<Self>, name: &str) -> Result<Arc<Target>, Diagnostic> {
+    match name {
+      "react-server" => self.react_server().ok_or_else(|| Diagnostic {
+        hints: vec![
+          "Add the \"react-server\" condition to the entry's target, e.g. `\"conditions\": \
+           [\"react-server\"]` in package.json"
+            .into(),
+        ],
+        ..Diagnostic::from_message("The entry has no React server environment".into())
+      }),
+      "react-client" => Ok(self.with_environment(Environment::Browser)),
+      _ => Ok(self.with_environment(Environment::try_from(name)?)),
+    }
+  }
+
+  /// The target of the entry's React server code, if it has any.
+  pub fn react_server(self: &Arc<Self>) -> Option<Arc<Target>> {
+    if self.is_react_server() {
+      return Some(self.clone());
+    }
+    let config = self.entry_targets.as_ref()?.react_server()?;
+    Some(self.with_environment(config.environment))
+  }
+
+  /// Whether this is a target for React Server Components: server code, in any runtime, that
+  /// resolves packages with the `react-server` condition.
+  pub fn is_react_server(&self) -> bool {
+    is_react_server(self.environment, &self.conditions)
+  }
+
+  /// Whether this is a target for the client code of an app with a React server, which runs in
+  /// browsers and is rendered by the server too. Workers and worklets aren't rendered. Neither are
+  /// static resources (see [`Self::for_static`]), which don't know their entry.
+  pub fn is_react_client(&self) -> bool {
+    self.environment == Environment::Browser
+      && self
+        .entry_targets
+        .as_ref()
+        .is_some_and(|targets| targets.react_server().is_some())
+  }
+
+  /// Whether this is a target for either side of an app that uses React Server Components.
+  pub fn is_react(&self) -> bool {
+    self.is_react_server() || self.is_react_client()
+  }
+
+  /// Whether code built for this target can run in `host`'s runtime, so that code in `host` can
+  /// load and run it directly: if its environment does (see [`Environment::runs_in`]), or it's
+  /// React client code, which servers run too, to render it.
+  pub fn runs_in(&self, host: Environment) -> bool {
+    self.environment.runs_in(host) || (Environment::Node.runs_in(host) && self.is_react_client())
   }
 
   /// Whether code with this target can use `feature`. Only browsers' support is known: elsewhere,
@@ -855,8 +911,6 @@ pub enum Environment {
   Node,
   ElectronMain,
   ElectronRenderer,
-  ReactClient,
-  ReactServer,
   Bun,
   Deno,
   /// Cloudflare Workers.
@@ -870,7 +924,7 @@ impl Environment {
     use Environment::*;
     matches!(
       self,
-      Node | ElectronMain | ElectronRenderer | ReactServer | Bun | Deno | Workerd
+      Node | ElectronMain | ElectronRenderer | Bun | Deno | Workerd
     )
   }
 
@@ -884,7 +938,7 @@ impl Environment {
     use Environment::*;
     matches!(
       self,
-      Browser | WebWorker | ServiceWorker | Worklet | ElectronRenderer | ReactClient
+      Browser | WebWorker | ServiceWorker | Worklet | ElectronRenderer
     )
   }
 
@@ -900,7 +954,7 @@ impl Environment {
 
   pub fn is_server(&self) -> bool {
     use Environment::*;
-    matches!(self, Node | ReactServer | Bun | Deno | Workerd)
+    matches!(self, Node | Bun | Deno | Workerd)
   }
 
   pub fn is_worklet(&self) -> bool {
@@ -909,32 +963,22 @@ impl Environment {
 
   /// Whether code built for this environment can run in `host`'s runtime, so that code in `host`
   /// can load and run it directly: server environments run in each other's (they're all Node),
-  /// as do environments for browser windows, and React client components also render on servers.
+  /// as do environments for browser windows. See also [`Target::runs_in`].
   /// Code in other environments runs elsewhere, e.g. browser code imported from a server with
   /// `with {env: 'browser'}`, or workers, and is only referred to.
   pub fn runs_in(self, host: Environment) -> bool {
     use Environment::*;
-    let server = |environment| {
-      matches!(
-        environment,
-        Node | ReactServer | ElectronMain | Bun | Deno | Workerd
-      )
-    };
-    let window = |environment| matches!(environment, Browser | ReactClient | ElectronRenderer);
-    self == host
-      || (server(self) && server(host))
-      || (window(self) && window(host))
-      || (self == ReactClient && server(host))
+    let server = |environment| matches!(environment, Node | ElectronMain | Bun | Deno | Workerd);
+    let window = |environment| matches!(environment, Browser | ElectronRenderer);
+    self == host || (server(self) && server(host)) || (window(self) && window(host))
   }
 
   /// The environment that a document (e.g. an HTML page) and the scripts it loads run in when
   /// loaded from code in this environment. Pages always render in a browser window: an Electron
-  /// renderer when opened by the main process, and a React client when imported from server
-  /// components. Workers and Node have no windows of their own.
+  /// renderer when opened by the main process. Workers and Node have no windows of their own.
   pub fn document_environment(self) -> Environment {
     use Environment::*;
     match self {
-      ReactServer | ReactClient => ReactClient,
       ElectronMain | ElectronRenderer => ElectronRenderer,
       Browser | WebWorker | ServiceWorker | Worklet | Node | Bun | Deno | Workerd => Browser,
     }
@@ -953,8 +997,6 @@ impl std::fmt::Display for Environment {
       Node => "node",
       ElectronMain => "electron-main",
       ElectronRenderer => "electron-renderer",
-      ReactClient => "react-client",
-      ReactServer => "react-server",
       Bun => "bun",
       Deno => "deno",
       Workerd => "workerd",
@@ -974,8 +1016,6 @@ impl TryFrom<&str> for Environment {
       "node" => Node,
       "electron-main" => ElectronMain,
       "electron-renderer" => ElectronRenderer,
-      "react-client" => ReactClient,
-      "react-server" => ReactServer,
       "bun" => Bun,
       "deno" => Deno,
       "workerd" => Workerd,
@@ -987,6 +1027,28 @@ impl TryFrom<&str> for Environment {
       }
     })
   }
+}
+
+/// Parses the environment a target is configured with, and adds the conditions its name implies to
+/// the target's own. `react-server` is shorthand for Node with the `react-server` condition, and
+/// `react-client` for browsers.
+pub fn configured_environment(
+  name: &str,
+  conditions: Option<Conditions>,
+) -> Result<(Environment, Option<Conditions>), Diagnostic> {
+  Ok(match name {
+    "react-server" => {
+      let mut conditions = conditions.unwrap_or_default();
+      conditions.flags |= ExportsCondition::REACT_SERVER;
+      (Environment::Node, Some(conditions))
+    }
+    "react-client" => (Environment::Browser, conditions),
+    _ => (Environment::try_from(name)?, conditions),
+  })
+}
+
+fn is_react_server(environment: Environment, conditions: &Conditions) -> bool {
+  environment.is_server() && conditions.contains(ExportsCondition::REACT_SERVER)
 }
 
 /// Hashes a target's conditions into a stable hash: nothing for none, so that targets that don't
@@ -1092,24 +1154,61 @@ mod tests {
   fn switched_targets_derive_from_the_entry() {
     let server = entry_target(Environment::Node, vec![]);
     let client = server.with_environment(Environment::Browser);
-    // The same React server target whether switched to from the server or from client code.
-    let react_server = server.with_environment(Environment::ReactServer);
-    assert_eq!(
-      client.with_environment(Environment::ReactServer),
-      react_server
-    );
-    assert_eq!(react_server.output_format, OutputFormat::Commonjs);
-    assert_eq!(
-      react_server.include_node_modules,
-      IncludeNodeModules::Bool(true)
-    );
-    // React client code from server components, and server functions imported back from it.
-    let react_client = react_server.with_environment(Environment::ReactClient);
-    assert_eq!(react_client.output_format, OutputFormat::Esmodule);
-    assert_eq!(
-      react_client.with_environment(Environment::ReactServer),
-      react_server
-    );
+    // The same target whether switched to from the server or from client code.
+    let deno = server.with_environment(Environment::Deno);
+    assert_eq!(client.with_environment(Environment::Deno), deno);
+    assert_eq!(deno.output_format, OutputFormat::Commonjs);
+    assert_eq!(deno.include_node_modules, IncludeNodeModules::Bool(false));
+  }
+
+  /// An entry's target for a React server in `environment`.
+  fn react_target(environment: Environment) -> Arc<Target> {
+    let config = TargetConfig {
+      environment,
+      conditions: Conditions::from_names(["react-server"]),
+      output_format: OutputFormat::Esmodule,
+      ..Default::default()
+    };
+    Arc::new(EntryTargets::new(config, vec![]).entry_target())
+  }
+
+  #[test]
+  fn react_targets_follow_the_entrys_conditions() {
+    use Environment::*;
+    for environment in [Node, Bun, Deno, Workerd] {
+      let server = react_target(environment);
+      assert!(server.is_react_server() && !server.is_react_client());
+      let client = server.with_named_environment("react-client").unwrap();
+      assert!(client.is_react_client() && !client.is_react_server());
+      assert_eq!(client.environment, Browser);
+      assert!(client.conditions.is_empty());
+      // Servers render client code, but not the workers it starts.
+      assert!(client.runs_in(environment) && client.runs_in(Node));
+      assert!(!server.runs_in(Browser));
+      let worker = client.with_environment(WebWorker);
+      assert!(!worker.is_react() && !worker.runs_in(environment));
+      // Client code switches back to the server's own runtime.
+      let back = client.with_named_environment("react-server").unwrap();
+      assert_eq!(back, server);
+      assert_eq!(client.react_server(), Some(server));
+    }
+
+    // Other apps have no React environments, and servers don't run their browser code.
+    let server = entry_target(Node, vec![]);
+    let client = server.with_named_environment("react-client").unwrap();
+    assert!(!server.is_react() && !client.is_react());
+    assert!(!client.runs_in(Node));
+    assert!(server.with_named_environment("react-server").is_err());
+
+    // An entry can configure its React server as another environment.
+    let config = TargetConfig {
+      environment: Node,
+      conditions: Conditions::from_names(["react-server"]),
+      ..Default::default()
+    };
+    let client = entry_target(Browser, vec![config]);
+    assert!(client.is_react_client());
+    assert_eq!(client.react_server().unwrap().environment, Node);
   }
 
   #[test]
@@ -1128,10 +1227,10 @@ mod tests {
 
   #[test]
   fn documents_keep_the_entry_targets() {
-    let server = entry_target(Environment::ReactServer, vec![]);
+    let server = react_target(Environment::Node);
     let html = server.for_document();
-    assert_eq!(html.environment, Environment::ReactClient);
-    assert_eq!(html.with_environment(Environment::ReactServer), server);
+    assert!(html.is_react_client());
+    assert_eq!(html.with_environment(Environment::Node), server);
   }
 
   #[test]

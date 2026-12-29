@@ -11,7 +11,7 @@ use crate::{
   DefaultTargetOptions, Defines, Diagnostic, DiagnosticList, Engines, EntryTargets, Environment,
   EnvironmentFlags, ExportsCondition, FileContent, FileKind, FileSystem, IncludeNodeModules,
   OutputFormat, ParcelOptions, PathId, SourceLocation, SourceType, SourceUrl, SubPath, Target,
-  TargetConfig, Version, is_glob,
+  TargetConfig, Version, configured_environment, is_glob,
 };
 
 /// An entry point of the build: a module built for a target, whose bundle the build outputs.
@@ -442,10 +442,10 @@ fn package_environments(
   environments
     .iter()
     .map(|(environment, options)| {
-      let environment = Environment::try_from(environment.as_str())?;
+      let name = environment;
       let Some(options) = options.as_object() else {
         return Err(Diagnostic::from_message(format!(
-          "The \"{environment:?}\" target in a package.json target's \"environments\" must be an \
+          "The \"{name}\" target in a package.json target's \"environments\" must be an \
            object"
         )));
       };
@@ -453,7 +453,8 @@ fn package_environments(
         Some(Value::String(format)) => Some(OutputFormat::try_from(format.as_str())?),
         _ => None,
       };
-      let conditions = package_conditions(options.get("conditions"))?;
+      let (environment, conditions) =
+        configured_environment(name, package_conditions(options.get("conditions"))?)?;
       Ok(TargetOptions {
         environment,
         output_format,
@@ -558,15 +559,11 @@ fn default_output_format(
     Some("mjs") => OutputFormat::Esmodule,
     Some("cjs") => OutputFormat::Commonjs,
     _ => match environment {
-      Environment::ReactClient => OutputFormat::Esmodule,
       // workerd only runs ES modules, and Deno only runs CommonJS in npm packages.
       Environment::Deno | Environment::Workerd => OutputFormat::Esmodule,
       // Node (and Bun) load `.js` files in `"type": "module"` packages as ES modules, and others as
       // CommonJS.
-      Environment::Node
-      | Environment::ElectronMain
-      | Environment::ReactServer
-      | Environment::Bun => {
+      Environment::Node | Environment::ElectronMain | Environment::Bun => {
         if pkg.and_then(|pkg| pkg.get("type")).and_then(Value::as_str) == Some("module") {
           OutputFormat::Esmodule
         } else {
@@ -687,22 +684,22 @@ impl EntryCollector {
       let engines = target
         .and_then(|target| target.get("engines"))
         .or_else(|| pkg.get("engines"));
-      let environment =
+      let conditions = package_conditions(target.and_then(|t| t.get("conditions")))?;
+      let (environment, conditions) =
         if let Some(Value::String(context)) = target.and_then(|target| target.get("context")) {
-          Environment::try_from(context.as_str())?
+          configured_environment(context, conditions)?
         } else if engines.and_then(|e| e.get("electron")).is_some() {
-          Environment::ElectronMain
+          (Environment::ElectronMain, conditions)
         } else if engines.and_then(|e| e.get("node")).is_some() {
-          Environment::Node
+          (Environment::Node, conditions)
         } else {
-          Environment::Browser
+          (Environment::Browser, conditions)
         };
 
       let output_format = match target.and_then(|target| target.get("outputFormat")) {
         Some(Value::String(format)) => Some(OutputFormat::try_from(format.as_str())?),
         _ => None,
       };
-      let conditions = package_conditions(target.and_then(|t| t.get("conditions")))?;
 
       // A target's own engines replace the package's.
       let engines = target
@@ -1094,10 +1091,15 @@ impl<'a> ExportsContext<'a> {
     entry: PathId,
     options: &DefaultTargetOptions,
   ) -> Result<TargetConfig, Diagnostic> {
+    let mut conditions = package_conditions(self.conditions)?;
     let context = if let Some(Value::String(context)) = self.context {
-      Environment::try_from(context.as_str())?
+      let environment;
+      (environment, conditions) = configured_environment(context, conditions)?;
+      environment
     } else if self.condition.contains(ExportsCondition::REACT_SERVER) {
-      Environment::ReactServer
+      let environment;
+      (environment, conditions) = configured_environment("react-server", conditions)?;
+      environment
     } else if self.condition.contains(ExportsCondition::ELECTRON) {
       if self.condition.contains(ExportsCondition::NODE) {
         Environment::ElectronMain
@@ -1181,7 +1183,7 @@ impl<'a> ExportsContext<'a> {
       dist_dir: dir,
       public_url: package_public_url(self.public_url).unwrap_or_else(|| options.public_url.clone()),
       defines: package_defines(self.defines)?.map_or_else(Defines::empty, Defines::new),
-      conditions: package_conditions(self.conditions)?.unwrap_or_default(),
+      conditions: conditions.unwrap_or_default(),
     })
   }
 }
@@ -2127,7 +2129,9 @@ mod tests {
     .unwrap();
 
     assert_eq!(entries.len(), 1);
-    assert_eq!(entries[0].target.environment, Environment::ReactServer);
+    // Shorthand for Node with the condition.
+    assert_eq!(entries[0].target.environment, Environment::Node);
+    assert!(entries[0].target.is_react_server());
     assert_eq!(
       entries[0].target.output_format,
       crate::OutputFormat::Commonjs
@@ -2725,7 +2729,7 @@ mod tests {
         "defines": {"__SERVER__": "true", "process.env.API": "\"/api\""},
         "environments": {
           "browser": {"defines": {"__SERVER__": "false"}},
-          "react-server": {}
+          "bun": {}
         }
       }}}"#,
       "index.js",
@@ -2744,8 +2748,8 @@ mod tests {
     let browser = server.with_environment(Environment::Browser);
     assert_eq!(browser.public_url, "/assets/");
     assert_eq!(defines(&browser), [define("__SERVER__", "false")]);
-    let react_server = server.with_environment(Environment::ReactServer);
-    assert_eq!(defines(&react_server), expected);
+    let bun = server.with_environment(Environment::Bun);
+    assert_eq!(defines(&bun), expected);
 
     // Library targets, from fields and nested export conditions.
     let entries = package_entries(
@@ -2834,7 +2838,7 @@ mod tests {
         "distDir": "./dist/server",
         "environments": {
           "browser": {"distDir": "./dist/browser", "publicUrl": "/static/"},
-          "react-server": {}
+          "bun": {}
         }
       }}}"#,
     )
@@ -2855,15 +2859,17 @@ mod tests {
     assert_eq!(client.public_url, "/static/");
     // What an environment leaves out is that of the target derived from the parent target.
     assert_eq!(client.output_format, crate::OutputFormat::Esmodule);
-    let react_server = server.with_environment(Environment::ReactServer);
-    assert_eq!(react_server.dist_dir, server.dist_dir);
-    assert_eq!(react_server.output_format, crate::OutputFormat::Commonjs);
+    let bun = server.with_environment(Environment::Bun);
+    assert_eq!(bun.dist_dir, server.dist_dir);
+    assert_eq!(bun.output_format, crate::OutputFormat::Commonjs);
     assert_eq!(client.with_environment(Environment::Node), *server);
 
     for pkg in [
       r#"{"targets": {"server": {"context": "node", "environments": [{"context": "browser"}]}}}"#,
       r#"{"targets": {"server": {"context": "node", "environments": {"nowhere": {}}}}}"#,
       r#"{"targets": {"server": {"context": "node", "environments": {"node": {}}}}}"#,
+      // A React server on Node is configured by the entry's own conditions.
+      r#"{"targets": {"server": {"context": "node", "environments": {"react-server": {}}}}}"#,
       r#"{"targets": {"server": {"context": "node", "environments": {"browser": true}}}}"#,
     ] {
       assert!(entries(pkg).is_err(), "{pkg} should be rejected");
@@ -2881,7 +2887,7 @@ mod tests {
         "engines": {"node": ">= 18"},
         "targets": {
           "main": {"environments": {"browser": {"distDir": "./public", "publicUrl": "/static/"}}},
-          "module": {"environments": {"react-server": {"publicUrl": "/server/"}}},
+          "module": {"environments": {"bun": {"publicUrl": "/server/"}}},
           "browser": {"environments": {"web-worker": {"distDir": "./workers"}}}
         }
       }"#,
@@ -2902,7 +2908,7 @@ mod tests {
     assert_eq!(client.with_environment(Environment::Node), main.target);
 
     // The module field forces ESM even when its output has a .js extension.
-    let server = module.target.with_environment(Environment::ReactServer);
+    let server = module.target.with_environment(Environment::Bun);
     assert_eq!(server.public_url, "/server/");
     assert_eq!(server.output_format, crate::OutputFormat::Esmodule);
     assert_eq!(server.dist_dir, module.target.dist_dir);
@@ -2975,11 +2981,11 @@ mod tests {
     let workerd = Arc::new(resolve(Environment::Workerd).unwrap());
     assert_eq!(workerd.output_format, crate::OutputFormat::Esmodule);
     // Other server environments have the same conditions; browser code doesn't.
-    let react_server = workerd.with_environment(Environment::ReactServer);
-    assert_eq!(react_server.conditions, workerd.conditions);
+    let node = workerd.with_environment(Environment::Node);
+    assert_eq!(node.conditions, workerd.conditions);
     let browser = workerd.with_environment(Environment::Browser);
     assert!(browser.conditions.is_empty());
-    assert_ne!(*workerd, node);
+    assert_ne!(workerd, node);
   }
 
   #[test]

@@ -15,7 +15,7 @@ use parcel_core::{
   GeneratedCode, GeneratedFor, GeneratedModule, ImportType, LinkDependency, Linker, LoadContent,
   LogMessage, ModuleGenerator, Namer, Optimizer, OutputFile, OutputFormat, PathId, PluginContext,
   Priority, Reporter, ReporterEvent, Resolver, SourceLocation, SourceType, SourceUrl,
-  SpecifierType, Target, TargetOptions, Transformer,
+  SpecifierType, Target, TargetOptions, Transformer, configured_environment,
 };
 use rquickjs::{
   Class, Coerced, Ctx, FromJs, Function, IntoJs, JsLifetime, Object, Symbol, TypedArray,
@@ -830,8 +830,8 @@ impl Resolver for JsPlugin {
 #[derive(serde::Deserialize, Default)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct JsTargetOptions {
-  #[serde(default)]
-  environment: Environment,
+  /// Its name (see [`configured_environment`]).
+  environment: Option<String>,
   output_format: Option<OutputFormat>,
   source_type: Option<SourceType>,
   engines: Option<parcel_core::Engines>,
@@ -843,9 +843,9 @@ struct JsTargetOptions {
   conditions: Option<Conditions>,
   #[serde(default)]
   is_library: bool,
-  /// Keyed by environment.
+  /// Keyed by the environment's name.
   #[serde(default)]
-  environments: std::collections::BTreeMap<Environment, JsEnvironmentTargetOptions>,
+  environments: std::collections::BTreeMap<String, JsEnvironmentTargetOptions>,
 }
 
 /// The options of a target in a JS target's `environments`: those of any target, other than its
@@ -865,7 +865,9 @@ struct JsEnvironmentTargetOptions {
 }
 
 impl JsEnvironmentTargetOptions {
-  fn into_target_options(self, environment: Environment) -> Result<TargetOptions, String> {
+  fn into_target_options(self, name: &str) -> Result<TargetOptions, String> {
+    let (environment, conditions) =
+      configured_environment(name, self.conditions).map_err(|error| error.message)?;
     Ok(TargetOptions {
       environment,
       output_format: self.output_format,
@@ -873,18 +875,13 @@ impl JsEnvironmentTargetOptions {
       engines: self.engines,
       dist_dir: self
         .dist_dir
-        .map(|dir| {
-          absolute_path(
-            format_args!("target.environments.{environment}.distDir"),
-            dir,
-          )
-        })
+        .map(|dir| absolute_path(format_args!("target.environments.{name}.distDir"), dir))
         .transpose()?,
       public_url: self.public_url,
       include_node_modules: self.include_node_modules,
       should_optimize: self.should_optimize,
       defines: self.defines,
-      conditions: self.conditions,
+      conditions,
       ..Default::default()
     })
   }
@@ -894,8 +891,14 @@ impl TryFrom<JsTargetOptions> for TargetOptions {
   type Error = String;
 
   fn try_from(target: JsTargetOptions) -> Result<Self, Self::Error> {
+    let (environment, conditions) = match &target.environment {
+      Some(name) => {
+        configured_environment(name, target.conditions).map_err(|error| error.message)?
+      }
+      None => (Environment::default(), target.conditions),
+    };
     Ok(TargetOptions {
-      environment: target.environment,
+      environment,
       output_format: target.output_format,
       source_type: target.source_type,
       engines: target.engines,
@@ -907,12 +910,12 @@ impl TryFrom<JsTargetOptions> for TargetOptions {
       include_node_modules: target.include_node_modules,
       should_optimize: target.should_optimize,
       defines: target.defines,
-      conditions: target.conditions,
+      conditions,
       is_library: target.is_library,
       environments: target
         .environments
         .into_iter()
-        .map(|(environment, options)| options.into_target_options(environment))
+        .map(|(environment, options)| options.into_target_options(&environment))
         .collect::<Result<_, _>>()?,
     })
   }
@@ -1442,10 +1445,9 @@ fn dependency_from_js<'js>(
   };
   // As the `with {env: '...'}` import attribute.
   let target = match options.get::<_, Option<String>>("env")? {
-    Some(env) => target.with_environment(
-      Environment::try_from(env.as_str())
-        .map_err(|error| rquickjs::Exception::throw_type(ctx, &error.message))?,
-    ),
+    Some(env) => target
+      .with_named_environment(&env)
+      .map_err(|error| rquickjs::Exception::throw_type(ctx, &error.message))?,
     None => target,
   };
   let conditions = Conditions::from_names(
@@ -2332,8 +2334,6 @@ impl JsTarget {
       Environment::Node => "node",
       Environment::ElectronMain => "electron-main",
       Environment::ElectronRenderer => "electron-renderer",
-      Environment::ReactClient => "react-client",
-      Environment::ReactServer => "react-server",
       Environment::Bun => "bun",
       Environment::Deno => "deno",
       Environment::Workerd => "workerd",
@@ -2975,7 +2975,16 @@ mod tests {
     };
     assert_eq!(browser.environment, Environment::Browser);
     assert_eq!(browser.public_url.as_deref(), Some("/static/"));
-    assert_eq!(react_server.environment, Environment::ReactServer);
+    // Shorthand for Node with the condition, besides any others.
+    let react_conditions = |names: &[&str]| Some(Conditions::from_names(names));
+    assert_eq!(react_server.environment, Environment::Node);
+    assert_eq!(react_server.conditions, react_conditions(&["react-server"]));
+    let entry = target(r#"{"environment": "react-server", "conditions": ["custom"]}"#).unwrap();
+    assert_eq!(entry.environment, Environment::Node);
+    assert_eq!(
+      entry.conditions,
+      react_conditions(&["custom", "react-server"])
+    );
 
     // Only the entry's target has an environment, is a library, or configures environments.
     for json in [

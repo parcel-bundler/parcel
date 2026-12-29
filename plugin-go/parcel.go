@@ -1612,10 +1612,13 @@ const (
 	EnvironmentNode             Environment = 4
 	EnvironmentElectronMain     Environment = 5
 	EnvironmentElectronRenderer Environment = 6
-	EnvironmentReactClient      Environment = 7
-	EnvironmentReactServer      Environment = 8
-	EnvironmentBun              Environment = 9
-	EnvironmentDeno             Environment = 10
+	// Deprecated: reserved, and never returned. Use EnvironmentBrowser.
+	EnvironmentReactClient Environment = 7
+	// Deprecated: reserved, and never returned. Use the server's runtime, e.g. EnvironmentNode, with
+	// the react-server condition.
+	EnvironmentReactServer Environment = 8
+	EnvironmentBun         Environment = 9
+	EnvironmentDeno        Environment = 10
 	// EnvironmentWorkerd is Cloudflare Workers.
 	EnvironmentWorkerd Environment = 11
 )

@@ -122,14 +122,8 @@ impl JsContent {
       options,
     );
     // Optimized modules skip interop for modules with the `__esModule` flag, and drop the flags
-    // nothing else reads (see `Interop`). Hot updates may replace a module with one without it,
-    // and React looks up client and server references itself.
-    let skips_interop = should_optimize
-      && options.hmr.is_none()
-      && !matches!(
-        bundle.target.environment,
-        Environment::ReactServer | Environment::ReactClient
-      );
+    // nothing else reads (see `Interop`). Hot updates may replace a module with one without it.
+    let skips_interop = should_optimize && options.hmr.is_none();
     let script_dependencies = match script {
       Some(asset_index) => asset_dependencies(
         asset_index,
@@ -1163,15 +1157,17 @@ fn write_modules(
 }
 
 /// Server runtimes and Electron's main process resolve bundle URLs on disk relative to the runtime.
+/// React servers render them into pages instead.
 fn uses_file_urls(bundle: &Bundle) -> bool {
-  matches!(
-    bundle.target.environment,
-    Environment::Node
-      | Environment::ElectronMain
-      | Environment::Bun
-      | Environment::Deno
-      | Environment::Workerd
-  )
+  !bundle.target.is_react_server()
+    && matches!(
+      bundle.target.environment,
+      Environment::Node
+        | Environment::ElectronMain
+        | Environment::Bun
+        | Environment::Deno
+        | Environment::Workerd
+    )
 }
 
 fn write_runtime_globals(
@@ -1276,12 +1272,12 @@ fn write_runtime_globals(
     )?;
 
     // The runtime reads `module` through this rather than by name, since Bun runs a file that
-    // mentions a free `module` as CommonJS, even with `import` statements. React client bundles
-    // are ES modules that CommonJS servers require too, though: Node runs those that don't import
-    // anything as CommonJS, and the first bundle's runtime is the one that requires built-in
-    // modules for all of them.
+    // mentions a free `module` as CommonJS, even with `import` statements. Browser bundles that
+    // servers render with are ES modules that CommonJS servers require too, though: Node runs those
+    // that don't import anything as CommonJS, and the first bundle's runtime is the one that
+    // requires built-in modules for all of them.
     let commonjs_module = if bundle.target.output_format == OutputFormat::Esmodule
-      && bundle.target.environment != Environment::ReactClient
+      && !bundle.target.is_react_client()
     {
       "undefined"
     } else {

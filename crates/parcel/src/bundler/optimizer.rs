@@ -879,7 +879,7 @@ impl<'m, 'a> Search<'m, 'a> {
     let mut stack = Vec::new();
     let mut seen = FixedBitSet::new();
     for (server, bundle) in self.model.bundles.iter().enumerate() {
-      if bundle.target.environment != Environment::ReactServer
+      if !bundle.target.environment.is_server()
         || bundle.ty != AssetType::Js
         || self.state.consumers[server].count_ones() < 2
       {

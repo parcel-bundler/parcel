@@ -5,7 +5,7 @@
   "bundles": [
     {
       "assets": ["index.jsx"],
-      "context": "react-server",
+      "context": "node",
       "contains": [
         "exports[\"Client\"]=$rsc.createClientReference(",
         "exports[\"Extra\"]=$rsc.createClientReference(",
@@ -14,7 +14,7 @@
     },
     {
       "assets": ["client.jsx", "extras.js", "extras2.js"],
-      "context": "react-client"
+      "context": "browser"
     }
   ]
 }

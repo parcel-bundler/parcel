@@ -436,14 +436,6 @@ fn target_accessors_map_every_enum_variant_and_return_fields() {
       CoreEnvironment::ElectronRenderer,
       Environment::PARCEL_ENV_ELECTRON_RENDERER,
     ),
-    (
-      CoreEnvironment::ReactClient,
-      Environment::PARCEL_ENV_REACT_CLIENT,
-    ),
-    (
-      CoreEnvironment::ReactServer,
-      Environment::PARCEL_ENV_REACT_SERVER,
-    ),
   ];
   for (core, abi) in environment_cases {
     let target = CoreTarget {
@@ -453,6 +445,15 @@ fn target_accessors_map_every_enum_variant_and_return_fields() {
     assert_eq!(parcel_target_get_environment(target_handle(&target)), abi);
     assert_eq!(CoreEnvironment::from(abi), core);
   }
+  // Deprecated values plugins may still pass.
+  assert_eq!(
+    CoreEnvironment::from(Environment::PARCEL_ENV_REACT_CLIENT),
+    CoreEnvironment::Browser
+  );
+  assert_eq!(
+    CoreEnvironment::from(Environment::PARCEL_ENV_REACT_SERVER),
+    CoreEnvironment::Node
+  );
 
   let output_format_cases = [
     (

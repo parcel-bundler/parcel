@@ -4,8 +4,11 @@
   "dependencies": {
     "react": "^19"
   },
-  "engines": {
-    "node": ">=22"
+  "targets": {
+    "default": {
+      "context": "node",
+      "conditions": ["react-server"]
+    }
   },
   "type": "module"
 }

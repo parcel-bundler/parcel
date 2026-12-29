@@ -90,9 +90,13 @@ impl Environment {
   pub const Node: Environment = Environment(4);
   pub const ElectronMain: Environment = Environment(5);
   pub const ElectronRenderer: Environment = Environment(6);
+  #[doc = " Deprecated and reserved: Parcel never returns it. Use `PARCEL_ENV_BROWSER`, which it's read\n as."]
   pub const ReactClient: Environment = Environment(7);
+  #[doc = " Deprecated and reserved: Parcel never returns it. Use the server's runtime, e.g.\n `PARCEL_ENV_NODE`, which it's read as, with `PARCEL_EXPORTS_CONDITION_REACT_SERVER`."]
   pub const ReactServer: Environment = Environment(8);
+  #[doc = " Bun."]
   pub const Bun: Environment = Environment(9);
+  #[doc = " Deno."]
   pub const Deno: Environment = Environment(10);
   #[doc = " Cloudflare Workers."]
   pub const Workerd: Environment = Environment(11);

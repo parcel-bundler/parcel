@@ -7,7 +7,6 @@ use parcel_css::{css_module_export_sources, resolve_css_module_export};
 use super::{
   LocalModules, ModuleId, Resolution,
   assets::{assets_bundle, assets_bundle_dependencies},
-  rsc,
   synthetic::{BundleShim, InlineType, SyntheticAsset},
 };
 use crate::{JsContent, packager::tree_shake::ResolvedSymbol, runtime_modules::EsmHelpers};
@@ -52,21 +51,6 @@ pub(crate) fn bundle_dependencies(bundle_graph: &BundleGraph, bundle: &Bundle) -
   // Statically imported bundles are imported by relative path.
   dependencies.extend(static_imports(bundle_graph, bundle));
 
-  let is_rsc = matches!(
-    bundle.target.environment,
-    Environment::ReactServer | Environment::ReactClient
-  );
-  if is_rsc {
-    // RSC modules may embed names from this bundle's group.
-    for &referenced in &bundle.referenced_bundles {
-      dependencies.extend(bundle_graph.referenced_bundles(referenced));
-      dependencies.extend(rsc::client_bundle_import_map_dependencies(
-        bundle_graph,
-        referenced as u32,
-      ));
-    }
-  }
-
   // Linked modules embed the names of the bundles they refer to.
   for module in bundle_graph.links().for_bundle(bundle.id) {
     dependencies.extend(module.bundle_refs());
@@ -97,13 +81,6 @@ pub(crate) fn bundle_dependencies(bundle_graph: &BundleGraph, bundle: &Bundle) -
 
       if is_inline_bundle_dependency(dep, resolved_bundle) {
         dependencies.push(bundle_index);
-      } else if is_rsc {
-        // RSC boundaries embed URLs of the target's bundle group and may load it by path.
-        dependencies.extend(bundle_graph.referenced_bundles(bundle_index));
-        dependencies.extend(rsc::client_bundle_import_map_dependencies(
-          bundle_graph,
-          bundle_index as u32,
-        ));
       } else if is_async_bundle_dependency(dep, resolved_bundle) {
         // CommonJS bundles are loaded by relative path; others by stable key.
         dependencies.extend(
@@ -180,7 +157,7 @@ fn holds_manifest(bundle_graph: &BundleGraph, bundle: &Bundle) -> bool {
 /// the closure for import all of them. Parcel's loader, pages and RSC load a bundle's static closure
 /// within its environment, so other bundles only import the bundles they reference in other
 /// environments whose code runs in theirs (e.g. server code importing modules
-/// `with {env: 'react-client'}`, see `Environment::runs_in`). Code in other environments, e.g.
+/// `with {env: 'react-client'}`, see `Target::runs_in`). Code in other environments, e.g.
 /// browser code imported from a server, runs elsewhere, and is never imported. Bundles also
 /// import the bundles their linked modules require modules from synchronously, which are outside
 /// their static closure (see `GeneratedModule::requires_bundles`), except in CommonJS output (see
@@ -190,9 +167,9 @@ pub(super) fn static_imports(bundle_graph: &BundleGraph, bundle: &Bundle) -> Vec
   let mut imports: Vec<usize> = js_closure(bundle_graph, bundle)
     .into_iter()
     .filter(|&index| {
-      let environment = bundle_graph.bundles[index].target.environment;
-      environment.runs_in(bundle.target.environment)
-        && (is_root || environment != bundle.target.environment)
+      let target = &bundle_graph.bundles[index].target;
+      target.runs_in(bundle.target.environment)
+        && (is_root || target.environment != bundle.target.environment)
     })
     .collect();
   let links = bundle_graph.links();

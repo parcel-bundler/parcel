@@ -5,8 +5,8 @@ use std::{path::Path, sync::Mutex};
 
 use parcel_core::{
   Browsers as CoreBrowsers, BufferContent, Engines as CoreEngines, Entry as CoreEntry,
-  IncludeNodeModules, OutputFile, ParcelOptions, PathId, SourceUrl,
-  TargetOptions as CoreTargetOptions, Version as CoreVersion,
+  ExportsCondition as CoreExportsCondition, IncludeNodeModules, OutputFile, ParcelOptions, PathId,
+  SourceUrl, TargetOptions as CoreTargetOptions, Version as CoreVersion,
 };
 
 use crate::{
@@ -273,8 +273,22 @@ impl TargetOptions {
       }
       Some(CoreEngines::from(&engines))
     };
+    let environment = Environment::try_from(options.environment).ok()?;
+    let mut conditions = match has(TargetOptionFlags::PARCEL_TARGET_HAS_CONDITIONS) {
+      true => Some(unsafe {
+        read_conditions(
+          options.conditions,
+          options.custom_conditions,
+          options.custom_conditions_len,
+        )
+      }?),
+      false => None,
+    };
+    if environment == Environment::PARCEL_ENV_REACT_SERVER {
+      conditions.get_or_insert_default().flags |= CoreExportsCondition::REACT_SERVER;
+    }
     Some(CoreTargetOptions {
-      environment: Environment::try_from(options.environment).ok()?.into(),
+      environment: environment.into(),
       output_format: match has(TargetOptionFlags::PARCEL_TARGET_HAS_OUTPUT_FORMAT) {
         true => Some(OutputFormat::try_from(options.output_format).ok()?.into()),
         false => None,
@@ -301,16 +315,7 @@ impl TargetOptions {
         true => Some(unsafe { read_defines(options.defines, options.defines_len) }?),
         false => None,
       },
-      conditions: match has(TargetOptionFlags::PARCEL_TARGET_HAS_CONDITIONS) {
-        true => Some(unsafe {
-          read_conditions(
-            options.conditions,
-            options.custom_conditions,
-            options.custom_conditions_len,
-          )
-        }?),
-        false => None,
-      },
+      conditions,
       environments,
     })
   }

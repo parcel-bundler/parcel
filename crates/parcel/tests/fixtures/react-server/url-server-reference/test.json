@@ -5,11 +5,11 @@
   "bundles": [
     {
       "assets": ["index.jsx"],
-      "context": "react-server",
+      "context": "node",
       "contains": ["module.bundle.resolve(\"actions-", "registerServerActions"],
       "notContains": ["$register("]
     },
-    {"assets": ["actions.js"], "context": "react-server"},
+    {"assets": ["actions.js"], "context": "node"},
     {"assets": []}
   ]
 }
