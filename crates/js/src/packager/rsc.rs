@@ -2,14 +2,17 @@
 //! boundary within a React environment, are linked to generated modules before packaging, and
 //! server entry bundles get a setup module that runs before their entries ([`RscLinker`]).
 
-use std::fmt::Write;
+use std::{cmp::Reverse, fmt::Write};
 
 use fixedbitset::FixedBitSet;
-use indexmap::IndexMap;
+use indexmap::{IndexMap, IndexSet};
 use parcel_core::*;
 
 use super::dependencies::is_async_bundle_dependency;
-use crate::JsContent;
+use crate::{
+  JsContent,
+  bundling::{client_dependencies, is_client_component},
+};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct RscServerAction {
@@ -179,12 +182,46 @@ fn runtime_code(
 /// client side navigation from a page that loaded none of them. The bundle graph doesn't record
 /// them: a client component imported by server code isn't a bundle root, so its bundles are only
 /// referenced by the server bundle groups that render it, and not by each other.
+///
+/// Several client bundles may have a copy of a module. The ones already loaded with the reference
+/// are preferred, so pages don't load the copies made for other pages.
 fn client_reference_bundles(
-  bundle_graph: &BundleGraph,
+  dependency: &LinkDependency,
   client_component: AssetIndex,
+  bundle_graph: &BundleGraph,
 ) -> Result<Vec<usize>, DiagnosticList> {
+  // Dynamic imports load a bundle group of their own.
+  let dynamic: Option<IndexSet<usize>> = dependency.bundle_index.map(|index| {
+    bundle_graph
+      .referenced_client_bundles(index as usize)
+      .collect()
+  });
+  let loaded: Vec<&IndexSet<usize>> = match &dynamic {
+    Some(bundles) => vec![bundles],
+    None => bundle_graph
+      .bundles_containing(dependency.importer_index)
+      .iter()
+      .map(|&index| bundle_graph.client_bundles(index as usize))
+      .collect(),
+  };
+  // Every bundle containing the importer has the same reference, so prefer the copy that most of
+  // them load.
+  let loaded_bundle = |asset: AssetIndex| {
+    bundle_graph
+      .bundles_containing(asset)
+      .iter()
+      .map(|&index| index as usize)
+      .filter_map(|index| {
+        let mut ranks = loaded
+          .iter()
+          .filter_map(|bundles| bundles.get_index_of(&index));
+        let rank = ranks.next()?;
+        Some((Reverse(1 + ranks.count()), rank, index))
+      })
+      .min()
+      .map(|(_, _, index)| index)
+  };
   let asset_graph = &bundle_graph.asset_graph;
-  let environment = asset_graph.asset(client_component).target.environment;
   let mut modules = FixedBitSet::with_capacity(asset_graph.assets.len());
   let mut stack = vec![client_component];
   let mut bundles = Vec::new();
@@ -193,7 +230,11 @@ fn client_reference_bundles(
       continue;
     }
 
-    let Some(bundle_index) = bundle_graph.first_bundle_containing(asset_index) else {
+    // CSS, and modules the page already has (e.g. from a parent), are loaded too, for client side
+    // navigations from pages that don't have them.
+    let Some(bundle_index) =
+      loaded_bundle(asset_index).or_else(|| bundle_graph.first_bundle_containing(asset_index))
+    else {
       return Err(DiagnosticList::from(Diagnostic::from_message(
         "React client reference asset was not included in a bundle".into(),
       )));
@@ -207,18 +248,10 @@ fn client_reference_bundles(
       bundles.push(bundle_index);
     }
 
-    let asset = asset_graph.asset(asset_index);
-    for (dep_index, resolved) in asset_graph.resolved_dependencies_with_indices(asset) {
-      let dep = &asset.dependencies[dep_index];
-      let resolved_asset = asset_graph.asset(resolved);
-      if dep.priority == Priority::Sync
-        && dep.bundle_behavior == BundleBehavior::None
-        && resolved_asset.bundle_behavior == BundleBehavior::None
-        && resolved_asset.target.environment == environment
-      {
-        stack.push(resolved);
-      }
-    }
+    stack.extend(client_dependencies(
+      asset_graph,
+      asset_graph.asset(asset_index),
+    ));
   }
   Ok(bundles)
 }
@@ -475,7 +508,7 @@ impl Reference {
       Environment::ReactClient if is_server && has_directive("use client-entry") => {
         Some(Reference::ClientEntry)
       }
-      Environment::ReactClient if is_server && has_directive("use client") => {
+      Environment::ReactClient if is_server && is_client_component(asset) => {
         Some(Reference::Client)
       }
       Environment::ReactServer if has_directive("use server") => Some(if is_server {
@@ -500,7 +533,6 @@ fn link_references(
     importer_index,
     importer,
     dependency_index,
-    dependency: dep,
     ..
   } = *dependency;
   let asset_graph = &bundle_graph.asset_graph;
@@ -550,7 +582,7 @@ fn link_references(
       &mut code,
       component,
       is_shared,
-      dep,
+      dependency,
       bundle_graph,
       options,
     )?);
@@ -618,10 +650,11 @@ fn link_client_component(
   code: &mut GeneratedCode,
   component: AssetIndex,
   is_shared: bool,
-  dep: &Dependency,
+  dependency: &LinkDependency,
   bundle_graph: &BundleGraph,
   options: &ParcelOptions,
 ) -> Result<ClientComponent, DiagnosticList> {
+  let dep = dependency.dependency;
   // React requires client components synchronously once their bundles load.
   if bundle_graph.is_async_asset(component) {
     return Err(async_boundary_diagnostic(
@@ -630,7 +663,7 @@ fn link_client_component(
       dep.loc.as_ref(),
     ));
   }
-  let bundles = client_reference_bundles(bundle_graph, component)?;
+  let bundles = client_reference_bundles(dependency, component, bundle_graph)?;
   let is_async = dep.priority == Priority::Lazy;
   let js_bundles: Vec<usize> = bundles
     .iter()

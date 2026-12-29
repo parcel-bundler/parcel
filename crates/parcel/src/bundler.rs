@@ -58,7 +58,7 @@ pub struct DefaultBundler {
   min_bundle_size: usize,
   /// Requests per loading context. Zero disables request consolidation.
   max_parallel_requests: usize,
-  /// Probability of a one-activation session, otherwise two activations.
+  /// Probability of ending a session after the first activation.
   first_page_load_priority: f64,
   /// Relative edit frequency of dependencies; source assets have weight one.
   dependency_change_rate: f64,

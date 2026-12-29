@@ -1,6 +1,12 @@
 use super::*;
 use crate::bundler::tests::placement_bundles;
 
+impl Model<'_> {
+  fn run(&self, layout: Layout, state: State) -> (Layout, State) {
+    Search::new(self, layout, state).run()
+  }
+}
+
 fn check(
   contents: &[&[u32]],
   references: &[&[usize]],
@@ -21,6 +27,7 @@ fn check(
     wire: WireCurve::new(config.compression),
     config: &config,
     bundles: &bundles,
+    session_probabilities: session_probabilities(roots, config.first_page_load_priority),
     roots: (0..roots).collect(),
     protected,
     hosts: layout.live.clone(),
@@ -50,6 +57,74 @@ fn loaded_assets(model: &Model, layout: &Layout, root: usize) -> Vec<AssetIndex>
     }
   }
   assets.into_iter().collect()
+}
+
+#[test]
+fn shared_client_reference_follows_its_payload_through_merges() {
+  // Server layout 3 is shared by routes 0 and 1. Its client dependency 5
+  // can move to bundle 4 with a separate copy for route 2. Neither the
+  // original nor the merged bundle can split the first two routes.
+  check(
+    &[&[0], &[1], &[2], &[3], &[4], &[5]],
+    &[&[3, 4, 5], &[3, 4, 5], &[5], &[], &[], &[]],
+    3,
+    &[100, 100, 100, 0, 10, 10],
+    DefaultBundler::default(),
+    |model, initial| {
+      let state = model.state(&initial);
+      let mut search = Search::new(model, initial, state);
+      search.client_parents.insert(5, vec![3]);
+      search.refresh();
+      assert!(search.assess(5, &[0]).is_none());
+      assert!(search.assess(5, &[0, 1, 2]).is_none());
+      assert!(search.assess(5, &[2]).unwrap().accepted.is_some());
+      let assessment = search.assess(5, &[4, 2]).unwrap();
+      assert!(assessment.accepted.is_some());
+      search.commit(5, &[4, 2], &assessment);
+      assert!(search.assess(4, &[0, 1]).is_none());
+      assert!(search.assess(4, &[1]).is_none());
+    },
+  );
+}
+
+#[test]
+fn minimum_size_alone_cannot_justify_a_costly_copy_of_a_large_bundle() {
+  // Both routes use bundle 2. Only route 0 uses the undersized bundle 3.
+  // Copying 2 into 3 would save one request but reduce cache reuse.
+  for (source_size, request_limit, should_copy) in [
+    (80_000, 3, false),
+    (30_000, 3, false),
+    (29_999, 3, true),
+    (80_000, 2, true),
+  ] {
+    check(
+      &[&[0], &[1], &[2], &[3]],
+      &[&[2, 3], &[2], &[], &[]],
+      2,
+      &[100, 100, source_size, 1_000],
+      DefaultBundler {
+        min_bundle_size: 30_000,
+        max_parallel_requests: request_limit,
+        ..Default::default()
+      },
+      |model, initial| {
+        // Keep the entries from absorbing either payload directly.
+        model.hosts.set(0, false);
+        model.hosts.set(1, false);
+        let before = model.state(&initial);
+        let (result, after) = model.run(initial, before.clone());
+        assert_eq!(result.duplicated(AssetIndex(2)), should_copy);
+        assert_eq!(after.excess, 0);
+        if should_copy {
+          assert!(after.cost > before.cost);
+          assert_eq!(after.requests, [2, 2]);
+        } else {
+          assert_eq!(after.small, 1);
+          assert_eq!(after.requests, [3, 2]);
+        }
+      },
+    );
+  }
 }
 
 #[test]
@@ -135,6 +210,47 @@ fn overlapping_parallel_consumers_cannot_pay_for_request_relief_with_duplicate_b
 }
 
 #[test]
+fn session_probabilities_cover_bounds_and_long_sessions() {
+  assert_eq!(session_probabilities(0, 0.67), [0.0]);
+  assert_eq!(session_probabilities(1, 0.0), [0.0, 1.0]);
+  assert_eq!(session_probabilities(2, 0.0), [0.0, 1.0, 1.0]);
+  assert_eq!(session_probabilities(4, 1.0), [0.0, 0.25, 0.5, 0.75, 1.0]);
+
+  // A single consuming root is reached with probability E[visits] / roots.
+  // The second visit is guaranteed here, then the tail is capped at 20.
+  let p = session_probabilities(100, 0.0);
+  let visits = 1.0 + (1.0 - 0.75_f64.powi(19)) / (1.0 - 0.75);
+  assert!((p[1] - visits / 100.0).abs() < 1e-12);
+  assert!(p.windows(2).all(|pair| pair[0] <= pair[1]));
+  assert_eq!(p[100], 1.0);
+}
+
+#[test]
+fn longer_sessions_preserve_a_reusable_shared_payload() {
+  // Two of three roots need the same 50 KB payload. Folding it into both
+  // saves compression overhead on a cold load. The chance of visiting both
+  // roots in a longer session makes keeping the shared file cheaper.
+  for (priority, keep_shared) in [(1.0, false), (0.67, true)] {
+    check(
+      &[&[0], &[1], &[2], &[3]],
+      &[&[3], &[3], &[], &[]],
+      3,
+      &[8192, 8192, 8192, 50_000],
+      DefaultBundler {
+        first_page_load_priority: priority,
+        ..Default::default()
+      },
+      |model, initial| {
+        model.total_rate = 0.0;
+        let state = model.state(&initial);
+        let (result, _) = model.run(initial, state);
+        assert_eq!(result.live.contains(3), keep_shared);
+      },
+    );
+  }
+}
+
+#[test]
 fn session_score_matches_explicit_sessions_and_single_asset_edits() {
   check(
     &[&[0], &[1], &[2], &[3]],
@@ -165,7 +281,12 @@ fn session_score_matches_explicit_sessions_and_single_asset_edits() {
               files.push(file);
             }
           }
-          session += (1.0 - model.config.first_page_load_priority) * bytes(&files) / 6.0;
+          // Each ordered pair stops here with probability 1/4. Otherwise
+          // the last remaining root is visited and all files have loaded.
+          let all = bytes(&[0, 1, 2, 3]);
+          session += (1.0 - model.config.first_page_load_priority)
+            * (0.25 * bytes(&files) + 0.75 * all)
+            / 6.0;
         }
       }
       let mut edit = 0.0;
@@ -633,6 +754,9 @@ pub(super) fn assert_candidate(
   let full = model.state(&layout);
   let improved = full.small + full.excess < before.small + before.excess
     || full.cost < before.cost - COST_EPSILON;
+  let cost_allowed = full.cost <= before.cost + COST_EPSILON
+    || full.excess < before.excess
+    || model.undersized(source, before.sizes[source]);
   let valid = full
     .consumers
     .iter()
@@ -647,6 +771,7 @@ pub(super) fn assert_candidate(
     && full.requests.iter().sum::<usize>() < before.requests.iter().sum::<usize>()
     && full.small <= before.small
     && full.excess <= before.excess
+    && cost_allowed
     && improved;
   assert_eq!(
     assessment.accepted.is_some(),

@@ -1,0 +1,22 @@
+{
+  "description": "client references use the copy of a shared dependency in their own page's client bundle",
+  "input": "index.jsx",
+  "skipNodeModules": true,
+  "options": {"mode": "production", "contentHash": true},
+  "bundles": [
+    {"assets": ["index.jsx"], "context": "react-server"},
+    {"assets": [], "context": "react-server"},
+    {
+      "assets": ["home.jsx"],
+      "context": "react-server",
+      "contains": ["\"Home\",[\"{{bundleName:home-widget.jsx}}\"]"]
+    },
+    {
+      "assets": ["about.jsx"],
+      "context": "react-server",
+      "contains": ["\"About\",[\"{{bundleName:about-widget.jsx}}\"]"]
+    },
+    {"assets": ["home-widget.jsx", "shared.js"], "context": "react-client"},
+    {"assets": ["about-widget.jsx", "shared.js"], "context": "react-client"}
+  ]
+}
