@@ -184,7 +184,7 @@ pub enum Priority {
 
 bitflags! {
   #[derive(Debug, Clone, Copy, Hash)]
-  pub struct DependencyFlags: u8 {
+  pub struct DependencyFlags: u16 {
     const ENTRY    = 1 << 0;
     const OPTIONAL = 1 << 1;
     const NEEDS_STABLE_NAME = 1 << 2;
@@ -196,6 +196,9 @@ bitflags! {
     /// This only applies to the current dependency edge. The resolved asset retains the original
     /// target so its dependencies continue to follow the target's normal externalization policy.
     const FORCE_BUNDLE = 1 << 7;
+    /// The importer refers to the file itself, as `new URL('./file.txt', import.meta.url)`, so on a
+    /// server it gets a `file:` URL rather than the public one.
+    const FILE_URL = 1 << 8;
   }
 }
 

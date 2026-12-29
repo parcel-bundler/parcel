@@ -898,6 +898,7 @@ impl TryFrom<JsTargetOptions> for TargetOptions {
       None => (Environment::default(), target.conditions),
     };
     Ok(TargetOptions {
+      is_isomorphic: false,
       environment,
       output_format: target.output_format,
       source_type: target.source_type,

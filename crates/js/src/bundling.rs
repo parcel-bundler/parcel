@@ -18,19 +18,7 @@ use swc_core::{
   quote,
 };
 
-/// Whether a server import of this asset produces a React client reference.
-pub fn is_client_component(asset: &Asset) -> bool {
-  asset.target.is_react_client()
-    && asset
-      .content
-      .downcast_ref::<JsContent>()
-      .is_some_and(|content| {
-        content.directives.iter().any(|d| d == "use client")
-          && !content.directives.iter().any(|d| d == "use client-entry")
-      })
-}
-
-/// The synchronous edges followed when collecting the files a React client
+/// The synchronous edges followed when collecting the files a client
 /// reference must load. Keep placement and packaging on the same traversal.
 pub fn client_dependencies<'a>(
   graph: &'a AssetGraph,

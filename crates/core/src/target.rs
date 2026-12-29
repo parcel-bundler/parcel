@@ -80,6 +80,8 @@ impl TargetConfig {
     let mut target = self.clone();
     target.environment = environment;
     target.source_type = SourceType::Module;
+    // Only the environment it's set for runs on the server too, not e.g. the workers it starts.
+    target.flags.remove(EnvironmentFlags::ISOMORPHIC);
     // The conditions are those of server code, or of browser code: code switched from one to the
     // other has none.
     if environment.is_browser() != self.environment.is_browser() {
@@ -157,7 +159,8 @@ impl Default for EntryTargets {
 impl EntryTargets {
   /// The targets of an entry with the target `entry`, and `others` for other environments. Only
   /// the first configuration for each environment is kept, and they're ordered by environment, so
-  /// entries that configure the same targets in any order have equal ones.
+  /// entries that configure the same targets in any order have equal ones. React servers render
+  /// client code, so the browser target of an entry that has one is isomorphic.
   pub fn new(entry: TargetConfig, others: impl IntoIterator<Item = TargetConfig>) -> Arc<Self> {
     let mut targets: smallvec::SmallVec<[TargetConfig; 1]> = smallvec::smallvec![entry];
     for other in others {
@@ -166,6 +169,14 @@ impl EntryTargets {
       }
     }
     targets[1..].sort_by_key(|t| t.environment);
+    // TODO(rsc): Move to entry resolver?
+    if targets.iter().any(|t| t.is_react_server()) {
+      for target in &mut targets {
+        if target.environment == Environment::Browser {
+          target.flags.insert(EnvironmentFlags::ISOMORPHIC);
+        }
+      }
+    }
     Arc::new(EntryTargets { targets })
   }
 
@@ -179,7 +190,13 @@ impl EntryTargets {
     self.targets.iter().find(|t| t.environment == environment)
   }
 
+  /// The configuration of the group's server environment, if it has one: the entry's own first.
+  fn server(&self) -> Option<&TargetConfig> {
+    self.targets.iter().find(|t| t.environment.is_server())
+  }
+
   /// The configuration of the group's React server environment, if it has one.
+  /// TODO(rsc): Remove
   fn react_server(&self) -> Option<&TargetConfig> {
     self.targets.iter().find(|t| t.is_react_server())
   }
@@ -194,7 +211,13 @@ impl EntryTargets {
   pub fn target(self: &Arc<Self>, environment: Environment) -> Target {
     match self.get(environment) {
       Some(config) => self.build(config),
-      None => self.build(&self.entry().derive(environment)),
+      None => {
+        let mut config = self.entry().derive(environment);
+        if environment == Environment::Browser && self.react_server().is_some() {
+          config.flags.insert(EnvironmentFlags::ISOMORPHIC);
+        }
+        self.build(&config)
+      }
     }
   }
 
@@ -302,6 +325,7 @@ impl Target {
     if target.entry_targets.is_some() {
       let resource = Arc::make_mut(&mut target);
       resource.entry_targets = None;
+      resource.flags.remove(EnvironmentFlags::ISOMORPHIC);
       resource.engines = resource.engines.clone().for_context(resource.environment);
       // Defines only replace expressions in code.
       resource.defines = Defines::empty();
@@ -341,8 +365,9 @@ impl Target {
   }
 
   /// The target of code in the environment `name` names, e.g. in `with {env: 'react-client'}`.
-  /// Besides environments' own names, `react-client` is the browser environment, and
-  /// `react-server` is the entry's React server environment, whichever runtime that is.
+  /// Besides environments' own names, `client` is the browser environment, and `server` is the
+  /// entry's server environment, whichever runtime that is. `react-client` and `react-server` are
+  /// the same for an entry with a React server.
   pub fn with_named_environment(self: &Arc<Self>, name: &str) -> Result<Arc<Target>, Diagnostic> {
     match name {
       "react-server" => self.react_server().ok_or_else(|| Diagnostic {
@@ -353,9 +378,26 @@ impl Target {
         ],
         ..Diagnostic::from_message("The entry has no React server environment".into())
       }),
-      "react-client" => Ok(self.with_environment(Environment::Browser)),
+      "server" => self.server().ok_or_else(|| Diagnostic {
+        hints: vec![
+          "Set the entry's target's \"context\" to a server environment in package.json, or add one \
+           to its \"environments\""
+            .into(),
+        ],
+        ..Diagnostic::from_message("The entry has no server environment".into())
+      }),
+      "client" | "react-client" => Ok(self.with_environment(Environment::Browser)),
       _ => Ok(self.with_environment(Environment::try_from(name)?)),
     }
+  }
+
+  /// The target of the entry's server code, if it has any.
+  pub fn server(self: &Arc<Self>) -> Option<Arc<Target>> {
+    if self.environment.is_server() {
+      return Some(self.clone());
+    }
+    let config = self.entry_targets.as_ref()?.server()?;
+    Some(self.with_environment(config.environment))
   }
 
   /// The target of the entry's React server code, if it has any.
@@ -373,9 +415,16 @@ impl Target {
     is_react_server(self.environment, &self.conditions)
   }
 
-  /// Whether this is a target for the client code of an app with a React server, which runs in
-  /// browsers and is rendered by the server too. Workers and worklets aren't rendered. Neither are
-  /// static resources (see [`Self::for_static`]), which don't know their entry.
+  /// Whether this is a target for browser code that the entry's server runs too, to render it: when
+  /// the browser environment is configured as `isomorphic`, or the entry has a React server. Not for
+  /// workers and worklets, nor static resources (see [`Self::for_static`]), which don't know their
+  /// entry.
+  pub fn is_isomorphic(&self) -> bool {
+    self.flags.contains(EnvironmentFlags::ISOMORPHIC)
+  }
+
+  /// Whether this is a target for the client code of an app with a React server. It's always
+  /// isomorphic.
   pub fn is_react_client(&self) -> bool {
     self.environment == Environment::Browser
       && self
@@ -391,9 +440,9 @@ impl Target {
 
   /// Whether code built for this target can run in `host`'s runtime, so that code in `host` can
   /// load and run it directly: if its environment does (see [`Environment::runs_in`]), or it's
-  /// React client code, which servers run too, to render it.
+  /// browser code that servers run too (see [`Self::is_isomorphic`]).
   pub fn runs_in(&self, host: Environment) -> bool {
-    self.environment.runs_in(host) || (Environment::Node.runs_in(host) && self.is_react_client())
+    self.environment.runs_in(host) || (Environment::Node.runs_in(host) && self.is_isomorphic())
   }
 
   /// Whether code with this target can use `feature`. Only browsers' support is known: elsewhere,
@@ -893,6 +942,9 @@ bitflags! {
     const SHOULD_SCOPE_HOIST = 1 << 2;
     /// Whether to use the .mjs or .cjs extensions.
     const MODULE_TYPE_EXTENSION = 1 << 3;
+    /// Whether browser code also runs on the entry's server, e.g. to render it to HTML (see
+    /// [`Target::is_isomorphic`]).
+    const ISOMORPHIC = 1 << 4;
   }
 }
 
@@ -1180,6 +1232,7 @@ mod tests {
       assert!(server.is_react_server() && !server.is_react_client());
       let client = server.with_named_environment("react-client").unwrap();
       assert!(client.is_react_client() && !client.is_react_server());
+      assert!(client.is_isomorphic() && !server.is_isomorphic());
       assert_eq!(client.environment, Browser);
       assert!(client.conditions.is_empty());
       // Servers render client code, but not the workers it starts.
@@ -1209,6 +1262,33 @@ mod tests {
     let client = entry_target(Browser, vec![config]);
     assert!(client.is_react_client());
     assert_eq!(client.react_server().unwrap().environment, Node);
+  }
+
+  #[test]
+  fn isomorphic_browser_code_runs_on_the_server() {
+    use Environment::*;
+    let browser = TargetConfig {
+      environment: Browser,
+      flags: EnvironmentFlags::ISOMORPHIC,
+      ..Default::default()
+    };
+    let server = entry_target(Deno, vec![browser]);
+    let client = server.with_named_environment("client").unwrap();
+    assert!(client.is_isomorphic() && !client.is_react());
+    assert!(client.runs_in(Deno) && client.runs_in(Node));
+    assert_eq!(client.with_named_environment("server").unwrap(), server);
+    // What it starts or loads doesn't.
+    assert!(!client.with_environment(WebWorker).is_isomorphic());
+    assert!(!client.with_environment(ElectronRenderer).is_isomorphic());
+    assert!(!client.for_static().is_isomorphic());
+
+    // The browser environment isn't unless it's configured to be.
+    let client = entry_target(Node, vec![])
+      .with_named_environment("client")
+      .unwrap();
+    assert!(!client.is_isomorphic() && !client.runs_in(Node));
+    let page = entry_target(Browser, vec![]);
+    assert!(page.with_named_environment("server").is_err());
   }
 
   #[test]

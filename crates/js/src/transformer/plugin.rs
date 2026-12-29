@@ -222,7 +222,7 @@ impl Transformer for JsTransformer {
       && res
         .dependencies
         .iter()
-        .any(|dep| dep.target.is_react_client())
+        .any(|dep| dep.target.is_isomorphic())
     {
       asset.flags.remove(AssetFlags::IS_BUNDLE_SPLITTABLE);
     }
@@ -627,6 +627,18 @@ fn config(
     }
   }
 
+  // Server code reads its environment when it runs, except for NODE_ENV. An explicit config can inline more.
+  let inlined_server_env = asset.target.environment.is_node().then(|| {
+    let mut inlined = match &transformer.inline_environment {
+      Some(_) => env.clone(),
+      None => HashMap::new(),
+    };
+    if let Some(node_env) = options.env.get("NODE_ENV") {
+      inlined.insert("NODE_ENV".into(), node_env.as_str().into());
+    }
+    inlined
+  });
+
   Ok(Config {
     filename: asset.loc.url.to_file_path()?,
     url: asset.loc.url.clone(),
@@ -639,6 +651,7 @@ fn config(
       asset.ty.clone()
     },
     env,
+    inlined_server_env,
     inline_fs,
     jsx_pragma: jsx_pragma.map(|s| s.to_string()),
     jsx_pragma_frag: jsx_pragma_frag.map(|s| s.to_string()),

@@ -504,6 +504,8 @@ impl<'a> DependencyCollector<'a> {
   ) -> ast::Expr {
     // If not a library, replace with a require call pointing to a runtime that will resolve the url dynamically.
     if !self.config.standalone {
+      // Links generated for `__parcel_url_dep__`, e.g. in MDX, are optional.
+      let is_file_url = kind == DependencyKind::Url && !optional;
       let placeholder = self.add_dependency(
         specifier.clone(),
         span,
@@ -513,6 +515,9 @@ impl<'a> DependencyCollector<'a> {
         source_type,
         needs_stable_name,
       );
+      if is_file_url && let Some(dependency) = self.items.last_mut() {
+        dependency.flags |= DependencyFlags::FILE_URL;
+      }
       // Resolution drops the fragment, e.g. `#icon` in `sprite.svg#icon`, and sometimes the
       // query, so append them to the bundle's URL.
       let fragment = self
@@ -2800,7 +2805,7 @@ document.body.appendChild(img);
       DependencyKind::Url,
       "hero.jpg",
       Some(&hash),
-      DependencyFlags::empty(),
+      DependencyFlags::FILE_URL,
     );
   }
 

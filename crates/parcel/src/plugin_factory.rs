@@ -240,6 +240,10 @@ impl PluginFactory for DefaultPluginFactory {
     if specifier == "@parcel/config-default" {
       return ParcelConfig::from_json(PathId::root(), include_bytes!("default-config.json"), self);
     }
+    // The default config, with support for React Server Components.
+    if specifier == "@parcel/config-rsc" {
+      return ParcelConfig::from_json(PathId::root(), include_bytes!("rsc-config.json"), self);
+    }
 
     if let Ok((Specifier::Package(module, _), _)) =
       Specifier::parse(specifier, SpecifierType::Esm, self.resolver.flags)

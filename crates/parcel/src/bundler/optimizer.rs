@@ -601,7 +601,7 @@ pub(super) fn optimize(
   let initial_requests: usize = initial_state.requests.iter().sum();
 
   let mut search = Search::new(&model, initial, initial_state);
-  search.track_client_references(graph);
+  search.track_client_imports(graph);
   let (mut chosen, result) = search.run();
   if !result.within_limits() {
     options.reporters.log(LogLevel::Warn, &format!(
@@ -869,12 +869,13 @@ impl<'m, 'a> Search<'m, 'a> {
     }
   }
 
-  /// A shared server module emits one file list per client reference. All
-  /// routes loading it need a common copy of each synchronous dependency.
-  /// Walk all references in a server bundle together, reusing its consumer
+  /// Server code that imports client code may contain one list of the files it
+  /// needs, e.g. for a React client reference. All routes loading that server
+  /// code need a common copy of each synchronous client dependency.
+  /// Walk all client imports in a server bundle together, reusing its consumer
   /// row throughout the search since server placements never change.
-  fn track_client_references(&mut self, graph: &AssetGraph) {
-    use parcel_js::bundling::{client_dependencies, is_client_component};
+  fn track_client_imports(&mut self, graph: &AssetGraph) {
+    use parcel_js::bundling::client_dependencies;
 
     let mut stack = Vec::new();
     let mut seen = FixedBitSet::new();
@@ -892,7 +893,7 @@ impl<'m, 'a> Search<'m, 'a> {
           if dep.priority == Priority::Sync
             && dep.specifier_type != SpecifierType::Url
             && dep.bundle_behavior == BundleBehavior::None
-            && is_client_component(graph.asset(target))
+            && !graph.asset(target).target.environment.is_server()
           {
             stack.push(target);
           }

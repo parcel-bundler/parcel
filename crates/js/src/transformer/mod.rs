@@ -101,6 +101,8 @@ pub struct Config {
   pub target: Arc<Target>,
   pub asset_type: AssetType,
   pub env: HashMap<JsWord, JsWord>,
+  /// The variables to replace in `process.env` in server code, which reads the others at runtime.
+  pub inlined_server_env: Option<HashMap<JsWord, JsWord>>,
   pub inline_fs: bool,
   pub jsx_pragma: Option<String>,
   pub jsx_pragma_frag: Option<String>,
@@ -214,7 +216,7 @@ impl Config {
   }
 
   fn replace_env(&self) -> bool {
-    !self.is_node() || self.target.is_react_server()
+    !self.is_node()
   }
 
   fn is_jsx(&self) -> bool {
@@ -244,11 +246,11 @@ fn directive_target(target: &Arc<Target>, directives: &[JsWord]) -> Option<Arc<T
   }
 
   let has_directive = |directive: &str| directives.iter().any(|d| d == directive);
-  if target.is_react_server() {
+  if target.environment.is_server() {
     (has_directive("use client") || has_directive("use client-entry"))
       .then(|| target.with_environment(Environment::Browser))
-  } else if target.is_react_client() && has_directive("use server") {
-    target.react_server()
+  } else if target.environment.is_browser() && has_directive("use server") {
+    target.server()
   } else {
     None
   }
@@ -695,6 +697,7 @@ pub fn transform_to_ast(
             Optional::new(
               EnvReplacer {
                 replace_env: config.replace_env(),
+                inlined_env: config.inlined_server_env.as_ref(),
                 import_meta_env: Some(ImportMetaEnv {
                   mode: if config.is_development {
                     "development"
@@ -804,19 +807,8 @@ pub fn transform_to_ast(
             is_module,
           );
           // Imports only unrequested exports use aren't needed, since tree shaking removes those
-          // exports' functions. Libraries keep every function. Directives only matter in React
-          // environments, where they become client and server references whose exports are looked
-          // up by name at runtime.
-          if config.minify()
-            && !config.is_library()
-            && !(config.target.is_react()
-              && result.directives.iter().any(|directive| {
-                matches!(
-                  directive.as_str(),
-                  "use client" | "use server" | "use client-entry" | "use server-entry"
-                )
-              }))
-          {
+          // exports' functions. Libraries keep every function.
+          if config.minify() && !config.is_library() {
             let default_export = declare_default_export(&mut module);
             collect.find_owned(&module, default_export, &comments);
           }

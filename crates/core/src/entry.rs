@@ -291,6 +291,9 @@ pub struct TargetOptions {
   /// (server or browser), the entry's.
   pub conditions: Option<Conditions>,
   pub is_library: bool,
+  /// Whether the entry's server runs this browser code too, e.g. to render it to HTML (see
+  /// [`Target::is_isomorphic`]). Always so for an entry with a React server.
+  pub is_isomorphic: bool,
   /// The targets of other environments the entry's code switches to, e.g. the browser target of a
   /// server entry's client components. What they leave unset is that of the target derived from
   /// the entry's (see [`Target::with_environment`]), not filled in as for an entry. They can't set
@@ -353,6 +356,8 @@ fn resolve_target_in(
     matches!(path.extension(), Some("mjs" | "cjs")),
   );
   flags.set(EnvironmentFlags::IS_LIBRARY, options.is_library);
+  check_isomorphic(options.environment, options.is_isomorphic)?;
+  flags.set(EnvironmentFlags::ISOMORPHIC, options.is_isomorphic);
 
   let entry = TargetConfig {
     environment: options.environment,
@@ -395,9 +400,31 @@ fn with_environments(
         path.to_path_buf()
       )));
     }
+    check_isomorphic(environment, other.is_isomorphic)?;
     others.push(configure(entry.derive(environment), other));
   }
   Ok(EntryTargets::new(entry, others).entry_target())
+}
+
+/// Only code for browser windows can be isomorphic.
+fn check_isomorphic(environment: Environment, is_isomorphic: bool) -> Result<(), Diagnostic> {
+  if is_isomorphic && environment != Environment::Browser {
+    return Err(Diagnostic::from_message(format!(
+      "Only a target's browser environment can be `isomorphic`, not {environment}"
+    )));
+  }
+  Ok(())
+}
+
+/// The `isomorphic` option of a package.json target.
+fn package_isomorphic(isomorphic: Option<&Value>) -> Result<bool, Diagnostic> {
+  match isomorphic {
+    None => Ok(false),
+    Some(Value::Bool(isomorphic)) => Ok(*isomorphic),
+    Some(_) => Err(Diagnostic::from_message(
+      "A package.json target's \"isomorphic\" must be a boolean".into(),
+    )),
+  }
 }
 
 /// The `conditions` option of a package.json target.
@@ -476,6 +503,7 @@ fn package_environments(
         should_optimize: matches!(options.get("optimize"), Some(Value::Bool(false)))
           .then_some(false),
         defines: package_defines(options.get("defines"))?,
+        is_isomorphic: package_isomorphic(options.get("isomorphic"))?,
         ..Default::default()
       })
     })
@@ -545,6 +573,9 @@ fn configure(mut target: TargetConfig, options: TargetOptions) -> TargetConfig {
   }
   if let Some(conditions) = options.conditions {
     target.conditions = conditions;
+  }
+  if options.is_isomorphic {
+    target.flags.insert(EnvironmentFlags::ISOMORPHIC);
   }
   target
 }
@@ -740,6 +771,7 @@ impl EntryCollector {
           )
           .then_some(false),
           defines: package_defines(target.and_then(|t| t.get("defines")))?,
+          is_isomorphic: package_isomorphic(target.and_then(|t| t.get("isomorphic")))?,
           environments: package_environments(
             pkg,
             pkg_dir,
@@ -2871,6 +2903,10 @@ mod tests {
       // A React server on Node is configured by the entry's own conditions.
       r#"{"targets": {"server": {"context": "node", "environments": {"react-server": {}}}}}"#,
       r#"{"targets": {"server": {"context": "node", "environments": {"browser": true}}}}"#,
+      // Only browser windows' code can run on the server too.
+      r#"{"targets": {"server": {"context": "node", "isomorphic": true}}}"#,
+      r#"{"targets": {"server": {"context": "node", "environments": {"web-worker": {"isomorphic": true}}}}}"#,
+      r#"{"targets": {"server": {"context": "node", "environments": {"browser": {"isomorphic": "yes"}}}}}"#,
     ] {
       assert!(entries(pkg).is_err(), "{pkg} should be rejected");
     }

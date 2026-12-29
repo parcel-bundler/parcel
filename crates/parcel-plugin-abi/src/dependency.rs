@@ -184,7 +184,7 @@ assert_flag_values! {
     SIDE_EFFECTS => PARCEL_DEP_SIDE_EFFECTS,
     MACRO => PARCEL_DEP_MACRO,
   }
-  ignored = [REACT_LAZY, FORCE_BUNDLE];
+  ignored = [REACT_LAZY, FORCE_BUNDLE, FILE_URL];
 }
 
 assert_flag_values! {
@@ -323,7 +323,7 @@ impl DependencyOptions {
         .ok()?
         .into(),
       import_type: ImportType::try_from(options.import_type).ok()?.into(),
-      flags: CoreDependencyFlags::from_bits_truncate((options.flags & 0xff) as u8),
+      flags: CoreDependencyFlags::from_bits_truncate(options.flags & 0xff),
       target,
       loc: None,
       placeholder: None,

@@ -316,6 +316,7 @@ impl TargetOptions {
         false => None,
       },
       conditions,
+      is_isomorphic: false,
       environments,
     })
   }

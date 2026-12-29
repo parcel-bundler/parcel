@@ -6,7 +6,7 @@
     {
       "assets": ["index.jsx"],
       "context": "node",
-      "contains": ["module.bundle.resolve(\"actions-", "registerServerActions"],
+      "contains": ["new URL(\"./\"+(module.bundle.i[\"actions-", "registerServerActions"],
       "notContains": ["$register("]
     },
     {"assets": ["actions.js"], "context": "node"},

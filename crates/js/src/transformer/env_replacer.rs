@@ -30,6 +30,8 @@ pub struct ImportMetaEnv {
 /// Replaces process.env and import.meta.env usage with the literal strings for values referenced.
 pub struct EnvReplacer<'a> {
   pub replace_env: bool,
+  /// Variables to replace where code reads `process.env.NAME`, even if `replace_env` is off.
+  pub inlined_env: Option<&'a HashMap<JsWord, JsWord>>,
   /// Replaces `import.meta.env`, when set. Unlike `process.env`, it doesn't exist at runtime, so
   /// it's replaced in every environment, and a variable that isn't defined is `undefined`.
   pub import_meta_env: Option<ImportMetaEnv>,
@@ -84,6 +86,15 @@ impl<'a> VisitMut for EnvReplacer<'a> {
       }
 
       if !self.replace_env {
+        if let Some(inlined) = self.inlined_env
+          && let Expr::Member(obj) = &*member.obj
+          && match_member_expr(obj, vec!["process", "env"], self.unresolved_mark)
+          && let Some((name, _)) = match_property_name(member)
+          && let Some(value) = inlined.get(&name)
+        {
+          *node = Expr::Lit(Lit::Str(value.clone().into()));
+          return;
+        }
         node.visit_mut_children_with(self);
         return;
       }
@@ -433,6 +444,7 @@ mod test {
   ) -> EnvReplacer<'a> {
     EnvReplacer {
       replace_env: true,
+      inlined_env: None,
       import_meta_env: None,
       is_browser: true,
       env,
@@ -545,6 +557,7 @@ const { package, IS_TEST: isTest2, ...other } = process.env;
 "#,
       |run_test_context: RunTestContext| EnvReplacer {
         replace_env: false,
+        inlined_env: None,
         import_meta_env: None,
         is_browser: true,
         env: &env,
@@ -564,6 +577,34 @@ console.log(false);
 const isTest = process.env.IS_TEST === "true";
 const { package, IS_TEST: isTest2, ...other } = process.env;
 "#,
+    );
+  }
+
+  #[test]
+  fn test_inlined_env() {
+    let env = HashMap::from([("NODE_ENV".into(), "production".into())]);
+    let mut used_env = HashSet::new();
+    let mut diagnostics = Vec::new();
+
+    let RunVisitResult { output_code, .. } = run_visit(
+      r#"
+if (process.env.NODE_ENV !== 'production') dev(process.env['NODE_ENV']);
+console.log(process.env.PORT);
+process.env.NODE_ENV = 'test';
+"#,
+      |run_test_context: RunTestContext| EnvReplacer {
+        replace_env: false,
+        inlined_env: Some(&env),
+        ..make_env_replacer(run_test_context, &env, &mut used_env, &mut diagnostics)
+      },
+    );
+
+    assert_eq!(
+      output_code,
+      r#"if ("production" !== 'production') dev("production");
+console.log(process.env.PORT);
+process.env.NODE_ENV = 'test';
+"#
     );
   }
 

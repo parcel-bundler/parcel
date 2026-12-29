@@ -147,6 +147,7 @@ assert_flag_values! {
     SHOULD_SCOPE_HOIST => PARCEL_ENV_FLAG_SHOULD_SCOPE_HOIST,
     MODULE_TYPE_EXTENSION => PARCEL_ENV_FLAG_MODULE_TYPE_EXTENSION,
   }
+  ignored = [ISOMORPHIC];
 }
 
 // Engines (target, read-only)

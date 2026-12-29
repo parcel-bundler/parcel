@@ -306,6 +306,17 @@ impl JsContent {
       false,
     )?;
 
+    // Hot updates may add the first one.
+    let has_file_urls = (options.hmr.is_some() && dependencies::has_file_urls(&bundle.target))
+      || synthetic_assets.iter().any(|asset| {
+        matches!(
+          asset,
+          SyntheticAsset::Bundle {
+            kind: BundleShim::FileUrl,
+            ..
+          }
+        )
+      });
     let mut first = !write_modules(&mut printer, modules)?;
     for synthetic_asset in synthetic_assets {
       if bundle.target.output_format == OutputFormat::Esmodule
@@ -365,6 +376,7 @@ impl JsContent {
       setup_modules,
       &externals,
       &sync_bundles,
+      has_file_urls,
       &options.project_root,
       should_optimize,
       options,
@@ -1156,20 +1168,6 @@ fn write_modules(
   Ok(!first)
 }
 
-/// Server runtimes and Electron's main process resolve bundle URLs on disk relative to the runtime.
-/// React servers render them into pages instead.
-fn uses_file_urls(bundle: &Bundle) -> bool {
-  !bundle.target.is_react_server()
-    && matches!(
-      bundle.target.environment,
-      Environment::Node
-        | Environment::ElectronMain
-        | Environment::Bun
-        | Environment::Deno
-        | Environment::Workerd
-    )
-}
-
 fn write_runtime_globals(
   printer: &mut Printer,
   bundle_graph: &BundleGraph,
@@ -1177,6 +1175,7 @@ fn write_runtime_globals(
   setup_modules: &[Arc<GeneratedModule>],
   externals: &IndexSet<String>,
   sync_bundles: &IndexSet<u32>,
+  has_file_urls: bool,
   project_root: &PathId,
   should_optimize: bool,
   options: &ParcelOptions,
@@ -1254,13 +1253,10 @@ fn write_runtime_globals(
     )?;
   }
 
-  if has_runtime {
-    // In Node, URLs to other bundles (e.g. `new URL('./file.txt', import.meta.url)`) refer to their
-    // files rather than public URLs, so the runtime resolves them against this bundle's file URL.
-    // Any bundle that joins this root's runtime may reference URLs, so roots always set it.
-    let bundle_url = if !uses_file_urls(bundle) {
-      "null"
-    } else if bundle.target.output_format == OutputFormat::Esmodule {
+  // What `new URL('./file.txt', import.meta.url)` resolves against on servers (see
+  // `BundleShim::FileUrl`).
+  if has_file_urls {
+    let bundle_url = if bundle.target.output_format == OutputFormat::Esmodule {
       "import.meta.url"
     } else {
       "module.require('url').pathToFileURL(__filename).href"
@@ -1270,19 +1266,20 @@ fn write_runtime_globals(
       bundle_url,
       true,
     )?;
+  }
 
+  if has_runtime {
     // The runtime reads `module` through this rather than by name, since Bun runs a file that
     // mentions a free `module` as CommonJS, even with `import` statements. Browser bundles that
     // servers render with are ES modules that CommonJS servers require too, though: Node runs those
     // that don't import anything as CommonJS, and the first bundle's runtime is the one that
     // requires built-in modules for all of them.
-    let commonjs_module = if bundle.target.output_format == OutputFormat::Esmodule
-      && !bundle.target.is_react_client()
-    {
-      "undefined"
-    } else {
-      "typeof module==='undefined'?undefined:module"
-    };
+    let commonjs_module =
+      if bundle.target.output_format == OutputFormat::Esmodule && !bundle.target.is_isomorphic() {
+        "undefined"
+      } else {
+        "typeof module==='undefined'?undefined:module"
+      };
     printer.write_var(
       runtime_name(should_optimize, "commonjsModule", RUNTIME_COMMONJS_MODULE),
       commonjs_module,

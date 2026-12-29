@@ -716,7 +716,7 @@ impl<'a> BundleGraph<'a> {
     self.referenced_bundles(bundle_index).filter(|&index| {
       let bundle = &self.bundles[index];
       bundle.ty == AssetType::Js
-        && bundle.target.is_react_client()
+        && bundle.target.is_isomorphic()
         && bundle.bundle_behavior != BundleBehavior::Inline
     })
   }
