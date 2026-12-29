@@ -1,0 +1,27 @@
+{
+  "description": "splits modules containing import()",
+  "input": "index.js",
+  "options": {"mode": "production", "config": ".parcelrc"},
+  "bundles": [
+    {
+      "assets": ["index.js", "log.js", "route.js"],
+      "contains": ["ready"],
+      "notContains": ["component only", "left only", "right only"]
+    },
+    {"assets": ["ready.js"]},
+    {"assets": ["route-component.js", "route.js"], "contains": ["component only"], "notContains": ["left only", "right only"]},
+    {"assets": ["left.js", "route.js"], "contains": ["left only"], "notContains": ["component only", "right only"]},
+    {"assets": ["right.js", "route.js"], "contains": ["right only"], "notContains": ["component only", "left only"]},
+    {"assets": ["ignored.js", "route.js"], "contains": ["loadJS", "ignored result"], "notContains": ["left only", "right only"]},
+    {"assets": ["lazy-both.js"]},
+    {"assets": ["lazy-shared.js"]},
+    {"assets": ["lazy-left.js"]},
+    {"assets": ["lazy-right.js"]}
+  ],
+  "output": [
+    ["component only", "function"],
+    ["ignored result", "left only", "lazy shared", "lazy left", "lazy a"],
+    ["right only", "lazy shared", "lazy right", "lazy b"],
+    ["route", "loading", "ready"]
+  ]
+}

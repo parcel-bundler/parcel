@@ -21,9 +21,9 @@ use std::{
 use rayon::prelude::*;
 
 use crate::{
-  Asset, AssetIndex, AssetType, BundleBehavior, BundleGraph, BundleGraphDependencyResolution,
-  CodeFrame, Dependency, DependencyResolution, Diagnostic, DiagnosticList, EnvironmentFlags,
-  ImportType, ParcelOptions, SymbolName,
+  Asset, AssetFlags, AssetIndex, AssetType, BundleBehavior, BundleGraph,
+  BundleGraphDependencyResolution, CodeFrame, Dependency, DependencyResolution, Diagnostic,
+  DiagnosticList, EnvironmentFlags, ImportType, ParcelOptions, SymbolName,
 };
 
 /// Decides what importers see for the dependencies it links, and what runs before bundles' entries.
@@ -592,14 +592,22 @@ fn unbundled_requires(table: &LinkTable, bundle_graph: &BundleGraph) -> Vec<Diag
   assets.dedup();
   assets
     .into_iter()
-    .map(|asset| Diagnostic {
-      hints: vec![
-        "Nothing uses the module itself, only modules it re-exports. Import the symbols the dependency requests from the assets they resolve to instead.".into(),
-      ],
-      ..Diagnostic::from_message(format!(
-        "A plugin generated a module that requires '{}', which isn't in any bundle",
-        bundle_graph.asset_graph.asset(asset).loc.url
-      ))
+    .map(|asset| {
+      let asset = bundle_graph.asset_graph.asset(asset);
+      let reason = if asset.flags.contains(AssetFlags::SPLIT) {
+        "The module was split by its exports."
+      } else {
+        "Nothing uses the module itself, only modules it re-exports."
+      };
+      Diagnostic {
+        hints: vec![format!(
+          "{reason} Import the symbols the dependency requests from the assets they resolve to instead."
+        )],
+        ..Diagnostic::from_message(format!(
+          "A plugin generated a module that requires '{}', which isn't in any bundle",
+          asset.loc.url
+        ))
+      }
     })
     .collect()
 }

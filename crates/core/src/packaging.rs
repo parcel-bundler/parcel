@@ -64,8 +64,8 @@ fn inline_bundle_cache() -> InlineBundleCache {
 
 /// The previous build's output for a bundle, keyed by its template dist path.
 pub(crate) struct PrevBundle {
-  /// The bundle's assets, sorted.
-  pub assets: Vec<AssetIndex>,
+  /// The bundle's assets, sorted, if their indices are comparable across builds.
+  pub assets: Option<Vec<AssetIndex>>,
   /// The path the bundle was written to.
   pub final_path: PathId,
   /// The hash of the content that named the bundle, if it was named by its own content.

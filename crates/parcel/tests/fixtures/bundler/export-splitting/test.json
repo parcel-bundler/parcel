@@ -1,0 +1,24 @@
+{
+  "description": "Place independent route functions and their imports with their consumers",
+  "input": "index.js",
+  "options": {"mode": "production", "config": ".parcelrc"},
+  "bundles": [
+    {"assets": ["index.js"]},
+    {
+      "assets": ["client.js", "helpers.js", "route.js"],
+      "contains": ["client view", "client helper"],
+      "notContains": ["dead export", "server action", "server helper", "database access"]
+    },
+    {
+      "assets": ["database.js", "helpers.js", "route.js", "server.js"],
+      "contains": ["server action", "server helper", "database access"],
+      "notContains": ["dead export", "client view", "client helper"]
+    },
+    {
+      "assets": ["exports.js", "route.js"],
+      "contains": ["shared identity"],
+      "notContains": ["dead export", "client view", "server action"]
+    }
+  ],
+  "output": ["client view client helper", "server action server helper database access", true]
+}

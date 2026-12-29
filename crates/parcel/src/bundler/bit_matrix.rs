@@ -267,7 +267,7 @@ impl<I: Iterator<Item = Block>> Iterator for Ones<I> {
   }
 }
 
-/// A fixed-size matrix of bits stored row-major in one allocation. Rows are
+/// A matrix of bits stored row-major in one allocation. Rows are
 /// padded to whole blocks; the padding bits stay zero.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct BitMatrix {
@@ -287,6 +287,19 @@ impl BitMatrix {
       columns,
       stride,
     }
+  }
+
+  pub fn push_row(&mut self, row: &BitRow) -> usize {
+    debug_assert_eq!(self.stride, row.blocks().len());
+    self.blocks.extend_from_slice(row.blocks());
+    self.rows += 1;
+    self.rows - 1
+  }
+
+  pub fn push_empty_row(&mut self) -> usize {
+    self.blocks.resize(self.blocks.len() + self.stride, 0);
+    self.rows += 1;
+    self.rows - 1
   }
 
   pub fn rows(&self) -> usize {

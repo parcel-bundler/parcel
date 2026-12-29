@@ -27,7 +27,8 @@ use std::{
   sync::Arc,
 };
 
-use collect::{Collect, import_namespace};
+pub use collect::DeclarationGraph;
+use collect::{Collect, declare_default_export, import_namespace};
 use define_replacer::DefineReplacer;
 pub use dependency_collector::{DependencyKind, dependency_collector};
 use env_replacer::*;
@@ -298,6 +299,7 @@ pub struct TransformAstResult {
   pub dependencies: Vec<Dependency>,
   /// The symbols the module imports and exports, referring to `dependencies` by index.
   pub symbols: AssetSymbols,
+  pub(crate) declaration_graph: Option<Box<DeclarationGraph>>,
   /// How the module exports its symbols, if they could be statically analyzed.
   pub flags: AssetFlags,
   /// The index of the dependency on the React Server Components runtime, if any.
@@ -778,7 +780,7 @@ pub fn transform_to_ast(
 
           // Collect dependencies
           let ignore_mark = Mark::fresh(Mark::root());
-          let module = dependency_collector(
+          let mut module = dependency_collector(
             module,
             source_map.clone(),
             &mut result.dependencies,
@@ -808,7 +810,7 @@ pub fn transform_to_ast(
           // exports' functions. Libraries keep every function. Directives only matter in React
           // environments, where they become client and server references whose exports are looked
           // up by name at runtime.
-          collect.find_import_owners = config.minify()
+          if config.minify()
             && !config.is_library()
             && !(matches!(
               config.environment(),
@@ -818,7 +820,11 @@ pub fn transform_to_ast(
                 directive.as_str(),
                 "use client" | "use server" | "use client-entry" | "use server-entry"
               )
-            }));
+            }))
+          {
+            let default_export = declare_default_export(&mut module);
+            collect.find_owned(&module, default_export, &comments);
+          }
           module.visit_with(&mut collect);
           if let Some(bailouts) = &collect.bailouts {
             result.bailouts.extend(
@@ -837,7 +843,6 @@ pub fn transform_to_ast(
 
           let mut used_esm_helpers = EsmHelpers::empty();
           let mut converted_esm = false;
-          let mut module = module;
           if !config.is_library() || !config.is_esm_output() {
             let (helpers, prologue_len, is_esm) = esm2cjs(&mut module, unresolved_mark, versions);
             used_esm_helpers = helpers;
@@ -911,8 +916,12 @@ pub fn transform_to_ast(
             result.dependencies.push(dependency);
           }
 
-          (result.symbols, result.flags) =
-            asset_symbols(collect, &result.dependencies, &runtime_dependencies);
+          (result.symbols, result.flags, result.declaration_graph) = asset_symbols(
+            collect,
+            &result.dependencies,
+            &runtime_dependencies,
+            &module.body[result.esm_prologue_len..],
+          );
 
           result.ast.program = module;
           result.ast.comments = comments;
@@ -961,8 +970,9 @@ fn asset_symbols(
   collect: Collect,
   dependencies: &[Dependency],
   runtime_dependencies: &[u32],
-) -> (AssetSymbols, AssetFlags) {
-  let (mut symbols, flags) = if collect.is_static() {
+  body: &[ModuleItem],
+) -> (AssetSymbols, AssetFlags, Option<Box<DeclarationGraph>>) {
+  let (mut symbols, flags, graph) = if collect.is_static() {
     let flags = collect.asset_flags();
     let indices: HashMap<&str, u32> = dependencies
       .iter()
@@ -972,10 +982,8 @@ fn asset_symbols(
         (key, index as u32)
       })
       .collect();
-    (
-      collect.into_symbols(|source| indices[source.as_str()]),
-      flags,
-    )
+    let (symbols, graph) = collect.into_symbols_and_graph(|source| indices[source.as_str()], body);
+    (symbols, flags, graph)
   } else {
     // Could not statically analyze symbols. Assume everything is imported.
     let mut symbols = AssetSymbols::default();
@@ -987,7 +995,7 @@ fn asset_symbols(
         import_namespace(&mut symbols, index as u32);
       }
     }
-    (symbols, AssetFlags::empty())
+    (symbols, AssetFlags::empty(), None)
   };
 
   for &dep_index in runtime_dependencies {
@@ -996,7 +1004,7 @@ fn asset_symbols(
   symbols.imports.sort_by_key(|symbol| symbol.dep_index);
   symbols.indirect.sort_by_key(|symbol| symbol.dep_index);
   symbols.star.sort_by_key(|symbol| symbol.dep_index);
-  (symbols, flags)
+  (symbols, flags, graph)
 }
 
 pub type ParseResult<T> = Result<T, Vec<Error>>;

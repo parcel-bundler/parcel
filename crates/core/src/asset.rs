@@ -439,6 +439,13 @@ bitflags! {
     /// Importers get symbols the module re-exports from it, rather than from where they're declared,
     /// because it does more than re-export them, e.g. a "use server" module makes them actions.
     const KEEPS_REEXPORTS = 1 << 15;
+    /// The bundler replaced this module with independent parts. Its original dependency
+    /// edges still describe the source graph, but only resolved symbols load code.
+    const SPLIT = 1 << 16;
+    /// Some imports resolve to synthetic parts with no source dependency of their own.
+    const HAS_SPLIT_IMPORTS = 1 << 17;
+    /// An acyclic part of a split module, with immutable export bindings.
+    const SPLIT_PART = 1 << 18;
   }
 }
 
