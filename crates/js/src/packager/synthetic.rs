@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use indexmap::IndexMap;
+use indexmap::{IndexMap, IndexSet};
 use parcel_core::*;
 use parcel_css::resolve_css_module_export;
 
@@ -19,7 +19,11 @@ pub enum SyntheticAsset {
   InternalizedInterop(AssetIndex),
   /// A linked module: one a dependency was linked to, or one that runs before the bundle's
   /// entries (see `LinkTable`).
-  Link(LinkKey),
+  Link {
+    key: LinkKey,
+    /// Whether the importer may read the `__esModule` flag of the exports it's given.
+    interop_flag: bool,
+  },
   /// The module evaluator for modules with top-level await (see `tla-runtime.js`), shared by every
   /// bundle through the require cache. Included by bundles that start evaluating one.
   AsyncEvaluator,
@@ -30,13 +34,17 @@ pub enum SyntheticAsset {
 /// How the async module evaluator runs a synthetic module that requires an async module synchronously
 /// (see `tla-runtime.js`).
 ///
-/// Such a module is a wrapper: its content only needs its imports entered, not evaluated, so all of it
-/// runs before it waits for them, and its importers see its exports as they would a synchronous one's.
+/// Such a module is usually a wrapper: its content only needs its imports entered, not evaluated, so
+/// all of it runs before it waits for them, and its importers see its exports as they would a
+/// synchronous one's. A linked module that imports symbols may read them right away though, so it
+/// waits first, as an ES module would.
 pub(super) struct AsyncRegistration {
   /// Its static imports.
   pub imports: Vec<String>,
   /// Code that makes its imports available before they're entered, e.g. by loading their bundle.
   pub link: String,
+  /// Whether its content runs after its imports are evaluated.
+  pub waits_first: bool,
 }
 
 /// The id of `SyntheticAsset::AsyncEvaluator`. Can't collide with asset ids or package names.
@@ -117,7 +125,7 @@ impl SyntheticAsset {
         "{}_esm",
         SyntheticAsset::Internalized(*asset_index).id(bundle_graph, project_root)
       ),
-      SyntheticAsset::Link(key) => linked_module(bundle_graph, *key).id.clone(),
+      SyntheticAsset::Link { key, .. } => linked_module(bundle_graph, *key).id.clone(),
       SyntheticAsset::AsyncEvaluator => ASYNC_EVALUATOR_ID.into(),
       SyntheticAsset::AsyncEntry(asset_index) => {
         format!("e_{}", bundle_graph.asset_id(*asset_index))
@@ -130,7 +138,7 @@ impl SyntheticAsset {
     bundle_graph: &BundleGraph,
     bundle: &Bundle,
   ) -> Result<Option<AsyncRegistration>, DiagnosticList> {
-    let SyntheticAsset::Link(key) = self else {
+    let SyntheticAsset::Link { key, .. } = self else {
       return Ok(None);
     };
     // A linked module that requires async modules synchronously is entered by the evaluator, after
@@ -146,7 +154,11 @@ impl SyntheticAsset {
     }
     let mut link = String::new();
     write_node_requires(&mut link, module, bundle_graph, bundle, true)?;
-    Ok(Some(AsyncRegistration { imports, link }))
+    Ok(Some(AsyncRegistration {
+      imports,
+      link,
+      waits_first: !symbol_imports(module).is_empty(),
+    }))
   }
 
   pub fn dependencies<'a>(
@@ -175,9 +187,9 @@ impl SyntheticAsset {
       }
       // The HMR runtime finds a module's importers through these, so it can bubble updates to the
       // modules that imported an original through this one.
-      SyntheticAsset::Link(key) => {
+      SyntheticAsset::Link { key, .. } => {
         let module = linked_module(bundle_graph, *key);
-        for asset in module.code.required_assets() {
+        for asset in module.required_assets() {
           let id = bundle_graph.asset_id(asset);
           dependencies.insert(id.to_owned(), Resolution::Asset(id.into()));
         }
@@ -308,13 +320,23 @@ impl SyntheticAsset {
           SyntheticAsset::Internalized(*asset_index).id(bundle_graph, project_root)
         )?;
       }
-      SyntheticAsset::Link(key) => {
+      SyntheticAsset::Link { key, interop_flag } => {
         let module = linked_module(bundle_graph, *key);
         // Otherwise the evaluator loads them before the module's code runs.
         if self.async_registration(bundle_graph, bundle)?.is_none() {
           write_node_requires(dest, module, bundle_graph, bundle, false)?;
         }
-        write_generated_code(dest, &module.code, bundle_graph, should_optimize)?;
+        let is_lazy = matches!(key, LinkKey::Dependency { importer, dependency }
+          if bundle_graph.asset_graph.asset(*importer).dependencies[*dependency as usize].priority
+            == Priority::Lazy);
+        write_generated_module(
+          dest,
+          module,
+          bundle_graph,
+          should_optimize,
+          *interop_flag,
+          is_lazy,
+        )?;
       }
       SyntheticAsset::AsyncEvaluator => {
         dest.write_str(if should_optimize {
@@ -437,16 +459,120 @@ fn load_bundle<W: std::fmt::Write>(
   }
 }
 
-/// Writes a linked module's code, with the final names of the bundles it refers to.
+/// The assets a linked module imports symbols from, once each. Not those that code it quotes does,
+/// which runs somewhere else.
+fn symbol_imports(module: &GeneratedModule) -> IndexSet<AssetIndex> {
+  let exports = module.exports.iter().map(|(_, code)| code);
+  std::iter::once(&module.code)
+    .chain(exports)
+    .flat_map(|code| code.parts())
+    .filter_map(|part| match part {
+      CodePart::ImportSymbol { asset, .. } => Some(*asset),
+      _ => None,
+    })
+    .collect()
+}
+
+/// Writes a linked module: imports of the assets it uses symbols from, its code, then its exports.
+fn write_generated_module<W: std::fmt::Write>(
+  dest: &mut W,
+  module: &GeneratedModule,
+  bundle_graph: &BundleGraph,
+  should_optimize: bool,
+  interop_flag: bool,
+  is_lazy: bool,
+) -> Result<(), DiagnosticList> {
+  let imports = symbol_imports(module);
+  let require = runtime_name(should_optimize, "require", RUNTIME_REQUIRE);
+  for (index, asset) in imports.iter().enumerate() {
+    let id = serde_json::to_string(bundle_graph.asset_id(*asset))?;
+    write!(dest, "var $parcel$import{index}={require}({id});\n")?;
+  }
+  if interop_flag {
+    dest.write_str("Object.defineProperty(exports,\"__esModule\",{value:true});\n")?;
+  }
+  write_generated_code(dest, &module.code, bundle_graph, should_optimize, &imports)?;
+  if module.exports.is_empty() {
+    return Ok(());
+  }
+
+  // The code may end with a comment, or without a semicolon.
+  dest.write_str("\n;")?;
+  for (name, code) in &module.exports {
+    let key = serde_json::to_string(name.as_str())?;
+    // Assets it imports from may be in a cycle with the importer, so they're only read once the
+    // export is.
+    let (start, end) = match code.parts() {
+      _ if *name == SymbolName::Namespace => ("module.exports=".into(), ";\n".into()),
+      [CodePart::ImportSymbol { .. }] => (
+        format!("Object.defineProperty(exports,{key},{{enumerable:true,get:()=>"),
+        "});\n".into(),
+      ),
+      parts if (parts.iter()).any(|part| matches!(part, CodePart::ImportSymbol { .. })) => (
+        format!(
+          "Object.defineProperty(exports,{key},{{enumerable:true,configurable:true,get:()=>{{let value="
+        ),
+        format!(
+          ";Object.defineProperty(exports,{key},{{enumerable:true,value}});return value}}}});\n"
+        ),
+      ),
+      _ => (format!("exports[{key}]="), ";\n".to_owned()),
+    };
+    dest.write_str(&start)?;
+    write_generated_code(dest, code, bundle_graph, should_optimize, &imports)?;
+    dest.write_str(&end)?;
+  }
+  if is_lazy {
+    dest.write_str("module.exports=Promise.resolve(module.exports);\n")?;
+  }
+  Ok(())
+}
+
+/// Writes an expression for the export `name` of `asset`, whose exports object is `module`.
+fn write_symbol<W: std::fmt::Write>(
+  dest: &mut W,
+  module: &str,
+  asset: &Asset,
+  name: &SymbolName,
+) -> Result<(), DiagnosticList> {
+  match name {
+    SymbolName::Namespace => dest.write_str(module)?,
+    // The default export of a CommonJS module is its exports, unless it was compiled from ESM.
+    SymbolName::Default if !asset.flags.contains(AssetFlags::IS_ESM) => {
+      write!(dest, "(m=>m&&m.__esModule?m.default:m)({module})")?
+    }
+    // Not a member expression, so calling it doesn't pass the module as `this`.
+    name => write!(
+      dest,
+      "(0,{module}[{}])",
+      serde_json::to_string(name.as_str())?
+    )?,
+  }
+  Ok(())
+}
+
+/// Writes generated code, with the final names of the bundles it refers to. `imports` are assets the
+/// module already required, in variables named by their positions.
 fn write_generated_code<W: std::fmt::Write>(
   dest: &mut W,
   code: &GeneratedCode,
   bundle_graph: &BundleGraph,
   should_optimize: bool,
+  imports: &IndexSet<AssetIndex>,
 ) -> Result<(), DiagnosticList> {
   let require = runtime_name(should_optimize, "require", RUNTIME_REQUIRE);
   for part in code.parts() {
     match part {
+      CodePart::ImportSymbol { asset, name } => {
+        let module = match imports.get_index_of(asset) {
+          Some(index) => format!("$parcel$import{index}"),
+          None => format!(
+            "{require}({})",
+            serde_json::to_string(bundle_graph.asset_id(*asset))?
+          ),
+        };
+        write_symbol(dest, &module, bundle_graph.asset_graph.asset(*asset), name)?;
+      }
       CodePart::Require(asset) => write!(
         dest,
         "{}({})",
@@ -462,7 +588,9 @@ fn write_generated_code<W: std::fmt::Write>(
       }
       CodePart::Quoted(code) => {
         let mut quoted = String::new();
-        write_generated_code(&mut quoted, code, bundle_graph, should_optimize)?;
+        // It runs somewhere else, out of this module's scope.
+        let imports = IndexSet::new();
+        write_generated_code(&mut quoted, code, bundle_graph, should_optimize, &imports)?;
         dest.write_str(&serde_json::to_string(&quoted)?)?;
       }
       CodePart::Text(text) => dest.write_str(text)?,

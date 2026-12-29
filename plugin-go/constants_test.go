@@ -125,6 +125,7 @@ func TestConstantsMatchHeader(t *testing.T) {
 		{"codePartImportMap", "PARCEL_CODE_IMPORT_MAP", parcel.CodePartImportMap},
 		{"codePartQuoteStart", "PARCEL_CODE_QUOTE_START", parcel.CodePartQuoteStart},
 		{"codePartQuoteEnd", "PARCEL_CODE_QUOTE_END", parcel.CodePartQuoteEnd},
+		{"codePartImportSymbol", "PARCEL_CODE_IMPORT_SYMBOL", parcel.CodePartImportSymbol},
 		// DependencyFlags
 		{"DependencyFlagEntry", "PARCEL_DEP_ENTRY", int(parcel.DependencyFlagEntry)},
 		{"DependencyFlagOptional", "PARCEL_DEP_OPTIONAL", int(parcel.DependencyFlagOptional)},

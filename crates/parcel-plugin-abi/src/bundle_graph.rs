@@ -317,6 +317,53 @@ pub extern "C" fn parcel_bundle_graph_get_used_exports(
   true
 }
 
+/// Writes the symbols that the dependency at `dependency_index` of `asset` requests into `buf`, and
+/// the assets that provide them. For each: the name `asset` requests it by, as a `uint32_t` byte
+/// length and UTF-8, then the `uint32_t` index of the asset that provides it, and its name there. If
+/// nothing in the graph provides it, these are `PARCEL_INVALID_ASSET_INDEX` and empty. Integers are
+/// in little-endian byte order.
+///
+/// Symbols come from the asset that declares them, which may be one the dependency's own target
+/// re-exports. There are none if the dependency is only imported for its side effects. If `asset` needs
+/// the whole module, these are all of its used exports, or a single `*` if its exports aren't known,
+/// as for CommonJS modules.
+///
+/// Returns false, writing nothing, for invalid handles or indices.
+pub extern "C" fn parcel_bundle_graph_get_dependency_symbols(
+  buf: *mut Buffer,
+  bundle_graph: BundleGraph,
+  asset: AssetIndex,
+  dependency_index: usize,
+) -> bool {
+  if buf.is_null() || bundle_graph == 0 {
+    return false;
+  }
+  let bundle_graph: &parcel_core::BundleGraph =
+    unsafe { &*(bundle_graph as *const parcel_core::BundleGraph) };
+  let asset_graph = &bundle_graph.asset_graph;
+  if (asset_graph.assets.get(asset as usize))
+    .is_none_or(|asset| dependency_index >= asset.dependencies.len())
+  {
+    return false;
+  }
+  let mut bytes = Vec::new();
+  let write_name = |bytes: &mut Vec<u8>, name: &str| {
+    bytes.extend_from_slice(&(name.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(name.as_bytes());
+  };
+  for (name, resolved) in asset_graph.dependency_symbols(CoreAssetIndex(asset), dependency_index) {
+    write_name(&mut bytes, name.as_str());
+    let index = (resolved.as_ref()).map_or(PARCEL_INVALID_ASSET_INDEX, |(asset, _)| asset.0);
+    bytes.extend_from_slice(&index.to_le_bytes());
+    write_name(
+      &mut bytes,
+      resolved.as_ref().map_or("", |(_, name)| name.as_str()),
+    );
+  }
+  unsafe { write_buffer(buf, bytes, false) };
+  true
+}
+
 /// Writes the indices of the bundles that loading the bundle at index `bundle` loads into `buf`, as
 /// `uint64_t`s in little-endian byte order: `bundle` itself first, then the bundles it references,
 /// transitively, in pre-order. Siblings keep their reference order, which is cascade order for CSS.

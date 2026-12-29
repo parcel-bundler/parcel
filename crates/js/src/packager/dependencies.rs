@@ -69,12 +69,12 @@ pub(crate) fn bundle_dependencies(bundle_graph: &BundleGraph, bundle: &Bundle) -
 
   // Linked modules embed the names of the bundles they refer to.
   for module in bundle_graph.links().for_bundle(bundle.id) {
-    dependencies.extend(module.code.bundle_refs());
+    dependencies.extend(module.bundle_refs());
     dependencies.extend(node_required_bundles(bundle_graph, bundle, module));
   }
   for &asset_index in &bundle.assets {
     for (_, module) in bundle_graph.links().for_asset(asset_index) {
-      dependencies.extend(module.code.bundle_refs());
+      dependencies.extend(module.bundle_refs());
       dependencies.extend(node_required_bundles(bundle_graph, bundle, module));
     }
 
@@ -378,17 +378,27 @@ pub fn asset_dependencies<'a>(
     if (resolved.is_some() || graph_resolution == BundleGraphDependencyResolution::Generated)
       && let Some(module) = bundle_graph.links().get(asset_index, dep_index)
     {
+      let id = module.id.as_str().into();
+      let defines_exports = !module.exports.is_empty()
+        && !(module.exports.iter()).any(|(name, _)| *name == SymbolName::Namespace);
       dependencies.insert(
         (&**placeholder).into(),
-        Resolution::Asset(module.id.as_str().into()),
+        if defines_exports && skips_interop {
+          Resolution::EsmAsset(id)
+        } else {
+          Resolution::Asset(id)
+        },
       );
-      if module.code.evaluates_async() {
+      if module.evaluates_async() {
         additional_assets.insert(SyntheticAsset::AsyncEvaluator);
       }
-      additional_assets.insert(SyntheticAsset::Link(LinkKey::Dependency {
-        importer: asset_index,
-        dependency: dep_index as u32,
-      }));
+      additional_assets.insert(SyntheticAsset::Link {
+        key: LinkKey::Dependency {
+          importer: asset_index,
+          dependency: dep_index as u32,
+        },
+        interop_flag: defines_exports && reads_interop_flag(asset, dep_index, skips_interop),
+      });
       continue;
     }
 
@@ -667,6 +677,29 @@ pub fn asset_dependencies<'a>(
   }
 
   Ok(dependencies)
+}
+
+/// Whether `importer` may read the `__esModule` flag of what a dependency resolves to: through interop
+/// helpers, which its default and namespace imports use, or because it has the exports object.
+fn reads_interop_flag(importer: &Asset, dep_index: usize, skips_interop: bool) -> bool {
+  if !importer.flags.contains(AssetFlags::IS_ESM)
+    || !importer.dependencies[dep_index].is_static_import()
+  {
+    return true;
+  }
+  let symbols = &importer.symbols;
+  let imports = (symbols.imports.iter()).map(|import| (import.dep_index, &import.symbol));
+  let reexports = (symbols.indirect.iter()).map(|export| (export.dep_index, &export.imported));
+  let stars = (symbols.star.iter()).map(|star| (star.dep_index, &SymbolName::Namespace));
+  imports
+    .chain(reexports)
+    .chain(stars)
+    .any(|(index, name)| match name {
+      _ if index as usize != dep_index => false,
+      SymbolName::Namespace => true,
+      SymbolName::Default => !skips_interop,
+      _ => false,
+    })
 }
 
 /// Whether a module's exports have the `__esModule` flag, which modules converted from ESM define,

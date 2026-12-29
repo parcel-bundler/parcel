@@ -92,19 +92,42 @@ public struct BundleGraph: Sendable {
     guard host({ parcel_bundle_graph_get_used_exports(&buffer, raw, asset) }),
       let bytes = host({ takeBytes(&buffer) })
     else { return [] }
-    // Each is its length, then its bytes.
+    var reader = SymbolReader(bytes: bytes)
     var exports: [String] = []
-    var offset = 0
-    while offset + 4 <= bytes.count {
-      let length = bytes.withUnsafeBytes {
-        Int(UInt32(littleEndian: $0.loadUnaligned(fromByteOffset: offset, as: UInt32.self)))
-      }
-      offset += 4
-      guard length <= bytes.count - offset else { break }
-      exports.append(String(decoding: bytes[offset..<offset + length], as: UTF8.self))
-      offset += length
+    while let name = reader.text() {
+      exports.append(name)
     }
     return exports
+  }
+
+  /// The symbols that the dependency at `dependencyIndex` of the asset at `asset`
+  /// requests, and the asset each comes from: those the importer uses, or re-exports for
+  /// something that does. There are none if the dependency is only imported for its side
+  /// effects, for an index out of range, and on a Parcel too old to provide them.
+  ///
+  /// Symbols come from the asset that declares them, which may be one the dependency's
+  /// own target re-exports. If the importer needs the whole module, e.g. for `import()` or
+  /// `import * as ns`, these are all of its used exports, or a single `*` symbol if its
+  /// exports aren't known, as for CommonJS modules.
+  public func symbols(ofDependency dependencyIndex: Int, of asset: AssetIndex)
+    -> [DependencySymbol]
+  {
+    guard dependencyIndex >= 0 else { return [] }
+    var buffer = CParcelABI.Buffer()
+    guard
+      host({
+        parcel_bundle_graph_get_dependency_symbols(&buffer, raw, asset, UInt(dependencyIndex))
+      }),
+      let bytes = host({ takeBytes(&buffer) })
+    else { return [] }
+    var reader = SymbolReader(bytes: bytes)
+    var symbols: [DependencySymbol] = []
+    while let name = reader.text(), let asset = reader.integer(), let exportName = reader.text() {
+      symbols.append(
+        DependencySymbol(
+          name: name, asset: asset == AssetIndex.max ? nil : asset, exportName: exportName))
+    }
+    return symbols
   }
 
   /// What the dependency at `dependencyIndex` of the asset at `asset` resolved to.
@@ -205,6 +228,27 @@ public struct ResolvedDependency: Hashable, Sendable {
   public let asset: AssetIndex
 }
 
+/// Reads names, and the assets they belong to, as Parcel encodes them.
+private struct SymbolReader {
+  let bytes: [UInt8]
+  var offset = 0
+
+  mutating func integer() -> UInt32? {
+    guard offset + 4 <= bytes.count else { return nil }
+    defer { offset += 4 }
+    return bytes.withUnsafeBytes {
+      UInt32(littleEndian: $0.loadUnaligned(fromByteOffset: offset, as: UInt32.self))
+    }
+  }
+
+  /// Text, after its length.
+  mutating func text() -> String? {
+    guard let length = integer().map(Int.init), length <= bytes.count - offset else { return nil }
+    defer { offset += length }
+    return String(decoding: bytes[offset..<offset + length], as: UTF8.self)
+  }
+}
+
 /// What a dependency in a ``BundleGraph`` resolved to.
 ///
 /// Parcel may add cases, so a `switch` over one needs an `@unknown default`.
@@ -228,6 +272,16 @@ public enum DependencyResolution: Hashable, Sendable {
   /// A module its resolver generates (see ``Resolver/generate(_:in:options:)``). There's
   /// no asset.
   case generated
+
+  /// The asset for the file that the dependency's specifier resolved to, if any. The
+  /// symbols the dependency requests may come from other assets, which the file
+  /// re-exports: see ``BundleGraph/symbols(ofDependency:of:)``.
+  public var asset: AssetIndex? {
+    switch self {
+    case .asset(let asset), .bundle(_, let asset), .internalized(let asset): asset
+    case .invalid, .none, .deferred, .external, .excluded, .generated: nil
+    }
+  }
 }
 
 /// Read-only access to an asset in a ``BundleGraph``.

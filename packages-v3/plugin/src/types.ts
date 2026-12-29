@@ -255,7 +255,10 @@ export type BundleBehavior = 'inline' | 'isolated';
  */
 export interface Assets {
   /** The module's bundle, to load with a `<script>`. */
-  readonly scripts: ReadonlyArray<{readonly url: string; readonly type?: 'module'}>;
+  readonly scripts: ReadonlyArray<{
+    readonly url: string;
+    readonly type?: 'module';
+  }>;
   /**
    * The other files it loads, to preload: the scripts its bundle needs, and the images and fonts its
    * stylesheets use. ES module scripts have `type: 'module'`, for `<link rel="modulepreload">`.
@@ -770,7 +773,21 @@ export interface BundleGraph {
    */
   getBundleDependencies(bundle: Bundle): Array<Bundle>;
 
-  /** Returns the asset that the dependency resolved to, if any. */
+  /**
+   * Returns the symbols that the dependency requests, and the asset each comes from: those the
+   * importer uses, or re-exports for something that does. There are none if the module is only
+   * imported for its side effects.
+   *
+   * If the importer needs the whole module, e.g. for `import()` or `import * as ns`, these are all of
+   * its used exports, or a single `*` symbol if its exports aren't known, as for CommonJS modules.
+   */
+  getDependencySymbols(dependency: Dependency): Array<DependencySymbol>;
+
+  /**
+   * Returns the asset for the file that the dependency's specifier resolved to, if any. The symbols
+   * the dependency requests may come from other assets, which the file re-exports. Use
+   * `getDependencySymbols` to find those.
+   */
   getResolvedAsset(dependency: Dependency): Asset | undefined;
 
   /** Returns the bundle that the dependency references, if it resolved to another bundle. */
@@ -1205,12 +1222,36 @@ export type Namer<ConfigType> = {
 };
 
 /**
+ * A symbol that a dependency requests. See `BundleGraph.getDependencySymbols`.
+ * @section linker
+ */
+export type DependencySymbol = {
+  /** The name the importer requests, or `*` for the whole module. */
+  readonly name: string;
+  /** The asset that provides the symbol, or undefined if nothing in the graph does. */
+  readonly asset: Asset | undefined;
+  /** The symbol's name in `asset`'s exports, which differs from `name` if it was renamed. */
+  readonly exportName: string | undefined;
+};
+
+/**
  * A module a linker, or a resolver's `generate` method, generates from the bundle graph.
  * @section linker
  */
 export type GeneratedModule = {
-  /** The module's code, created with the `code` tag. */
-  readonly code: import('./link').GeneratedCode;
+  /**
+   * The module's code, created with the `code` tag. It runs before `exports` are evaluated, e.g. to
+   * define something they share, or may assign its own `exports`.
+   */
+  readonly code?: import('./link').GeneratedCode;
+  /**
+   * An expression for each of the module's exports, created with the `code` tag. An export named `*`
+   * is the whole exports object. These should include every symbol the dependency requests: use
+   * `importSymbol` alone to pass one through. For `import()`, the importer gets a promise for them.
+   *
+   * An expression that uses `importSymbol` is evaluated when the export is first read.
+   */
+  readonly exports?: Readonly<Record<string, import('./link').GeneratedCode>>;
   /**
    * The module's id in the output. It must be unique and stable between builds. Defaults to one
    * derived from the plugin, and the dependency or bundle it was generated for.
@@ -1228,14 +1269,14 @@ export type GeneratedModule = {
  */
 export type Linker<ConfigType> = {
   /**
-   * Returns the module `importer` sees for `dependency` instead of `target`, or nullish to leave
-   * the dependency to the next linker. Called for every dependency of every bundled asset that
+   * Returns the module `importer` sees for `dependency` instead of what it resolved to, or nullish to
+   * leave it to the next linker. The module replaces all of the symbols the dependency requests (see
+   * `BundleGraph.getDependencySymbols`). Called for every dependency of every bundled asset that
    * resolves to an asset, so it should return quickly when it doesn't apply.
    */
   link?(args: {
     dependency: Dependency;
     importer: Asset;
-    target: Asset;
     /** The bundle the dependency loads, if it resolves to another bundle. */
     bundle: Bundle | null;
     bundleGraph: BundleGraph;

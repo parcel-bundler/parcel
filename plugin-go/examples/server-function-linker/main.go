@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -149,23 +150,37 @@ func (*ServerFunctionLinker) Generate(graph *parcel.BundleGraph, _ *parcel.Gener
 }
 
 func (*ServerFunctionLinker) Link(graph *parcel.BundleGraph, dependency *parcel.LinkDependency, _ *parcel.Options) (*parcel.GeneratedModule, error) {
-	target, ok := graph.Asset(dependency.Target)
+	symbols := graph.DependencySymbols(dependency.Importer, dependency.DependencyIndex)
+	isServerFunction := func(symbol parcel.DependencySymbol) bool {
+		asset, ok := graph.Asset(symbol.Asset)
+		return ok && asset.HasTag(serverModule)
+	}
+	if slices.ContainsFunc(symbols, isServerFunction) {
+		exports := map[string]*parcel.GeneratedCode{}
+		for _, symbol := range symbols {
+			if symbol.Asset == parcel.InvalidAssetIndex {
+				continue
+			}
+			code := &parcel.GeneratedCode{}
+			if isServerFunction(symbol) {
+				code.WriteString("{id: ")
+				code.WriteAssetID(symbol.Asset)
+				fmt.Fprintf(code, ", name: %q, call: (...args) => ", symbol.ExportName)
+				code.WriteImportSymbol(symbol.Asset, symbol.ExportName)
+				code.WriteString("(...args)}")
+			} else {
+				// The rest of a module that re-exports server functions.
+				code.WriteImportSymbol(symbol.Asset, symbol.ExportName)
+			}
+			exports[symbol.Name] = code
+		}
+		return &parcel.GeneratedModule{Exports: exports}, nil
+	}
+
+	target, ok := graph.Asset(graph.DependencyResolution(dependency.Importer, dependency.DependencyIndex).Asset)
 	if !ok {
 		return nil, nil
 	}
-
-	if target.HasTag(serverModule) {
-		var code parcel.GeneratedCode
-		for _, name := range graph.UsedExports(dependency.Target) {
-			fmt.Fprintf(&code, "exports[%q] = {id: ", name)
-			code.WriteAssetID(dependency.Target)
-			fmt.Fprintf(&code, ", name: %q, call: (...args) => ", name)
-			code.WriteRequire(dependency.Target)
-			fmt.Fprintf(&code, "[%q](...args)};\n", name)
-		}
-		return &parcel.GeneratedModule{Code: &code}, nil
-	}
-
 	if dependency.Bundle != parcel.InvalidBundleIndex && isPage(target.FilePath()) {
 		var preload parcel.GeneratedCode
 		preload.WriteString(`<link rel="modulepreload" href=`)

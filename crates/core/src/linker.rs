@@ -23,7 +23,7 @@ use rayon::prelude::*;
 use crate::{
   Asset, AssetIndex, AssetType, BundleBehavior, BundleGraph, BundleGraphDependencyResolution,
   CodeFrame, Dependency, DependencyResolution, Diagnostic, DiagnosticList, EnvironmentFlags,
-  ImportType, ParcelOptions,
+  ImportType, ParcelOptions, SymbolName,
 };
 
 /// Decides what importers see for the dependencies it links, and what runs before bundles' entries.
@@ -33,7 +33,9 @@ use crate::{
 pub trait Linker: Send + Sync {
   /// The module a dependency resolves to instead of its target. Called once for each dependency of
   /// each bundled asset that resolves to an asset. Linkers are tried in order, and the first to
-  /// return a module links the dependency.
+  /// return a module links the dependency. The module provides everything the importer sees, so it
+  /// must pass through any symbols the dependency requests that the linker leaves alone (see
+  /// `AssetGraph::dependency_symbols`).
   fn link(
     &self,
     dependency: &LinkDependency,
@@ -95,9 +97,13 @@ pub struct GeneratedModule {
   /// The module's id in packaged output. It must be unique, and stable between builds, e.g.
   /// derived from the importer's asset id and the dependency's index.
   pub id: String,
-  /// The module's code, in CommonJS form: it defines its exports on `exports` or `module.exports`,
-  /// and requires assets through `CodePart::Require` and `CodePart::EvaluateAsync`.
+  /// The module's code, in CommonJS form, which refers to assets and bundles through its parts. It
+  /// may define exports on `exports` or `module.exports` itself.
   pub code: GeneratedCode,
+  /// Expressions for the module's exports, evaluated after `code`, which packagers define. The
+  /// namespace is the whole exports object. An expression that only imports a symbol is a live
+  /// re-export of it. If the importer loads the dependency lazily, it gets a promise for these.
+  pub exports: Vec<(SymbolName, GeneratedCode)>,
   /// Bundles holding modules the code requires synchronously, which the importer's bundle doesn't
   /// otherwise load before it runs, in the order to load them. It loads these too.
   pub requires_bundles: Vec<usize>,
@@ -113,17 +119,19 @@ pub enum GeneratedFor {
 }
 
 impl GeneratedModule {
-  /// A module whose code is `code`, which loads what it requires (see [`Self::load_required`]).
-  /// For plugins, which only produce code.
+  /// A module with `code` and `exports`, which loads what they require (see
+  /// [`Self::load_required`]). For plugins, which only produce code.
   pub fn from_code(
     id: String,
     code: GeneratedCode,
+    exports: Vec<(SymbolName, GeneratedCode)>,
     generated_for: GeneratedFor,
     bundle_graph: &BundleGraph,
   ) -> Self {
     let mut module = GeneratedModule {
       id,
       code,
+      exports,
       ..Default::default()
     };
     module.load_required(generated_for, bundle_graph);
@@ -163,21 +171,59 @@ impl GeneratedModule {
     self.requires_bundles = requires_bundles;
   }
 
-  /// Assets the module's code requires with `CodePart::Require`. Async ones must be entered before
-  /// the module runs.
-  pub fn sync_required_assets(&self) -> impl Iterator<Item = AssetIndex> + '_ {
-    self.code.parts_deep().filter_map(|part| match part {
-      CodePart::Require(asset) => Some(*asset),
+  /// The parts of the module's code and exports, and those of the code they quote, in order.
+  fn parts(&self) -> impl Iterator<Item = &CodePart> + '_ {
+    let exports = self.exports.iter().map(|(_, code)| code);
+    std::iter::once(&self.code)
+      .chain(exports)
+      .flat_map(|code| code.parts_deep())
+  }
+
+  /// Bundles whose names the module embeds.
+  pub fn bundle_refs(&self) -> impl Iterator<Item = usize> + '_ {
+    self
+      .parts()
+      .flat_map(|part| match part {
+        CodePart::BundleName(bundle) | CodePart::BundleUrl(bundle) => std::slice::from_ref(bundle),
+        CodePart::ImportMap { bundles, .. } => bundles,
+        _ => &[][..],
+      })
+      .copied()
+  }
+
+  /// Assets the module evaluates.
+  pub fn required_assets(&self) -> impl Iterator<Item = AssetIndex> + '_ {
+    self.parts().filter_map(|part| match part {
+      CodePart::ImportSymbol { asset, .. }
+      | CodePart::Require(asset)
+      | CodePart::EvaluateAsync(asset) => Some(*asset),
       _ => None,
     })
   }
 
-  /// Assets the module's code refers to by id: those it requires, and those whose ids it embeds.
+  /// Whether the module evaluates async assets itself, so needs the async module evaluator.
+  pub fn evaluates_async(&self) -> bool {
+    self
+      .parts()
+      .any(|part| matches!(part, CodePart::EvaluateAsync(_)))
+  }
+
+  /// Assets the module requires with `CodePart::ImportSymbol` or `CodePart::Require`. Async ones must
+  /// be entered before the module runs.
+  pub fn sync_required_assets(&self) -> impl Iterator<Item = AssetIndex> + '_ {
+    self.parts().filter_map(|part| match part {
+      CodePart::ImportSymbol { asset, .. } | CodePart::Require(asset) => Some(*asset),
+      _ => None,
+    })
+  }
+
+  /// Assets the module refers to by id: those it requires, and those whose ids it embeds.
   pub fn referenced_assets(&self) -> impl Iterator<Item = AssetIndex> + '_ {
-    self.code.parts_deep().filter_map(|part| match part {
-      CodePart::Require(asset) | CodePart::EvaluateAsync(asset) | CodePart::AssetId(asset) => {
-        Some(*asset)
-      }
+    self.parts().filter_map(|part| match part {
+      CodePart::ImportSymbol { asset, .. }
+      | CodePart::Require(asset)
+      | CodePart::EvaluateAsync(asset)
+      | CodePart::AssetId(asset) => Some(*asset),
       _ => None,
     })
   }
@@ -219,6 +265,13 @@ pub enum CodePart {
     /// Shared, since every export of a module may refer to the same bundles.
     bundles: Arc<[usize]>,
     omit_empty_after: Option<String>,
+  },
+  /// An expression for an export of the asset, or its exports object for the namespace. The asset is
+  /// evaluated before the module's code, like an import, and the export is read each time the
+  /// expression is evaluated.
+  ImportSymbol {
+    asset: AssetIndex,
+    name: SymbolName,
   },
   /// An expression requiring the asset by id, evaluating to its exports. The asset must already be
   /// loaded when it runs (see `GeneratedModule::requires_bundles`). If it's async, the packager
@@ -269,33 +322,6 @@ impl GeneratedCode {
       CodePart::Quoted(code) => code.parts_deep(),
       part => Box::new(std::iter::once(part)),
     }))
-  }
-
-  /// Bundles whose names the code embeds.
-  pub fn bundle_refs(&self) -> impl Iterator<Item = usize> + '_ {
-    self
-      .parts_deep()
-      .flat_map(|part| match part {
-        CodePart::BundleName(bundle) | CodePart::BundleUrl(bundle) => std::slice::from_ref(bundle),
-        CodePart::ImportMap { bundles, .. } => bundles,
-        _ => &[][..],
-      })
-      .copied()
-  }
-
-  /// Assets the code requires by id.
-  pub fn required_assets(&self) -> impl Iterator<Item = AssetIndex> + '_ {
-    self.parts_deep().filter_map(|part| match part {
-      CodePart::Require(asset) | CodePart::EvaluateAsync(asset) => Some(*asset),
-      _ => None,
-    })
-  }
-
-  /// Whether the code evaluates async assets itself, so needs the async module evaluator.
-  pub fn evaluates_async(&self) -> bool {
-    self
-      .parts_deep()
-      .any(|part| matches!(part, CodePart::EvaluateAsync(_)))
   }
 }
 
@@ -546,10 +572,36 @@ pub(crate) fn link(
       Err(error) => errors.extend(error.0),
     }
   }
+  if errors.is_empty() {
+    errors.extend(unbundled_requires(&table, bundle_graph));
+  }
   if !errors.is_empty() {
     return Err(DiagnosticList(errors));
   }
   Ok(table)
+}
+
+/// Errors for generated modules that require assets no bundle has, which would fail when they run.
+fn unbundled_requires(table: &LinkTable, bundle_graph: &BundleGraph) -> Vec<Diagnostic> {
+  let mut assets: Vec<AssetIndex> = table
+    .modules()
+    .flat_map(|module| module.required_assets())
+    .filter(|&asset| bundle_graph.bundles_containing(asset).is_empty())
+    .collect();
+  assets.sort_unstable();
+  assets.dedup();
+  assets
+    .into_iter()
+    .map(|asset| Diagnostic {
+      hints: vec![
+        "Nothing uses the module itself, only modules it re-exports. Import the symbols the dependency requests from the assets they resolve to instead.".into(),
+      ],
+      ..Diagnostic::from_message(format!(
+        "A plugin generated a module that requires '{}', which isn't in any bundle",
+        bundle_graph.asset_graph.asset(asset).loc.url
+      ))
+    })
+    .collect()
 }
 
 /// Whether nothing but a linker can give the importer what the dependency evaluates to: code built

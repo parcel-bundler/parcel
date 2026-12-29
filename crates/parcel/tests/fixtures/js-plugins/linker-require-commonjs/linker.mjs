@@ -3,7 +3,8 @@ import {Linker, code, requireAsset} from '@parcel/plugin';
 // Replaces the import of `registry.js` with a require of the page, which only a dynamic import
 // loads otherwise.
 export default new Linker({
-  link({target, bundleGraph}) {
+  link({dependency, bundleGraph}) {
+    const target = bundleGraph.getResolvedAsset(dependency);
     if (!target.filePath.endsWith('registry.js')) {
       return null;
     }

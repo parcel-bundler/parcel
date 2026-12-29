@@ -1,14 +1,12 @@
 internal import CParcelABI
 
-/// A dependency to link, and what it resolved to. See
-/// ``Linker/link(_:in:options:)``.
+/// A dependency to link. See ``Linker/link(_:in:options:)``. The symbols it requests,
+/// and the assets they come from, are ``BundleGraph/symbols(ofDependency:of:)``.
 public struct LinkDependency: Hashable, Sendable {
   /// The asset whose dependency it is.
   public let importer: AssetIndex
   /// The index of the dependency among the importer's.
   public let dependencyIndex: Int
-  /// The asset the dependency resolved to.
-  public let target: AssetIndex
   /// The bundle the dependency loads, when it resolved to an asset in another
   /// bundle.
   public let bundle: BundleIndex?
@@ -16,7 +14,6 @@ public struct LinkDependency: Hashable, Sendable {
   init(_ raw: CParcelABI.LinkDependency) {
     importer = raw.importer
     dependencyIndex = Int(raw.dependency_index)
-    target = raw.target
     // Parcel's invalid index is `UINTPTR_MAX`, which no `Int` can hold.
     bundle = BundleIndex(exactly: raw.bundle)
   }
@@ -36,17 +33,60 @@ public struct GenerateDependency: Hashable, Sendable {
   }
 }
 
+/// A symbol that a dependency requests. See ``BundleGraph/symbols(ofDependency:of:)``.
+public struct DependencySymbol: Hashable, Sendable {
+  /// The name the importer requests, or `*` for the whole module.
+  public let name: String
+  /// The asset that provides the symbol, or `nil` if nothing in the graph does.
+  public let asset: AssetIndex?
+  /// The symbol's name in the exports of ``asset``, which differs from ``name`` if it
+  /// was renamed.
+  public let exportName: String
+}
+
 /// A module a ``Linker`` or ``Resolver`` generated from the bundle graph.
 public struct GeneratedModule: Sendable {
+  /// The module's code. It runs before ``exports`` are evaluated, e.g. to define
+  /// something they share, or may assign its own `exports`.
   public var code: GeneratedCode
+  /// An expression for each of the module's exports. An export named `*` is the whole
+  /// exports object. These should include every symbol the dependency requests: use
+  /// `\(importSymbol:from:)` alone to pass one through. For `import()`, the importer
+  /// gets a promise for them.
+  ///
+  /// An expression that imports a symbol is evaluated when the export is first read.
+  public var exports: [String: GeneratedCode]
   /// The module's id in the output, which must be unique and stable between builds.
   /// `nil` for one Parcel derives from the plugin and what the module was generated
   /// for.
   public var id: String?
 
-  public init(_ code: GeneratedCode, id: String? = nil) {
+  public init(
+    _ code: GeneratedCode = GeneratedCode(), exports: [String: GeneratedCode] = [:],
+    id: String? = nil
+  ) {
     self.code = code
+    self.exports = exports
     self.id = id
+  }
+
+  /// The exports, encoded for the ABI, in order of their names, so the module is the
+  /// same in every build.
+  var encodedExports: [UInt8] {
+    var encoded: [UInt8] = []
+    for (name, code) in exports.sorted(by: { $0.key < $1.key }) {
+      encoded.append(sized: name.utf8)
+      encoded.append(sized: code.encoded)
+    }
+    return encoded
+  }
+}
+
+extension [UInt8] {
+  /// Appends `bytes` after their count.
+  fileprivate mutating func append(sized bytes: some Collection<UInt8>) {
+    Swift.withUnsafeBytes(of: UInt32(bytes.count).littleEndian) { append(contentsOf: $0) }
+    append(contentsOf: bytes)
   }
 }
 
@@ -57,15 +97,21 @@ public struct GeneratedModule: Sendable {
 /// interpolations for those references, which Parcel fills in:
 ///
 /// ```swift
-/// var code: GeneratedCode = "exports.id = \(assetID: dependency.target);\n"
+/// var code: GeneratedCode = "exports.id = \(assetID: asset);\n"
 /// code += "exports.url = \(bundleURL: bundle);\n"
-/// code += "exports.call = (...args) => \(require: dependency.target).default(...args);\n"
+/// code += "exports.call = (...args) => \(importSymbol: "default", from: asset)(...args);\n"
 /// ```
 ///
-/// - `\(require: asset)`: an expression for the asset's exports. Parcel makes sure
-///   the asset's bundle is loaded before the module runs. An asset that uses
-///   top-level await is evaluated first too, but only a module that replaces a
-///   static import can require one.
+/// - `\(importSymbol: name, from: asset)`: an expression for the asset's export `name`,
+///   e.g. a symbol from ``BundleGraph/symbols(ofDependency:of:)``, or its whole exports
+///   object for `*`. Like an import, it evaluates the asset before the module, however
+///   many symbols are imported from it, and loads the asset's bundle first.
+/// - `\(require: asset)`: an expression that evaluates the asset where it's written, for
+///   its exports object, e.g. for a registry that loads modules when they're needed. It
+///   only has exports that something else in the graph uses. Parcel makes sure the
+///   asset's bundle is loaded before the module runs. An asset that uses top-level await
+///   is evaluated first too, but only a module that replaces a static import can require
+///   one.
 /// - `\(assetID: asset)`: a string literal of the asset's id, which it keeps in the
 ///   output, e.g. to load it by id later.
 /// - `\(bundleName: bundle)`: a string literal of the bundle's final name, relative
@@ -143,6 +189,12 @@ public struct GeneratedCode: ExpressibleByStringInterpolation, TextOutputStream,
       self.code.append(code)
     }
 
+    public mutating func appendInterpolation(importSymbol name: String, from asset: AssetIndex) {
+      code.appendPart(.importSymbol)
+      code.appendInteger(asset)
+      code.parts.append(sized: name.utf8)
+    }
+
     public mutating func appendInterpolation(require asset: AssetIndex) {
       code.appendPart(.require)
       code.appendInteger(asset)
@@ -190,6 +242,7 @@ public struct GeneratedCode: ExpressibleByStringInterpolation, TextOutputStream,
     case importMap = 5
     case quoteStart = 6
     case quoteEnd = 7
+    case importSymbol = 8
   }
 
   /// The code, encoded for the ABI.

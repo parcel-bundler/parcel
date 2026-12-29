@@ -122,17 +122,28 @@ struct ServerFunctionLinker: EntryResolver, Transformer, Resolver, Linker {
   func link(_ dependency: LinkDependency, in bundleGraph: BundleGraph, options: Options)
     async throws -> GeneratedModule?
   {
-    guard let target = bundleGraph.asset(at: dependency.target) else { return nil }
-
-    if target.hasTag(Self.serverModule) {
-      var code = GeneratedCode()
-      for name in bundleGraph.usedExports(of: dependency.target) {
-        let key = stringLiteral(name)
-        code += "exports[\(key)] = {id: \(assetID: dependency.target), name: \(key), "
-        code += "call: (...args) => \(require: dependency.target)[\(key)](...args)};\n"
-      }
-      return GeneratedModule(code)
+    let symbols = bundleGraph.symbols(
+      ofDependency: dependency.dependencyIndex, of: dependency.importer)
+    let isServerFunction = { (asset: AssetIndex) in
+      bundleGraph.asset(at: asset)?.hasTag(Self.serverModule) == true
     }
+    if symbols.compactMap(\.asset).contains(where: isServerFunction) {
+      var exports: [String: GeneratedCode] = [:]
+      for symbol in symbols {
+        guard let asset = symbol.asset else { continue }
+        let value: GeneratedCode = "\(importSymbol: symbol.exportName, from: asset)"
+        // Other symbols are the rest of a module that re-exports server functions.
+        exports[symbol.name] =
+          isServerFunction(asset)
+          ? "{id: \(assetID: asset), name: \(stringLiteral(symbol.exportName)), call: (...args) => \(value)(...args)}"
+          : value
+      }
+      return GeneratedModule(exports: exports)
+    }
+
+    let resolution = bundleGraph.resolution(
+      ofDependency: dependency.dependencyIndex, of: dependency.importer)
+    guard let target = resolution.asset.flatMap(bundleGraph.asset(at:)) else { return nil }
 
     if let bundle = dependency.bundle, target.filePath.contains("/pages/") {
       let preload: GeneratedCode = "<link rel=\"modulepreload\" href=\(bundleURL: bundle)>"

@@ -10,6 +10,7 @@ pub const PARCEL_CODE_BUNDLE_URL: u32 = 4;
 pub const PARCEL_CODE_IMPORT_MAP: u32 = 5;
 pub const PARCEL_CODE_QUOTE_START: u32 = 6;
 pub const PARCEL_CODE_QUOTE_END: u32 = 7;
+pub const PARCEL_CODE_IMPORT_SYMBOL: u32 = 8;
 pub const PARCEL_INVALID_ASSET_INDEX: u32 = 4294967295;
 impl BundleBehavior {
   pub const None: BundleBehavior = BundleBehavior(0);
@@ -1419,10 +1420,18 @@ pub struct ParcelApi {
       contents_len: usize,
     ) -> bool,
   >,
+  pub bundle_graph_get_dependency_symbols: ::std::option::Option<
+    unsafe extern "C" fn(
+      buf: *mut Buffer,
+      bundle_graph: BundleGraph,
+      asset: AssetIndex,
+      dependency_index: usize,
+    ) -> bool,
+  >,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-  ["Size of ParcelApi"][::std::mem::size_of::<ParcelApi>() - 896usize];
+  ["Size of ParcelApi"][::std::mem::size_of::<ParcelApi>() - 904usize];
   ["Alignment of ParcelApi"][::std::mem::align_of::<ParcelApi>() - 8usize];
   ["Offset of field: ParcelApi::header"][::std::mem::offset_of!(ParcelApi, header) - 0usize];
   ["Offset of field: ParcelApi::asset_get_content"]
@@ -1644,6 +1653,8 @@ const _: () = {
     [::std::mem::offset_of!(ParcelApi, dep_get_custom_condition) - 880usize];
   ["Offset of field: ParcelApi::outputs_add"]
     [::std::mem::offset_of!(ParcelApi, outputs_add) - 888usize];
+  ["Offset of field: ParcelApi::bundle_graph_get_dependency_symbols"]
+    [::std::mem::offset_of!(ParcelApi, bundle_graph_get_dependency_symbols) - 896usize];
 };
 #[doc = " Result filled by an optimizer plugin's `parcel_plugin_optimize()`.\n The struct is zero-initialised by the host before the call, apart from `size`.\n Fill `contents` and optionally `source_map` using `parcel_buffer_write()` or\n `parcel_buffer_write_utf8()`, and only write fields that fit within `size`\n (`PARCEL_HAS_FIELD()` checks)."]
 #[repr(C)]
@@ -1777,7 +1788,7 @@ const _: () = {
   ["Offset of field: BuiltEntry::path_len"][::std::mem::offset_of!(BuiltEntry, path_len) - 8usize];
   ["Offset of field: BuiltEntry::bundle"][::std::mem::offset_of!(BuiltEntry, bundle) - 16usize];
 };
-#[doc = " The dependency `parcel_plugin_link()` links, and what it resolved to. Parcel allocates it and\n sets `size`. Check fields after the first layout with `PARCEL_HAS_FIELD()`."]
+#[doc = " The dependency `parcel_plugin_link()` links. The symbols it requests, and the assets they come\n from, are `parcel_bundle_graph_get_dependency_symbols()`. Parcel allocates it and sets `size`.\n Check fields after the first layout with `PARCEL_HAS_FIELD()`."]
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct LinkDependency {
@@ -1787,24 +1798,20 @@ pub struct LinkDependency {
   pub importer: AssetIndex,
   #[doc = " The index of the dependency among the importer's."]
   pub dependency_index: usize,
-  #[doc = " The asset the dependency resolved to."]
-  pub target: AssetIndex,
   #[doc = " The bundle the dependency loads, when it resolved to an asset in another bundle, or\n `PARCEL_INVALID_BUNDLE_INDEX`."]
   pub bundle: BundleIndex,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-  ["Size of LinkDependency"][::std::mem::size_of::<LinkDependency>() - 40usize];
+  ["Size of LinkDependency"][::std::mem::size_of::<LinkDependency>() - 32usize];
   ["Alignment of LinkDependency"][::std::mem::align_of::<LinkDependency>() - 8usize];
   ["Offset of field: LinkDependency::size"][::std::mem::offset_of!(LinkDependency, size) - 0usize];
   ["Offset of field: LinkDependency::importer"]
     [::std::mem::offset_of!(LinkDependency, importer) - 8usize];
   ["Offset of field: LinkDependency::dependency_index"]
     [::std::mem::offset_of!(LinkDependency, dependency_index) - 16usize];
-  ["Offset of field: LinkDependency::target"]
-    [::std::mem::offset_of!(LinkDependency, target) - 24usize];
   ["Offset of field: LinkDependency::bundle"]
-    [::std::mem::offset_of!(LinkDependency, bundle) - 32usize];
+    [::std::mem::offset_of!(LinkDependency, bundle) - 24usize];
 };
 #[doc = " The dependency `parcel_plugin_generate()` generates a module for: one the plugin\n resolved with `PARCEL_RESOLUTION_GENERATED`, which has no target. Parcel allocates it and sets `size`.\n Check fields after the first layout with `PARCEL_HAS_FIELD()`."]
 #[repr(C)]
@@ -1836,14 +1843,16 @@ pub struct GeneratedModule {
   pub size: usize,
   #[doc = " Whether the plugin generated a module. When false, everything else is ignored, and a linker\n leaves the dependency to the next one."]
   pub generated: bool,
-  #[doc = " The module's code, in CommonJS form, as a sequence of parts written with\n `parcel_buffer_write()`. Each part is a `PARCEL_CODE_*` byte followed by its payload, with\n integers in little-endian byte order."]
+  #[doc = " The module's code, in CommonJS form, as a sequence of parts written with\n `parcel_buffer_write()`. Each part is a `PARCEL_CODE_*` byte followed by its payload, with\n integers in little-endian byte order. It runs before `exports` are evaluated, or may assign its\n own."]
   pub code: Buffer,
+  #[doc = " The module's exports, written with `parcel_buffer_write()`: for each, its name as a `uint32_t`\n byte length and UTF-8, then an expression for it as a `uint32_t` byte length and parts, like\n `code`. An export named `*` is the whole exports object. These should include every symbol the\n dependency requests. An expression that uses `PARCEL_CODE_IMPORT_SYMBOL` is evaluated when the\n export is first read."]
+  pub exports: Buffer,
   #[doc = " The module's id in the output, which must be unique and stable between builds. Leave empty\n for one Parcel derives from the plugin and what the module was generated for."]
   pub id: Buffer,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-  ["Size of GeneratedModule"][::std::mem::size_of::<GeneratedModule>() - 80usize];
+  ["Size of GeneratedModule"][::std::mem::size_of::<GeneratedModule>() - 112usize];
   ["Alignment of GeneratedModule"][::std::mem::align_of::<GeneratedModule>() - 8usize];
   ["Offset of field: GeneratedModule::size"]
     [::std::mem::offset_of!(GeneratedModule, size) - 0usize];
@@ -1851,7 +1860,9 @@ const _: () = {
     [::std::mem::offset_of!(GeneratedModule, generated) - 8usize];
   ["Offset of field: GeneratedModule::code"]
     [::std::mem::offset_of!(GeneratedModule, code) - 16usize];
-  ["Offset of field: GeneratedModule::id"][::std::mem::offset_of!(GeneratedModule, id) - 48usize];
+  ["Offset of field: GeneratedModule::exports"]
+    [::std::mem::offset_of!(GeneratedModule, exports) - 48usize];
+  ["Offset of field: GeneratedModule::id"][::std::mem::offset_of!(GeneratedModule, id) - 80usize];
 };
 
 /// The end of the last function in [`ParcelApi`]'s first published layout, and so

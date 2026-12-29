@@ -8,24 +8,24 @@
 //! use std::fmt::Write;
 //!
 //! let mut code = GeneratedCode::new();
-//! write!(code, "exports.id = ")?;
-//! code.asset_id(dependency.target).push_str(";\n");
+//! write!(code, "exports[{name:?}] = ")?;
+//! code.asset_id(asset).push_str(";\n");
 //! code.push_str("exports.url = ").bundle_url(bundle).push_str(";\n");
 //! ```
 
-use std::fmt;
+use std::{collections::BTreeMap, fmt};
 
 use crate::{AssetIndex, BundleIndex, ffi};
 
-/// A dependency to link, and what it resolved to (see [`Plugin::link`](crate::Plugin::link)).
+/// A dependency to link (see [`Plugin::link`](crate::Plugin::link)). The symbols it requests, and the
+/// assets they come from, are
+/// [`BundleGraph::dependency_symbols`](crate::BundleGraph::dependency_symbols).
 #[derive(Debug, Clone, Copy)]
 pub struct LinkDependency {
   /// The asset whose dependency it is.
   pub importer: AssetIndex,
   /// The index of the dependency among the importer's.
   pub dependency_index: usize,
-  /// The asset the dependency resolved to.
-  pub target: AssetIndex,
   /// The bundle the dependency loads, when it resolved to an asset in another bundle.
   pub bundle: Option<BundleIndex>,
 }
@@ -35,7 +35,6 @@ impl LinkDependency {
     LinkDependency {
       importer: raw.importer,
       dependency_index: raw.dependency_index,
-      target: raw.target,
       bundle: (raw.bundle != BundleIndex::MAX).then_some(raw.bundle),
     }
   }
@@ -61,10 +60,30 @@ impl GenerateDependency {
   }
 }
 
+/// A symbol that a dependency requests. See
+/// [`BundleGraph::dependency_symbols`](crate::BundleGraph::dependency_symbols).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DependencySymbol {
+  /// The name the importer requests, or `*` for the whole module.
+  pub name: String,
+  /// The asset that provides the symbol, and its name in that asset's exports, which differs from
+  /// `name` if it was renamed. `None` if nothing in the graph provides it.
+  pub resolved: Option<(AssetIndex, String)>,
+}
+
 /// A module a linker or resolver generated from the bundle graph.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct GeneratedModule {
+  /// The module's code. It runs before `exports` are evaluated, e.g. to define something they share,
+  /// or may assign its own `exports`.
   pub code: GeneratedCode,
+  /// An expression for each of the module's exports. An export named `*` is the whole exports object.
+  /// These should include every symbol the dependency requests: use
+  /// [`GeneratedCode::import_symbol`] alone to pass one through. For `import()`, the importer gets a
+  /// promise for them.
+  ///
+  /// An expression that imports a symbol is evaluated when the export is first read.
+  pub exports: BTreeMap<String, GeneratedCode>,
   /// The module's id in the output, which must be unique and stable between builds. `None` for
   /// one Parcel derives from the plugin and what the module was generated for.
   pub id: Option<String>,
@@ -72,7 +91,18 @@ pub struct GeneratedModule {
 
 impl GeneratedModule {
   pub fn new(code: GeneratedCode) -> Self {
-    GeneratedModule { code, id: None }
+    GeneratedModule {
+      code,
+      ..Default::default()
+    }
+  }
+
+  /// A module with `exports`.
+  pub fn from_exports(exports: BTreeMap<String, GeneratedCode>) -> Self {
+    GeneratedModule {
+      exports,
+      ..Default::default()
+    }
   }
 
   pub fn with_id(mut self, id: impl Into<String>) -> Self {
@@ -109,9 +139,25 @@ impl GeneratedCode {
     self
   }
 
-  /// Appends an expression for the asset's exports. Parcel makes sure the asset's bundle is
-  /// loaded before the module runs. An asset that uses top-level await is evaluated first too, but
-  /// only a module that replaces a static import can require one.
+  /// Appends an expression for the asset's export `name`, e.g. a symbol from
+  /// [`BundleGraph::dependency_symbols`](crate::BundleGraph::dependency_symbols), or its whole
+  /// exports object for `*`. Like an import, it evaluates the asset before the generated module,
+  /// however many symbols are imported from it, and loads the asset's bundle first.
+  pub fn import_symbol(&mut self, asset: AssetIndex, name: &str) -> &mut Self {
+    self.part(ffi::PARCEL_CODE_IMPORT_SYMBOL);
+    self.encoded.extend_from_slice(&asset.to_le_bytes());
+    push_text(&mut self.encoded, name);
+    self
+  }
+
+  /// Appends an expression that evaluates the asset where it's written, for its exports object, e.g.
+  /// for a registry that loads modules when they're needed. Use
+  /// [`import_symbol`](Self::import_symbol) to use an export. The object only has exports that
+  /// something else in the graph uses.
+  ///
+  /// Parcel makes sure the asset's bundle is loaded before the module runs. An asset that uses
+  /// top-level await is evaluated first too, but only a module that replaces a static import can
+  /// require one.
   pub fn require(&mut self, asset: AssetIndex) -> &mut Self {
     self.part(ffi::PARCEL_CODE_REQUIRE);
     self.encoded.extend_from_slice(&asset.to_le_bytes());
@@ -208,6 +254,24 @@ impl GeneratedCode {
     self.flush_text();
     self.encoded
   }
+}
+
+/// Appends `text` after its byte length.
+fn push_text(encoded: &mut Vec<u8>, text: &str) {
+  encoded.extend_from_slice(&(text.len() as u32).to_le_bytes());
+  encoded.extend_from_slice(text.as_bytes());
+}
+
+/// A module's exports, encoded for the ABI.
+pub(crate) fn encode_exports(exports: BTreeMap<String, GeneratedCode>) -> Vec<u8> {
+  let mut encoded = Vec::new();
+  for (name, code) in exports {
+    push_text(&mut encoded, &name);
+    let code = code.into_encoded();
+    encoded.extend_from_slice(&(code.len() as u32).to_le_bytes());
+    encoded.extend_from_slice(&code);
+  }
+  encoded
 }
 
 impl fmt::Write for GeneratedCode {

@@ -350,18 +350,72 @@ func (g *BundleGraph) UsedExports(asset AssetIndex) []string {
 	if !C.parcel_bundle_graph_get_used_exports(&buf, g.ptr, C.AssetIndex(asset)) {
 		return nil
 	}
-	// Each is its length, then its bytes.
 	var exports []string
-	for names := bufferBytes(&buf); len(names) >= 4; {
-		length := uint64(binary.LittleEndian.Uint32(names))
-		names = names[4:]
-		if length > uint64(len(names)) {
+	for names := bufferBytes(&buf); len(names) > 0; {
+		name, rest, ok := cutText(names)
+		if !ok {
 			break
 		}
-		exports = append(exports, string(names[:length]))
-		names = names[length:]
+		exports = append(exports, name)
+		names = rest
 	}
 	return exports
+}
+
+// cutText returns the text at the start of data, which follows its length, and
+// what's after it.
+func cutText(data []byte) (text string, rest []byte, ok bool) {
+	if len(data) < 4 {
+		return "", nil, false
+	}
+	length := uint64(binary.LittleEndian.Uint32(data))
+	data = data[4:]
+	if length > uint64(len(data)) {
+		return "", nil, false
+	}
+	return string(data[:length]), data[length:], true
+}
+
+// DependencySymbol is a symbol that a dependency requests. See
+// [BundleGraph.DependencySymbols].
+type DependencySymbol struct {
+	// Name is the name the importer requests, or "*" for the whole module.
+	Name string
+	// Asset is the asset that provides the symbol, or [InvalidAssetIndex] if
+	// nothing in the graph does.
+	Asset AssetIndex
+	// ExportName is the symbol's name in Asset's exports, which differs from Name
+	// if it was renamed.
+	ExportName string
+}
+
+// DependencySymbols returns the symbols that a dependency of asset requests, and
+// the asset each comes from: those asset uses, or re-exports for something that
+// does. There are none if the dependency is only imported for its side effects, for
+// an index out of range, and on a Parcel too old to provide them.
+//
+// Symbols come from the asset that declares them, which may be one the dependency's
+// own target re-exports. If asset needs the whole module, e.g. for import() or
+// import * as ns, these are all of its used exports, or a single "*" symbol if its
+// exports aren't known, as for CommonJS modules.
+func (g *BundleGraph) DependencySymbols(asset AssetIndex, dependencyIndex int) []DependencySymbol {
+	var buf C.Buffer
+	if !C.parcel_bundle_graph_get_dependency_symbols(&buf, g.ptr, C.AssetIndex(asset), C.uintptr_t(dependencyIndex)) {
+		return nil
+	}
+	var symbols []DependencySymbol
+	for data := bufferBytes(&buf); len(data) > 0; {
+		name, rest, ok := cutText(data)
+		if !ok || len(rest) < 4 {
+			break
+		}
+		symbol := DependencySymbol{Name: name, Asset: AssetIndex(binary.LittleEndian.Uint32(rest))}
+		if symbol.ExportName, data, ok = cutText(rest[4:]); !ok {
+			break
+		}
+		symbols = append(symbols, symbol)
+	}
+	return symbols
 }
 
 // BundleGraphResolutionType describes a dependency's bundle-graph resolution.

@@ -1795,6 +1795,35 @@ impl JsBundleGraph {
     Ok(index.map(|index| JsAsset::from_graph(self.graph.clone(), index)))
   }
 
+  /// The symbols that `dependency` requests, and the assets that provide them.
+  fn get_dependency_symbols<'js>(
+    &self,
+    ctx: Ctx<'js>,
+    dependency: Class<'js, JsDependency>,
+  ) -> rquickjs::Result<Vec<Object<'js>>> {
+    let (asset, index) = self.dependency_id(&dependency.borrow())?;
+    let symbols = self
+      .graph
+      .with(|graph| graph.asset_graph.dependency_symbols(asset, index))?;
+    symbols
+      .into_iter()
+      .map(|(name, resolved)| {
+        let object = Object::new(ctx.clone())?;
+        object.set("name", name.as_str())?;
+        let (asset, export_name) = resolved.unzip();
+        object.set(
+          "asset",
+          asset.map(|index| JsAsset::from_graph(self.graph.clone(), index)),
+        )?;
+        object.set(
+          "exportName",
+          export_name.as_ref().map(|name| name.as_str().to_owned()),
+        )?;
+        Ok(object)
+      })
+      .collect()
+  }
+
   /// The names of the asset's exports, including those it re-exports.
   fn get_exports(&self, asset: Class<'_, JsAsset>) -> rquickjs::Result<Vec<String>> {
     let index = graph_asset_index(&self.graph, &asset.borrow())?;
@@ -2731,6 +2760,13 @@ fn append_generated_code<'js>(
     };
     code.push(match kind.as_str() {
       "require" => CodePart::Require(asset(&value)?),
+      "importSymbol" => {
+        let value = rquickjs::Array::from_js(ctx, value)?;
+        CodePart::ImportSymbol {
+          asset: asset(&value.get(0)?)?,
+          name: value.get::<String>(1)?.as_str().into(),
+        }
+      }
       "assetId" => CodePart::AssetId(asset(&value)?),
       "bundleName" => CodePart::BundleName(bundle(&value)?),
       "bundleUrl" => CodePart::BundleUrl(bundle(&value)?),
@@ -2780,12 +2816,34 @@ impl JsPlugin {
     let result = result.into_object().ok_or_else(|| {
       rquickjs::Error::new_from_js_message("generated module", "object", "Expected an object")
     })?;
-    let code = generated_code_from_js(ctx, &result.get("code")?, graph)?;
+    let exports: Option<Object> = result.get("exports")?;
+    let code = match result.get::<_, rquickjs::Value>("code")? {
+      code if exports.is_some() && (code.is_null() || code.is_undefined()) => {
+        GeneratedCode::default()
+      }
+      code => generated_code_from_js(ctx, &code, graph)?,
+    };
+    let exports = exports
+      .iter()
+      .flat_map(|exports| exports.props::<String, rquickjs::Value>())
+      .map(|entry| {
+        let (name, value) = entry?;
+        Ok((name.into(), generated_code_from_js(ctx, &value, graph)?))
+      })
+      .collect::<rquickjs::Result<Vec<_>>>()?;
     let id = match result.get::<_, Option<String>>("id")? {
       Some(id) => id,
       None => default_id()?,
     };
-    graph.with(|graph| Some(GeneratedModule::from_code(id, code, generated_for, graph)))
+    graph.with(|graph| {
+      Some(GeneratedModule::from_code(
+        id,
+        code,
+        exports,
+        generated_for,
+        graph,
+      ))
+    })
   }
 }
 
@@ -2818,10 +2876,6 @@ impl Linker for JsPlugin {
         args.set(
           "importer",
           JsAsset::from_graph(graph.clone(), dependency.importer_index),
-        )?;
-        args.set(
-          "target",
-          JsAsset::from_graph(graph.clone(), dependency.target_index),
         )?;
         match dependency.bundle_index {
           Some(index) => args.set("bundle", JsBundle::new(index as usize, graph.clone()))?,

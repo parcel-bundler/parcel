@@ -365,8 +365,10 @@ unsafe fn write_module(result: *mut ffi::GeneratedModule, module: GeneratedModul
     return;
   }
   let code = module.code.into_encoded();
+  let exports = crate::link::encode_exports(module.exports);
   unsafe {
     api::buffer_write(&mut (*result).code, code.as_ptr(), code.len());
+    api::buffer_write(&mut (*result).exports, exports.as_ptr(), exports.len());
     if let Some(id) = module.id {
       api::buffer_write_utf8(&mut (*result).id, id.as_ptr(), id.len());
     }

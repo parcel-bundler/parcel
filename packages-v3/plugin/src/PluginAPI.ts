@@ -14,6 +14,7 @@ export {
   code,
   join,
   quote,
+  importSymbol,
   requireAsset,
   assetId,
   bundleName,

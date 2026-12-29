@@ -1,4 +1,4 @@
-use std::{fmt::Write, path::Path};
+use std::{collections::BTreeMap, fmt::Write, path::Path};
 
 use parcel_plugin::{
   Asset, BuiltEntry, BundleGraph, Dependency, Diagnostic, Engines, EntryOptions, Environment,
@@ -159,24 +159,37 @@ impl Plugin for ServerFunctionLinker {
     bundle_graph: &BundleGraph,
     _options: &Options,
   ) -> Result<Option<GeneratedModule>, Diagnostic> {
-    let Some(target) = bundle_graph.asset(dependency.target) else {
-      return Ok(None);
-    };
-    if target.has_tag(SERVER_MODULE) {
-      let mut code = GeneratedCode::new();
-      for name in bundle_graph.used_exports(dependency.target) {
-        let key = format!("{name:?}");
-        write!(code, "exports[{key}] = {{id: ").map_err(link_error)?;
-        code.asset_id(dependency.target);
-        write!(code, ", name: {key}, call: (...args) => ").map_err(link_error)?;
-        code.require(dependency.target);
-        writeln!(code, "[{key}](...args)}};").map_err(link_error)?;
+    let symbols = bundle_graph.dependency_symbols(dependency.importer, dependency.dependency_index);
+    let is_server_function =
+      |asset| (bundle_graph.asset(asset)).is_some_and(|asset| asset.has_tag(SERVER_MODULE));
+    if (symbols.iter().flat_map(|symbol| &symbol.resolved))
+      .any(|(asset, _)| is_server_function(*asset))
+    {
+      let mut exports = BTreeMap::new();
+      for symbol in symbols {
+        let Some((asset, name)) = symbol.resolved else {
+          continue;
+        };
+        let mut code = GeneratedCode::new();
+        if is_server_function(asset) {
+          code.push_str("{id: ").asset_id(asset);
+          write!(code, ", name: {name:?}, call: (...args) => ").map_err(link_error)?;
+          code.import_symbol(asset, &name).push_str("(...args)}");
+        } else {
+          // The rest of a module that re-exports server functions.
+          code.import_symbol(asset, &name);
+        }
+        exports.insert(symbol.name, code);
       }
-      return Ok(Some(code.into()));
+      return Ok(Some(GeneratedModule::from_exports(exports)));
     }
 
+    let target = (bundle_graph)
+      .dependency_resolution(dependency.importer, dependency.dependency_index)
+      .asset()
+      .and_then(|asset| bundle_graph.asset(asset));
     if let Some(bundle) = dependency.bundle
-      && is_page(&target.file_path())
+      && target.is_some_and(|target| is_page(&target.file_path()))
     {
       let mut preload = GeneratedCode::new();
       preload

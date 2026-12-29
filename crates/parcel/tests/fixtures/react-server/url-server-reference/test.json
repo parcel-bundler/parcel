@@ -7,7 +7,7 @@
       "assets": ["index.jsx"],
       "context": "react-server",
       "contains": ["module.bundle.resolve(\"actions-", "registerServerActions"],
-      "notContains": ["rsc_ss"]
+      "notContains": ["$register("]
     },
     {"assets": ["actions.js"], "context": "react-server"},
     {"assets": []}

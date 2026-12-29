@@ -163,6 +163,7 @@ import Testing
     #expect(Int32(GeneratedCode.Part.importMap.rawValue) == PARCEL_CODE_IMPORT_MAP)
     #expect(Int32(GeneratedCode.Part.quoteStart.rawValue) == PARCEL_CODE_QUOTE_START)
     #expect(Int32(GeneratedCode.Part.quoteEnd.rawValue) == PARCEL_CODE_QUOTE_END)
+    #expect(Int32(GeneratedCode.Part.importSymbol.rawValue) == PARCEL_CODE_IMPORT_SYMBOL)
   }
 }
 

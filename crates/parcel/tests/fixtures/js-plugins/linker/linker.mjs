@@ -1,21 +1,18 @@
-import {Linker, code, join, requireAsset, assetId, bundleUrl, quote} from '@parcel/plugin';
+import {Linker, code, importSymbol, assetId, bundleUrl, quote} from '@parcel/plugin';
 
 export default new Linker({
-  link({target, bundle, bundleGraph}) {
+  link({dependency, bundle, bundleGraph}) {
+    const target = bundleGraph.getResolvedAsset(dependency);
     // Server functions: each export of a *.server.js module the importer uses becomes a
     // reference that knows the module's id, and calls the original.
     if (target.filePath.endsWith('.server.js')) {
-      let mod = requireAsset(target);
-      let id = assetId(target);
-      return {
-        code: join(
-          bundleGraph.getUsedExports(target).map(name => {
-            let key = JSON.stringify(name);
-            return code`exports[${key}] = {id: ${id}, name: ${key}, call: (...args) => ${mod}[${key}](...args)};`;
-          }),
-          '\n',
-        ),
-      };
+      let exports = {};
+      for (let {name, asset, exportName} of bundleGraph.getDependencySymbols(dependency)) {
+        let fn = importSymbol(asset, exportName);
+        exports[name] =
+          code`{id: ${assetId(asset)}, name: ${JSON.stringify(exportName)}, call: (...args) => ${fn}(...args)}`;
+      }
+      return {exports};
     }
 
     // Pages: a lazy import of a page resolves to its bundle's URL, and a tag that preloads it.

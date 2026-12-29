@@ -67,14 +67,20 @@ pub fn check_linker(plugin: &Path) {
   let code = output_fs
     .read_to_string(entry.dist_path())
     .expect("entry bundle was not written");
+  for export in ["add", "sum"] {
+    assert!(
+      code.contains(&format!(
+        r#"exports,"{export}",{{enumerable:true,configurable:true,get:()=>{{let value={{id: "{math}", name: "add", call: (...args) => (0,$parcel$import"#
+      )),
+      "server function reference {export} missing from:\n{code}"
+    );
+  }
   assert!(
-    code.contains(&format!(
-      r#"exports["add"] = {{id: "{math}", name: "add", call: (...args) => require("{math}")["add"](...args)}};"#
-    )),
-    "server function reference missing from:\n{code}"
+    code.contains(r#"exports,"half",{enumerable:true,get:()=>(0,$parcel$import"#),
+    "passed through symbol missing from:\n{code}"
   );
   assert!(
-    !code.contains(r#"exports["unused"]"#),
+    !code.contains(r#"exports,"unused""#),
     "unused export was linked:\n{code}"
   );
   let url = page.absolute_url();

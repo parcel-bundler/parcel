@@ -9,6 +9,7 @@ const CODE = Symbol.for('parcel.code');
 const PART = Symbol.for('parcel.code.part');
 
 type PartKind =
+  | 'importSymbol'
   | 'require'
   | 'assetId'
   | 'bundleName'
@@ -123,7 +124,7 @@ function append(parts: Array<string | CodePart>, value: GeneratedCodeValue) {
     throw callerError(
       new TypeError(
         `Cannot interpolate ${value === null ? 'null' : typeof value} into generated code. ` +
-          'Interpolate strings, numbers, generated code, or parts such as requireAsset(asset).',
+          'Interpolate strings, numbers, generated code, or parts such as importSymbol(asset, name).',
       ),
     );
   }
@@ -176,8 +177,29 @@ function object(value: unknown, what: string, fn: string): void {
 }
 
 /**
- * An expression for the asset's exports. Parcel makes sure the asset's bundle is loaded before the
- * module runs. An asset that uses top-level await is evaluated first too, but only a module that
+ * An expression for the asset's export `name`, e.g. a symbol from
+ * `BundleGraph.getDependencySymbols`, or its whole exports object for `'*'`. Like an import, it
+ * evaluates the asset before the generated module, however many symbols are imported from it, and
+ * loads the asset's bundle first.
+ */
+export function importSymbol(asset: Asset, name: string): CodePart {
+  object(asset, 'an Asset', 'importSymbol');
+  if (typeof name !== 'string') {
+    throw callerError(
+      new TypeError(
+        `importSymbol() expects the name of an export, got ${name === null ? 'null' : typeof name}`,
+      ),
+    );
+  }
+  return new CodePart('importSymbol', Object.freeze([asset, name]));
+}
+
+/**
+ * An expression that evaluates the asset where it's written, and returns its exports object, e.g.
+ * for a registry that loads modules when they're needed. Use `importSymbol` to use an export. The
+ * object only has exports that something else in the graph uses.
+ *
+ * Parcel makes sure the asset's bundle is loaded before the module runs. An asset that uses top-level await is evaluated first too, but only a module that
  * replaces a static import can require one.
  */
 export function requireAsset(asset: Asset): CodePart {

@@ -10,6 +10,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"math"
+	"slices"
 	"unicode/utf8"
 	"unsafe"
 )
@@ -19,9 +20,10 @@ import (
 // generates: either or both of [Linker] and [EntryLinker]. Parcel calls all of
 // them in parallel.
 
-// Linker decides what the importer of dependency sees in place of the asset it
+// Linker decides what the importer of dependency sees in place of what it
 // resolved to. Return the module it sees, or nil to leave the dependency to the
-// next linker.
+// next linker. The module replaces all of the symbols the dependency requests: see
+// [BundleGraph.DependencySymbols].
 //
 // For application targets, it's called for each dependency that resolves to
 // an asset, so return quickly for those the linker doesn't handle.
@@ -44,15 +46,14 @@ type EntryLinker interface {
 	LinkEntry(bundleGraph *BundleGraph, bundle BundleIndex, options *Options) (*GeneratedModule, error)
 }
 
-// LinkDependency is a dependency for a [Linker] to link, and what it resolved to.
+// LinkDependency is a dependency for a [Linker] to link. The symbols it requests,
+// and the assets they come from, are [BundleGraph.DependencySymbols].
 type LinkDependency struct {
 	// Importer is the asset whose dependency it is.
 	Importer AssetIndex
 	// DependencyIndex is the index of the dependency among the importer's, for
 	// [AssetRef.Dependency].
 	DependencyIndex int
-	// Target is the asset the dependency resolved to.
-	Target AssetIndex
 	// Bundle is the bundle the dependency loads, when it resolved to an asset in
 	// another bundle, or [InvalidBundleIndex].
 	Bundle BundleIndex
@@ -70,7 +71,17 @@ type GenerateDependency struct {
 
 // GeneratedModule is a module a linker or resolver generated from the bundle graph.
 type GeneratedModule struct {
+	// Code is the module's code. It runs before Exports are evaluated, e.g. to
+	// define something they share, or may assign its own exports. May be nil.
 	Code *GeneratedCode
+	// Exports has an expression for each of the module's exports. An export named
+	// "*" is the whole exports object. These should include every symbol the
+	// dependency requests: use [GeneratedCode.WriteImportSymbol] alone to pass one
+	// through. For import(), the importer gets a promise for them.
+	//
+	// An expression that imports a symbol is evaluated when the export is first
+	// read.
+	Exports map[string]*GeneratedCode
 	// ID is the module's ID in the output, which must be unique and stable
 	// between builds. "" for one Parcel derives from the plugin and what the
 	// module was generated for.
@@ -87,7 +98,7 @@ type GeneratedModule struct {
 //
 //	var code parcel.GeneratedCode
 //	fmt.Fprintf(&code, "exports[%q] = ", name)
-//	code.WriteAssetID(dependency.Target)
+//	code.WriteAssetID(asset)
 //	code.WriteString(";\n")
 //	return &parcel.GeneratedModule{Code: &code}, nil
 type GeneratedCode struct {
@@ -100,14 +111,15 @@ type GeneratedCode struct {
 
 // The kinds of part in a C.GeneratedModule's code.
 const (
-	codePartText       = C.PARCEL_CODE_TEXT
-	codePartRequire    = C.PARCEL_CODE_REQUIRE
-	codePartAssetID    = C.PARCEL_CODE_ASSET_ID
-	codePartBundleName = C.PARCEL_CODE_BUNDLE_NAME
-	codePartBundleURL  = C.PARCEL_CODE_BUNDLE_URL
-	codePartImportMap  = C.PARCEL_CODE_IMPORT_MAP
-	codePartQuoteStart = C.PARCEL_CODE_QUOTE_START
-	codePartQuoteEnd   = C.PARCEL_CODE_QUOTE_END
+	codePartText         = C.PARCEL_CODE_TEXT
+	codePartRequire      = C.PARCEL_CODE_REQUIRE
+	codePartAssetID      = C.PARCEL_CODE_ASSET_ID
+	codePartBundleName   = C.PARCEL_CODE_BUNDLE_NAME
+	codePartBundleURL    = C.PARCEL_CODE_BUNDLE_URL
+	codePartImportMap    = C.PARCEL_CODE_IMPORT_MAP
+	codePartQuoteStart   = C.PARCEL_CODE_QUOTE_START
+	codePartQuoteEnd     = C.PARCEL_CODE_QUOTE_END
+	codePartImportSymbol = C.PARCEL_CODE_IMPORT_SYMBOL
 )
 
 // Write appends text, implementing io.Writer. It never fails. Parcel rejects
@@ -124,10 +136,24 @@ func (c *GeneratedCode) WriteString(text string) (int, error) {
 	return len(text), nil
 }
 
-// WriteRequire appends an expression for the asset's exports. Parcel makes sure
-// the asset's bundle is loaded before the module runs. An asset that uses
-// top-level await is evaluated first too, but only a module that replaces a
-// static import can require one.
+// WriteImportSymbol appends an expression for the asset's export name, e.g. a
+// symbol from [BundleGraph.DependencySymbols], or its whole exports object for
+// "*". Like an import, it evaluates the asset before the generated module, however
+// many symbols are imported from it, and loads the asset's bundle first.
+func (c *GeneratedCode) WriteImportSymbol(asset AssetIndex, name string) {
+	c.part(codePartImportSymbol)
+	c.encoded = binary.LittleEndian.AppendUint32(c.encoded, uint32(asset))
+	c.encoded = appendSized(c.encoded, name)
+}
+
+// WriteRequire appends an expression that evaluates the asset where it's written,
+// for its exports object, e.g. for a registry that loads modules when they're
+// needed. Use [GeneratedCode.WriteImportSymbol] to use an export. The object only
+// has exports that something else in the graph uses.
+//
+// Parcel makes sure the asset's bundle is loaded before the module runs. An asset
+// that uses top-level await is evaluated first too, but only a module that replaces
+// a static import can require one.
 func (c *GeneratedCode) WriteRequire(asset AssetIndex) {
 	c.part(codePartRequire)
 	c.encoded = binary.LittleEndian.AppendUint32(c.encoded, uint32(asset))
@@ -209,6 +235,28 @@ func (c *GeneratedCode) bytes() []byte {
 	return appendText(c.encoded[:len(c.encoded):len(c.encoded)], c.text)
 }
 
+// appendSized appends data after its byte length.
+func appendSized[T string | []byte](encoded []byte, data T) []byte {
+	encoded = binary.LittleEndian.AppendUint32(encoded, uint32(len(data)))
+	return append(encoded, data...)
+}
+
+// encodeExports returns a module's exports encoded for the ABI, in order of their
+// names, so the module is the same in every build.
+func encodeExports(exports map[string]*GeneratedCode) []byte {
+	names := make([]string, 0, len(exports))
+	for name := range exports {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	var encoded []byte
+	for _, name := range names {
+		encoded = appendSized(encoded, name)
+		encoded = appendSized(encoded, exports[name].bytes())
+	}
+	return encoded
+}
+
 // appendText appends text to encoded as parts. A part's length is 32 bits, so
 // longer text is split, between characters.
 func appendText(encoded, text []byte) []byte {
@@ -275,7 +323,6 @@ func parcel_plugin_link(rawGraph C.BundleGraph, dependency *C.LinkDependency, ra
 		&LinkDependency{
 			Importer:        AssetIndex(dependency.importer),
 			DependencyIndex: int(dependency.dependency_index),
-			Target:          AssetIndex(dependency.target),
 			Bundle:          BundleIndex(dependency.bundle),
 		},
 		&Options{ptr: rawOptions},
@@ -334,6 +381,9 @@ func writeModule(raw *C.GeneratedModule, module *GeneratedModule, err error, dia
 	}
 	if code := module.Code.bytes(); len(code) > 0 {
 		C.parcel_buffer_write(&raw.code, (*C.uint8_t)(unsafe.Pointer(&code[0])), C.uintptr_t(len(code)))
+	}
+	if exports := encodeExports(module.Exports); len(exports) > 0 {
+		C.parcel_buffer_write(&raw.exports, (*C.uint8_t)(unsafe.Pointer(&exports[0])), C.uintptr_t(len(exports)))
 	}
 	writeName(&raw.id, module.ID)
 	raw.generated = true

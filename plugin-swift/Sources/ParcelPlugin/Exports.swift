@@ -378,6 +378,9 @@ public enum PluginExports<P: Plugin> {
       // Parcel allocated and sized this, so it is written field by field. Every
       // field here is in the first layout; one added later must check `size` first.
       withBytes(module.code.encoded) { parcel_buffer_write(&output.pointee.code, $0, $1) }
+      withBytes(module.encodedExports) {
+        parcel_buffer_write(&output.pointee.exports, $0, $1)
+      }
       if let id = module.id, !id.isEmpty {
         withBytes(id) { parcel_buffer_write_utf8(&output.pointee.id, $0, $1) }
       }

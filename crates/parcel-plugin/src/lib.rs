@@ -477,7 +477,9 @@ pub use ffi::AssetFlags;
 pub use ffi::BundleFlags;
 
 pub use entries::{BuiltEntry, EntryOptions, OutputFile, TargetOptions};
-pub use link::{GenerateDependency, GeneratedCode, GeneratedModule, LinkDependency};
+pub use link::{
+  DependencySymbol, GenerateDependency, GeneratedCode, GeneratedModule, LinkDependency,
+};
 pub use tag::Tag;
 
 pub type AssetIndex = ffi::AssetIndex;
@@ -1877,6 +1879,14 @@ pub trait AssetContent: Send + Sync + 'static {
 
 // ── Bundle graph ───────────────────────────────────────────────────────────
 
+/// Takes text from the start of `bytes`: its byte length, then UTF-8.
+fn read_text(bytes: &mut &[u8]) -> Option<String> {
+  let (len, rest) = bytes.split_first_chunk::<4>()?;
+  let (text, rest) = rest.split_at_checked(u32::from_le_bytes(*len) as usize)?;
+  *bytes = rest;
+  Some(String::from_utf8_lossy(text).into_owned())
+}
+
 /// Read-only view of the bundle graph during packaging or naming.
 pub struct BundleGraph<'a> {
   raw: ffi::BundleGraph,
@@ -1967,18 +1977,47 @@ impl<'a> BundleGraph<'a> {
     if !unsafe { host!(bundle_graph_get_used_exports)(&mut buf, self.raw, asset) } {
       return Vec::new();
     }
-    // Each is its length, then its bytes.
-    let mut exports = Vec::new();
     let encoded = buf.to_bytes().unwrap_or_default();
     let mut bytes = encoded.as_slice();
-    while let Some((len, rest)) = bytes.split_first_chunk::<4>() {
-      let Some((name, rest)) = rest.split_at_checked(u32::from_le_bytes(*len) as usize) else {
+    std::iter::from_fn(|| read_text(&mut bytes)).collect()
+  }
+
+  /// The symbols that one of `asset`'s dependencies requests, and the asset each comes from: those
+  /// `asset` uses, or re-exports for something that does. There are none if the dependency is only
+  /// imported for its side effects.
+  ///
+  /// Symbols come from the asset that declares them, which may be one the dependency's own target
+  /// re-exports. If `asset` needs the whole module, e.g. for `import()` or `import * as ns`, these are
+  /// all of its used exports, or a single `*` symbol if its exports aren't known, as for CommonJS
+  /// modules.
+  pub fn dependency_symbols(
+    &self,
+    asset: AssetIndex,
+    dependency_index: usize,
+  ) -> Vec<DependencySymbol> {
+    let mut buf = Buffer::default();
+    if !unsafe {
+      host!(bundle_graph_get_dependency_symbols)(&mut buf, self.raw, asset, dependency_index)
+    } {
+      return Vec::new();
+    }
+    let encoded = buf.to_bytes().unwrap_or_default();
+    let mut bytes = encoded.as_slice();
+    let mut symbols = Vec::new();
+    while let Some(name) = read_text(&mut bytes)
+      && let Some((asset, rest)) = bytes.split_first_chunk::<4>()
+    {
+      bytes = rest;
+      let Some(export_name) = read_text(&mut bytes) else {
         break;
       };
-      exports.push(String::from_utf8_lossy(name).into_owned());
-      bytes = rest;
+      let asset = AssetIndex::from_le_bytes(*asset);
+      symbols.push(DependencySymbol {
+        name,
+        resolved: (asset != AssetIndex::MAX).then_some((asset, export_name)),
+      });
     }
-    exports
+    symbols
   }
 
   /// The resolution of one of `asset`'s dependencies. [`Invalid`] for an index
@@ -2182,6 +2221,22 @@ pub enum BundleGraphDependencyResolution {
     asset_index: AssetIndex,
   },
   Internalized(AssetIndex),
+}
+
+impl BundleGraphDependencyResolution {
+  /// The asset for the file that the dependency's specifier resolved to, if any. The symbols the
+  /// dependency requests may come from other assets, which the file re-exports: see
+  /// [`BundleGraph::dependency_symbols`].
+  pub fn asset(&self) -> Option<AssetIndex> {
+    match *self {
+      BundleGraphDependencyResolution::Asset(asset)
+      | BundleGraphDependencyResolution::Internalized(asset)
+      | BundleGraphDependencyResolution::Bundle {
+        asset_index: asset, ..
+      } => Some(asset),
+      _ => None,
+    }
+  }
 }
 
 // ── Bundle ─────────────────────────────────────────────────────────────────
@@ -2890,9 +2945,10 @@ pub trait Plugin: Sized + Send + Sync {
   }
 
   /// Called once the application bundle graph is complete, for each dependency that
-  /// resolves to an asset, in parallel. Return the module the importer sees in place of the
-  /// asset, or `None` to leave the dependency to the next linker. Override when acting as a
-  /// linker, and return quickly for dependencies the linker doesn't handle.
+  /// resolves to an asset, in parallel. Return the module the importer sees in place of what it
+  /// resolved to, or `None` to leave the dependency to the next linker. The module replaces all of
+  /// the symbols the dependency requests (see [`BundleGraph::dependency_symbols`]). Override when
+  /// acting as a linker, and return quickly for dependencies the linker doesn't handle.
   fn link(
     &self,
     _dependency: &LinkDependency,

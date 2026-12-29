@@ -302,6 +302,12 @@ impl Transformer for JsTransformer {
     asset
       .flags
       .set(AssetFlags::HAS_TOP_LEVEL_AWAIT, res.has_top_level_await);
+    // Its exports are server references, including those it re-exports from other modules.
+    asset.flags.set(
+      AssetFlags::KEEPS_REEXPORTS,
+      asset.target.environment == Environment::ReactServer
+        && directives.iter().any(|directive| directive == "use server"),
+    );
     let output = if JsContent::keeps_ast(&asset.target) {
       let mut ast = res.ast;
       // Minified output has no comments: swc's minifier and code generator print every comment
