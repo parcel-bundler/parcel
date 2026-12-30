@@ -1,0 +1,145 @@
+[
+  {
+    "description": "tree shaking: static accesses of a named import of a namespace re-exported by name remove its unused exports",
+    "input": "named.js",
+    "options": {
+      "mode": "production"
+    },
+    "output": "foo",
+    "bundles": [
+      {
+        "type": "js",
+        "assets": [
+          "foo.js",
+          "impl.js",
+          "named.js"
+        ],
+        "notContains": [
+          "big-sentinel",
+          "other-sentinel"
+        ]
+      }
+    ]
+  },
+  {
+    "description": "tree shaking: static accesses of a named import of a namespace re-exported by name work in development",
+    "input": "named.js",
+    "output": "foo"
+  },
+  {
+    "description": "tree shaking: static accesses of a default import of a namespace re-exported as default remove its unused exports",
+    "input": "default.js",
+    "options": {
+      "mode": "production"
+    },
+    "output": "foo",
+    "bundles": [
+      {
+        "type": "js",
+        "assets": [
+          "default.js",
+          "foo.js",
+          "impl.js"
+        ],
+        "notContains": [
+          "big-sentinel",
+          "other-sentinel"
+        ]
+      }
+    ]
+  },
+  {
+    "description": "tree shaking: static accesses of a default import of a namespace re-exported as default work in development",
+    "input": "default.js",
+    "output": "foo"
+  },
+  {
+    "description": "tree shaking: static accesses of a named import of an `export * as` namespace remove its unused exports",
+    "input": "star-as.js",
+    "options": {
+      "mode": "production"
+    },
+    "output": "foo",
+    "bundles": [
+      {
+        "type": "js",
+        "assets": [
+          "foo.js",
+          "impl.js",
+          "star-as.js"
+        ],
+        "notContains": [
+          "big-sentinel",
+          "other-sentinel"
+        ]
+      }
+    ]
+  },
+  {
+    "description": "tree shaking: static accesses of a named import of an `export * as` namespace work in development",
+    "input": "star-as.js",
+    "output": "foo"
+  },
+  {
+    "description": "tree shaking: static accesses of a named import of a namespace re-exported through a chain remove its unused exports",
+    "input": "chain.js",
+    "options": {
+      "mode": "production"
+    },
+    "output": "foo",
+    "bundles": [
+      {
+        "type": "js",
+        "assets": [
+          "chain.js",
+          "foo.js",
+          "impl.js"
+        ],
+        "notContains": [
+          "big-sentinel",
+          "other-sentinel"
+        ]
+      }
+    ]
+  },
+  {
+    "description": "tree shaking: static accesses of a named import of a namespace re-exported through a chain work in development",
+    "input": "chain.js",
+    "output": "foo"
+  },
+  {
+    "description": "tree shaking: a namespace re-exported by name keeps all exports when another importer uses it whole",
+    "input": "mixed.js",
+    "options": {
+      "mode": "production"
+    },
+    "output": [
+      "foo",
+      "big,foo,other"
+    ],
+    "bundles": [
+      {
+        "type": "js",
+        "assets": [
+          "big.js",
+          "foo.js",
+          "impl.js",
+          "keys.js",
+          "mixed.js"
+        ],
+        "contains": [
+          "big-sentinel",
+          "other-sentinel"
+        ]
+      }
+    ]
+  },
+  {
+    "description": "tree shaking: static accesses of a namespace re-exported by name work with HMR",
+    "input": "named.js",
+    "options": {
+      "hmr": true
+    },
+    "output": "foo"
+  }
+]

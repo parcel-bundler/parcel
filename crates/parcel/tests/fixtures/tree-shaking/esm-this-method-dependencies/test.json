@@ -1,0 +1,15 @@
+[
+  {
+    "description": "tree shaking: `this` reads in object methods don't import the whole namespace of the module's dependencies",
+    "input": "index.js",
+    "options": {"mode": "production"},
+    "output": "checked",
+    "bundles": [
+      {
+        "type": "js",
+        "assets": ["index.js", "make.js", "schemas.js"],
+        "notContains": ["locale-sentinel"]
+      }
+    ]
+  }
+]

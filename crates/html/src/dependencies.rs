@@ -1079,6 +1079,7 @@ impl<'arena, 'a> DependencyCollector<'arena, 'a> {
           symbol,
           resolved: SymbolResolution::None,
           owners: Vec::new(),
+          members: None,
         });
       }
     }

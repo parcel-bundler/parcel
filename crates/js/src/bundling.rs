@@ -485,6 +485,7 @@ impl Body {
       symbol: symbol.clone(),
       owners: Vec::new(),
       resolved,
+      members: None,
     });
   }
 }
