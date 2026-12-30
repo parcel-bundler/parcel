@@ -1286,7 +1286,7 @@ fn request_symbol(
     None,
     // Without an importer, the symbol may be read through the module's exports object.
     true,
-    None,
+    members,
     resolve_set,
   )
 }
