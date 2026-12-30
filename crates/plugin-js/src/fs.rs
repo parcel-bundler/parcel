@@ -686,12 +686,15 @@ impl Fs {
     )
   }
 
+  /// Whether `path` exists, following symlinks. It asks the file system for the path's kind, not
+  /// its metadata, so a tracking file system records only whether it exists: a plugin that checks
+  /// for a file is invalidated when it's created or deleted, but not each time it's edited.
   pub fn exists_sync<'js>(ctx: Ctx<'js>, path: String) -> bool {
     let fs = ctx.userdata::<FileSystemData>().unwrap().0.clone();
-    resolve_fs_path(&ctx, &path)
-      .ok()
-      .and_then(|path| fs.stat(path))
-      .is_some()
+    resolve_fs_path(&ctx, &path).is_ok_and(|path| {
+      fs.kind(path)
+        .intersects(FileKind::IS_FILE | FileKind::IS_DIR)
+    })
   }
 
   pub fn stat_sync<'js>(ctx: Ctx<'js>, path: String) -> rquickjs::Result<Value<'js>> {

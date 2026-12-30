@@ -6,12 +6,12 @@
     "bundles": [
       {
         "assets": ["barrel.js", "index.jsx"],
-        "context": "react-server",
+        "context": "node",
         "outputFormat": "esmodule"
       },
       {
         "assets": ["StarPage.jsx", "dynamic.js"],
-        "context": "react-server",
+        "context": "node",
         "outputFormat": "esmodule"
       },
       {

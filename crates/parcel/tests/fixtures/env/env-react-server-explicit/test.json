@@ -1,0 +1,26 @@
+{
+  "description": "inlineEnvironment selects more variables to inline in React servers",
+  "input": "index.js",
+  "options": {
+    "env": {
+      "A_1": "abc",
+      "B_1": "def"
+    }
+  },
+  "bundles": [
+    {
+      "assets": [
+        "index.js"
+      ],
+      "contains": [
+        "process.env.A_1",
+        "\"def\""
+      ],
+      "notContains": [
+        "process.env.NODE_ENV",
+        "process.env.B_1"
+      ]
+    }
+  ],
+  "skipNodeModules": true
+}

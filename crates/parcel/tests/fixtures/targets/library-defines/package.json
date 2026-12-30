@@ -1,0 +1,9 @@
+{
+  "source": "index.js",
+  "main": "dist/main.js",
+  "module": "dist/module.mjs",
+  "targets": {
+    "main": {"defines": {"__FORMAT__": "\"commonjs\""}},
+    "module": {"defines": {"__FORMAT__": "\"esmodule\""}}
+  }
+}

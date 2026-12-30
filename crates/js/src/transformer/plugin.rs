@@ -103,7 +103,7 @@ impl Transformer for JsTransformer {
     let config = config(&mut asset, options, fs, self)?;
     let source_size = config.code.len();
     let mut resolver = parcel_resolver::Resolver::parcel(options.project_root);
-    resolver.conditions |= ExportsCondition::NODE | ExportsCondition::SOURCE;
+    resolver.conditions.flags |= ExportsCondition::NODE | ExportsCondition::SOURCE;
     // Macros run in Node, so ignore the browser field.
     resolver.entries.remove(parcel_resolver::Fields::BROWSER);
 
@@ -201,10 +201,7 @@ impl Transformer for JsTransformer {
     if let Some(target) = res.target {
       asset.target = target;
     } else if directives.iter().any(|d| d == "use server-entry") {
-      if !matches!(
-        asset.target.environment,
-        Environment::Node | Environment::ReactServer
-      ) {
+      if !asset.target.environment.is_server() {
         return Err(DiagnosticList(vec![Diagnostic {
           origin: Some("@parcel/transformer-js".into()),
           message: "use server-entry must be imported in a server environment".into(),
@@ -221,11 +218,11 @@ impl Transformer for JsTransformer {
 
     // Avoid unnecessary shared bundles between actual client code and server code that explicitly
     // runs in the client environment (e.g. React during SSR).
-    if asset.target.environment != Environment::ReactClient
+    if asset.target.environment.is_server()
       && res
         .dependencies
         .iter()
-        .any(|dep| dep.target.environment == Environment::ReactClient)
+        .any(|dep| dep.target.is_isomorphic())
     {
       asset.flags.remove(AssetFlags::IS_BUNDLE_SPLITTABLE);
     }
@@ -305,6 +302,12 @@ impl Transformer for JsTransformer {
     asset
       .flags
       .set(AssetFlags::HAS_TOP_LEVEL_AWAIT, res.has_top_level_await);
+    // Its exports are server references, including those it re-exports from other modules.
+    asset.flags.set(
+      AssetFlags::KEEPS_REEXPORTS,
+      asset.target.is_react_server()
+        && directives.iter().any(|directive| directive == "use server"),
+    );
     let output = if JsContent::keeps_ast(&asset.target) {
       let mut ast = res.ast;
       // Minified output has no comments: swc's minifier and code generator print every comment
@@ -330,6 +333,11 @@ impl Transformer for JsTransformer {
     };
     asset.content = Arc::new(JsContent {
       source_size,
+      declaration_graph: if offset == 0 && export_offset == 0 {
+        res.declaration_graph
+      } else {
+        None
+      },
       output,
       shebang: res.shebang,
       directives,
@@ -619,6 +627,18 @@ fn config(
     }
   }
 
+  // Server code reads its environment when it runs, except for NODE_ENV. An explicit config can inline more.
+  let inlined_server_env = asset.target.environment.is_node().then(|| {
+    let mut inlined = match &transformer.inline_environment {
+      Some(_) => env.clone(),
+      None => HashMap::new(),
+    };
+    if let Some(node_env) = options.env.get("NODE_ENV") {
+      inlined.insert("NODE_ENV".into(), node_env.as_str().into());
+    }
+    inlined
+  });
+
   Ok(Config {
     filename: asset.loc.url.to_file_path()?,
     url: asset.loc.url.clone(),
@@ -631,6 +651,7 @@ fn config(
       asset.ty.clone()
     },
     env,
+    inlined_server_env,
     inline_fs,
     jsx_pragma: jsx_pragma.map(|s| s.to_string()),
     jsx_pragma_frag: jsx_pragma_frag.map(|s| s.to_string()),

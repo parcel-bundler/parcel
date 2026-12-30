@@ -1,0 +1,13 @@
+{
+  "private": true,
+  "dependencies": {
+    "react": "^19"
+  },
+  "targets": {
+    "default": {
+      "context": "node",
+      "includeNodeModules": false,
+      "publicUrl": "/docs/"
+    }
+  }
+}

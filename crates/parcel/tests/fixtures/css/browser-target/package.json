@@ -1,0 +1,16 @@
+{
+  "private": true,
+  "targets": {
+    "app": {
+      "context": "node",
+      "environments": {
+        "browser": {
+          "distDir": "./dist/public",
+          "publicUrl": "/static/",
+          "engines": {"browsers": "safari 12"},
+          "optimize": false
+        }
+      }
+    }
+  }
+}

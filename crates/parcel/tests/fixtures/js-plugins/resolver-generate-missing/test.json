@@ -1,0 +1,14 @@
+{
+  "description": "a dependency resolved with `generate`, whose resolver generates nothing for it, is an error pointing at the import",
+  "options": {"config": ".parcelrc"},
+  "input": "index.js",
+  "diagnostics": [
+    {
+      "message": "The resolver of 'virtual:pages', imported from ",
+      "codeFrames": [
+        {"codeHighlights": [{"start": {"line": 1, "column": 21}}]}
+      ],
+      "hints": ["A resolver resolved it with `generate`. Return a module for it from that resolver's `generate` method."]
+    }
+  ]
+}

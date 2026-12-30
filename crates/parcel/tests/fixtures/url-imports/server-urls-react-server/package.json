@@ -1,0 +1,8 @@
+{
+  "private": true,
+  "targets": {
+    "default": {
+      "context": "react-server"
+    }
+  }
+}

@@ -4,8 +4,5 @@
   "dependencies": {
     "react": "^19"
   },
-  "engines": {
-    "node": ">=22"
-  },
   "type": "module"
 }

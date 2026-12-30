@@ -71,6 +71,7 @@ fn number_expr(value: u32) -> Expr {
 #[derive(Debug)]
 pub enum ResolvedSymbol<'a> {
   EsmDefault,
+  Split(&'a str),
   Symbol(&'a str),
 }
 
@@ -81,7 +82,7 @@ impl<'a> serde::Serialize for ResolvedSymbol<'a> {
   {
     match self {
       ResolvedSymbol::EsmDefault => "default".serialize(serializer),
-      ResolvedSymbol::Symbol(s) => s.serialize(serializer),
+      ResolvedSymbol::Split(s) | ResolvedSymbol::Symbol(s) => s.serialize(serializer),
     }
   }
 }
@@ -206,49 +207,38 @@ pub fn tree_shake<'a>(
       uses_relative_require: Cell::new(false),
     };
 
+    ast.program.visit_mut_with(&mut shake);
     if !minify {
-      ast.program.visit_mut_with(&mut shake);
       return shake.helpers;
     }
 
+    let mut params = vec![
+      Ident::new("module".into(), DUMMY_SP, wrapper_ctxt).into(),
+      Ident::new("exports".into(), DUMMY_SP, wrapper_ctxt).into(),
+    ];
+    if shake.uses_relative_require.get() {
+      params.push(shake.relative_require_ident().into());
+    }
     let module = std::mem::take(&mut ast.program);
-    let mut wrapper = FnExpr {
-      ident: None,
-      function: Box::new(Function {
-        params: vec![
-          Ident::new("module".into(), DUMMY_SP, wrapper_ctxt).into(),
-          Ident::new("exports".into(), DUMMY_SP, wrapper_ctxt).into(),
-        ],
-        body: Some(FunctionBody {
-          stmts: module
-            .body
-            .into_iter()
-            .map(|item| match item {
-              ModuleItem::Stmt(stmt) => stmt,
-              ModuleItem::ModuleDecl(_) => item.expect_stmt(),
-            })
-            .collect(),
-          ..Default::default()
-        }),
+    let wrapper = Box::new(Function {
+      params,
+      body: Some(FunctionBody {
+        stmts: module
+          .body
+          .into_iter()
+          .map(ModuleItem::expect_stmt)
+          .collect(),
         ..Default::default()
       }),
-    };
-
-    // Visit the wrapper's children so its body is still treated as the module's top level.
-    wrapper.function.visit_mut_children_with(&mut shake);
-    if shake.uses_relative_require.get() {
-      wrapper
-        .function
-        .params
-        .push(shake.relative_require_ident().into());
-    }
+      ..Default::default()
+    });
 
     let program = swc_core::ecma::minifier::optimize(
       Program::Module(Module {
         body: vec![ModuleItem::ModuleDecl(ModuleDecl::ExportDefaultDecl(
           ExportDefaultDecl {
             span: DUMMY_SP,
-            decl: DefaultDecl::Fn(wrapper),
+            decl: DefaultDecl::Fn(wrapper.into()),
           },
         ))],
         ..Default::default()
@@ -471,6 +461,14 @@ impl<'a> TreeShake<'a> {
       .get(specifier.value.to_string_lossy().as_ref())
     {
       Some(Resolution::EsmAsset(_)) => Required::Flagged,
+      // The object assembled from individual symbols already exposes the interop-adjusted
+      // default through its getter. Wrapping it again would return the entire object.
+      Some(Resolution::Symbols(symbols))
+        if symbols.iter().any(|(name, ..)| *name == "default")
+          && !symbols.iter().any(|(name, ..)| *name == "*") =>
+      {
+        Required::Flagged
+      }
       Some(Resolution::Excluded) => Required::Excluded,
       _ => return,
     };
@@ -752,48 +750,51 @@ impl<'a> VisitMut for TreeShake<'a> {
                 props: es_module_flag
                   .into_iter()
                   .chain(symbols.iter().map(|(key, id, exp)| {
-                    let prop = if matches!(exp, ResolvedSymbol::Symbol(exp) if *exp == "*") {
+                    let key = || PropName::Str((*key).into());
+                    let value = |expr| {
                       Prop::KeyValue(KeyValueProp {
-                        key: PropName::Str((*key).into()),
-                        value: Box::new(self.require_call(id)),
+                        key: key(),
+                        value: Box::new(expr),
                       })
-                    } else {
+                    };
+                    let getter = |stmts| {
                       Prop::Getter(GetterProp {
                         span: DUMMY_SP,
-                        key: PropName::Str((*key).into()),
+                        key: key(),
                         function: Box::new(Function {
                           body: Some(FunctionBody {
-                            stmts: match exp {
-                              ResolvedSymbol::EsmDefault => {
-                                vec![quote!(
-                                  "return $required.default;" as Stmt,
-                                  required: Expr = self.require_call(id),
-                                )]
-                              }
-                              ResolvedSymbol::Symbol(exp) if *exp == "default" => {
-                                vec![
-                                  quote!(
-                                    "var m = $required;" as Stmt,
-                                    required: Expr = self.require_call(id),
-                                  ),
-                                  quote!("return m.__esModule ? m.default : m;" as Stmt),
-                                ]
-                              }
-                              ResolvedSymbol::Symbol(exp) => {
-                                vec![quote!(
-                                  "return $required[$exp];" as Stmt,
-                                  required: Expr = self.require_call(id),
-                                  exp: Expr = (*exp).into()
-                                )]
-                              }
-                            },
+                            stmts,
                             ..Default::default()
                           }),
                           ..Default::default()
                         }),
                       })
                     };
-
+                    let required = self.require_call(id);
+                    let prop = match exp {
+                      // A getter alone would delay initialization until the first
+                      // read, after subsequent static imports. Synchronous parts
+                      // publish immutable bindings, so read them immediately.
+                      ResolvedSymbol::Split(name) => value(quote!(
+                        "$required[$name]" as Expr,
+                        required: Expr = required,
+                        name: Expr = (*name).into()
+                      )),
+                      ResolvedSymbol::Symbol("*") => value(required),
+                      ResolvedSymbol::EsmDefault => getter(vec![quote!(
+                        "return $required.default;" as Stmt,
+                        required: Expr = required,
+                      )]),
+                      ResolvedSymbol::Symbol("default") => getter(vec![
+                        quote!("var m = $required;" as Stmt, required: Expr = required),
+                        quote!("return m.__esModule ? m.default : m;" as Stmt),
+                      ]),
+                      ResolvedSymbol::Symbol(exp) => getter(vec![quote!(
+                        "return $required[$exp];" as Stmt,
+                        required: Expr = required,
+                        exp: Expr = (*exp).into()
+                      )]),
+                    };
                     PropOrSpread::Prop(Box::new(prop))
                   }))
                   .collect(),

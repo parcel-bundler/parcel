@@ -1,0 +1,5 @@
+{
+  "targets": {
+    "server": {"context": "bun", "outputFormat": "esmodule", "includeNodeModules": true}
+  }
+}

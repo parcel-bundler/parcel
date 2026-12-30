@@ -6,6 +6,10 @@ use swc_core::{
     ast::*,
     atoms::Atom as JsWord,
     preset_env::{Feature, Versions},
+    transforms::base::{
+      hygiene::Config as HygieneConfig,
+      rename::{Renamer, renamer},
+    },
     utils::stack_size::maybe_grow_default,
     visit::{VisitMut, VisitMutWith},
   },
@@ -20,14 +24,14 @@ use crate::{
   },
 };
 
-/// Converts `module` from ESM to CommonJS in place, returning the ESM helpers it calls and the
-/// length of its prologue (see `Esm2Cjs::prologue_len`). The helpers are functions the packager
-/// defines alongside the module (see `EsmHelpers`), which it calls directly.
+/// Converts `module` from ESM to CommonJS in place, returning the ESM helpers it calls, the length
+/// of its prologue (see `Esm2Cjs::prologue_len`), and whether it was an ES module. The helpers are
+/// functions the packager defines alongside the module (see `EsmHelpers`), which it calls directly.
 pub fn esm2cjs(
   module: &mut Module,
   unresolved_mark: Mark,
   versions: Option<Versions>,
-) -> (EsmHelpers, usize) {
+) -> (EsmHelpers, usize, bool) {
   let mut visitor = Esm2Cjs {
     imports: HashMap::new(),
     require_names: HashMap::new(),
@@ -45,7 +49,44 @@ pub fn esm2cjs(
   };
 
   module.visit_mut_with(&mut visitor);
-  (visitor.helpers, visitor.prologue_len)
+  (visitor.helpers, visitor.prologue_len, visitor.is_esm)
+}
+
+/// The packager adds the CommonJS wrapper as text in development. Reserve its parameters
+/// when naming top-level bindings in converted ES modules, even if no code refers to them.
+pub(super) fn module_hygiene(global_mark: Mark) -> impl VisitMut {
+  let top_level = SyntaxContext::empty().apply_mark(global_mark);
+  renamer(
+    HygieneConfig::hygiene_default(),
+    ModuleRenamer { top_level },
+  )
+}
+
+struct ModuleRenamer {
+  top_level: SyntaxContext,
+}
+
+impl Renamer for ModuleRenamer {
+  type Target = JsWord;
+  const MANGLE: bool = false;
+  const RESET_N: bool = true;
+
+  fn new_name_for(&self, (name, ctxt): &Id, n: &mut usize) -> JsWord {
+    // Follow SWC's hygiene suffixes, skipping the original name only for wrapper conflicts.
+    if *n == 0
+      && *ctxt == self.top_level
+      && matches!(name.as_ref(), "module" | "exports" | "require")
+    {
+      *n = 1;
+    }
+    let candidate = if *n == 0 {
+      name.clone()
+    } else {
+      format!("{name}{n}").into()
+    };
+    *n += 1;
+    candidate
+  }
 }
 
 struct Esm2Cjs {
@@ -666,7 +707,15 @@ impl VisitMut for Esm2Cjs {
           *node = Expr::Ident(get_undefined_ident(self.unresolved_mark));
         }
       }
-      Expr::Call(call) if call.callee.is_import() => {
+      // A specifier that isn't a string literal can't be resolved at build time, so it stays a
+      // native import() of a runtime URL.
+      Expr::Call(call)
+        if call.callee.is_import()
+          && matches!(
+            call.args.first().map(|arg| &*arg.expr),
+            Some(Expr::Lit(Lit::Str(_)))
+          ) =>
+      {
         *node = quote!(
           "Promise.resolve($require($specifier))" as Expr,
           require: Ident = Ident::new("require".into(), DUMMY_SP, SyntaxContext::empty().apply_mark(self.unresolved_mark)),
@@ -710,7 +759,7 @@ mod tests {
 
   #[test]
   fn calls_esm_helpers() {
-    let (output, (helpers, prologue_len)) = run_with_transformation(
+    let (output, (helpers, prologue_len, _)) = run_with_transformation(
       "export const foo = 42; export default function bar() {} export {foo as 'foo-bar'};",
       |context, module| esm2cjs(module, context.unresolved_mark, None),
     );
@@ -746,5 +795,16 @@ mod tests {
     ));
     assert!(output.contains(r#"$parcel$export(exports, "__proto__", ()=>b)"#));
     assert_eq!(prologue_len, 3);
+  }
+
+  #[test]
+  fn keeps_runtime_dynamic_imports_native() {
+    let (output, _) = run_with_transformation(
+      "export const a = import('./a'); export const b = import(url);",
+      |context, module| esm2cjs(module, context.unresolved_mark, None),
+    );
+
+    assert!(output.contains("Promise.resolve(require('./a'))"));
+    assert!(output.contains("import(url)"));
   }
 }

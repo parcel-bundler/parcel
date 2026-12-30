@@ -36,6 +36,12 @@
 #include <stdbool.h>
 
 /**
+ * A bundle index no bundle has, where there is no bundle to point at. Index 0 is
+ * a valid bundle, so it can't serve.
+ */
+#define PARCEL_INVALID_BUNDLE_INDEX SIZE_MAX
+
+/**
  * The plugin ABI implemented by this build of Parcel.
  *
  * Bumped whenever a change would make an existing plugin binary unsafe to load:
@@ -81,6 +87,61 @@
  */
 #define PARCEL_ABI_VERSION 1
 
+/**
+ * A run of UTF-8 text: a `uint32_t` byte length, then the bytes.
+ */
+#define PARCEL_CODE_TEXT 0
+
+/**
+ * An expression that evaluates an asset where it's written, for its exports object: a `uint32_t`
+ * asset index. It only has the exports something else uses, and the build fails if the asset isn't
+ * in a bundle. Parcel makes sure the asset's bundle is loaded before the module runs. An asset that
+ * uses top-level await is evaluated first too, but only a module that replaces a static import can
+ * require one.
+ */
+#define PARCEL_CODE_REQUIRE 1
+
+/**
+ * A string literal of an asset's id, which it keeps in the output: a `uint32_t` asset index.
+ */
+#define PARCEL_CODE_ASSET_ID 2
+
+/**
+ * A string literal of a bundle's final name, relative to its target's dist directory: a
+ * `uint64_t` bundle index.
+ */
+#define PARCEL_CODE_BUNDLE_NAME 3
+
+/**
+ * A string literal of a bundle's final URL: a `uint64_t` bundle index.
+ */
+#define PARCEL_CODE_BUNDLE_URL 4
+
+/**
+ * An object literal mapping the stable keys of the bundles whose final names differ from them
+ * to their final names: a `uint32_t` count, then that many `uint64_t` bundle indices.
+ */
+#define PARCEL_CODE_IMPORT_MAP 5
+
+/**
+ * Starts a string literal of the parts up to the matching `PARCEL_CODE_QUOTE_END`, once the
+ * ids and names they refer to are filled in. Quotes may nest.
+ */
+#define PARCEL_CODE_QUOTE_START 6
+
+/**
+ * Ends the string literal the last unmatched `PARCEL_CODE_QUOTE_START` started.
+ */
+#define PARCEL_CODE_QUOTE_END 7
+
+/**
+ * An expression for an export of an asset, e.g. a symbol from
+ * `parcel_bundle_graph_get_dependency_symbols()`: a `uint32_t` asset index, then the export's name
+ * as a `uint32_t` byte length and UTF-8. `*` is the whole exports object. Like an import, it
+ * evaluates the asset before the module, and loads its bundle first.
+ */
+#define PARCEL_CODE_IMPORT_SYMBOL 8
+
 enum BundleBehavior
 #if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
   : uint8_t
@@ -111,6 +172,10 @@ enum BundleGraphResolutionType
   PARCEL_BUNDLE_GRAPH_RESOLUTION_ASSET = 5,
   PARCEL_BUNDLE_GRAPH_RESOLUTION_BUNDLE = 6,
   PARCEL_BUNDLE_GRAPH_RESOLUTION_INTERNALIZED = 7,
+  /**
+   * A module its resolver generates (`parcel_plugin_generate()`). There's no asset.
+   */
+  PARCEL_BUNDLE_GRAPH_RESOLUTION_GENERATED = 8,
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L
@@ -181,6 +246,19 @@ enum ImportType
    * The bundle's contents as bytes.
    */
   PARCEL_IMPORT_TYPE_BYTES = 4,
+  /**
+   * Nothing: the file is built, as a bundle of its own in its environment, but the importer
+   * never loads it, and no linker is asked about it. E.g. to include a browser module's server
+   * functions in the server's build.
+   */
+  PARCEL_IMPORT_TYPE_NONE = 5,
+  /**
+   * The files that load the module in a page, for a server to render tags for: an object with
+   * `scripts`, `preloads` and `styles`, each a list of objects with the file's `url`. The
+   * importer never loads the module. In the importer's own environment, make the dependency
+   * isolated so the module gets a bundle group of its own.
+   */
+  PARCEL_IMPORT_TYPE_ASSETS = 6,
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L
@@ -224,8 +302,28 @@ enum Environment
   PARCEL_ENV_NODE = 4,
   PARCEL_ENV_ELECTRON_MAIN = 5,
   PARCEL_ENV_ELECTRON_RENDERER = 6,
+  /**
+   * Deprecated and reserved: Parcel never returns it. Use `PARCEL_ENV_BROWSER`, which it's read
+   * as.
+   */
   PARCEL_ENV_REACT_CLIENT = 7,
+  /**
+   * Deprecated and reserved: Parcel never returns it. Use the server's runtime, e.g.
+   * `PARCEL_ENV_NODE`, which it's read as, with `PARCEL_EXPORTS_CONDITION_REACT_SERVER`.
+   */
   PARCEL_ENV_REACT_SERVER = 8,
+  /**
+   * Bun.
+   */
+  PARCEL_ENV_BUN = 9,
+  /**
+   * Deno.
+   */
+  PARCEL_ENV_DENO = 10,
+  /**
+   * Cloudflare Workers.
+   */
+  PARCEL_ENV_WORKERD = 11,
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L
@@ -359,6 +457,11 @@ enum ResolutionType
   PARCEL_RESOLUTION_FILE_PATH = 1,
   PARCEL_RESOLUTION_EXTERNAL = 2,
   PARCEL_RESOLUTION_EXCLUDED = 3,
+  /**
+   * A module this resolver generates once the bundle graph is complete, with
+   * `parcel_plugin_generate()`, e.g. one listing assets a framework found in it. There's no file.
+   */
+  PARCEL_RESOLUTION_GENERATED = 4,
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L
@@ -524,6 +627,35 @@ enum FileKind
 typedef enum FileKind FileKind;
 #else
 typedef uint8_t FileKind;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
+ * Which of a `TargetOptions`' optional fields are set. The others are filled in as for any entry.
+ */
+enum TargetOptionFlags
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint8_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+  PARCEL_TARGET_HAS_OUTPUT_FORMAT = (1 << 0),
+  PARCEL_TARGET_HAS_SOURCE_TYPE = (1 << 1),
+  PARCEL_TARGET_HAS_SHOULD_OPTIMIZE = (1 << 2),
+  PARCEL_TARGET_HAS_INCLUDE_NODE_MODULES = (1 << 3),
+  /**
+   * `defines` is set, even when it's empty.
+   */
+  PARCEL_TARGET_HAS_DEFINES = (1 << 4),
+  /**
+   * `conditions` is set, even when it's empty.
+   */
+  PARCEL_TARGET_HAS_CONDITIONS = (1 << 5),
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum TargetOptionFlags TargetOptionFlags;
+#else
+typedef uint8_t TargetOptionFlags;
 #endif // __STDC_VERSION__ >= 202311L
 #endif // __cplusplus
 
@@ -731,6 +863,17 @@ typedef struct BundleGraphDependencyResolution {
  */
 typedef uint64_t Dependency;
 
+typedef uint8_t EnvironmentFFI;
+
+/**
+ * The name of a package `exports` condition without a `PARCEL_EXPORTS_CONDITION_*` flag, e.g. a
+ * runtime's (`workerd`) or a framework's. Not NUL-terminated.
+ */
+typedef struct CustomCondition {
+  const uint8_t *name;
+  uintptr_t name_len;
+} CustomCondition;
+
 /**
  * Dependency descriptor passed to `parcel_asset_add_dependency()` and `parcel_asset_resolve()`.
  *
@@ -778,6 +921,22 @@ typedef struct DependencyOptions {
    * `PARCEL_IMPORT_TYPE_*`
    */
   ImportType import_type;
+  /**
+   * Whether `environment` is set. Otherwise the dependency is in the asset's environment.
+   */
+  bool has_environment;
+  /**
+   * `PARCEL_ENV_*`: the environment the dependency is resolved and built in, as with the
+   * `with {env: '...'}` import attribute, e.g. to include server code from a browser module.
+   */
+  EnvironmentFFI environment;
+  /**
+   * Conditions without a `PARCEL_EXPORTS_CONDITION_*` flag to resolve the dependency with, besides
+   * `conditions`: an array of `custom_conditions_len`. Check
+   * `PARCEL_HAS_FIELD(dep, custom_conditions_len)` before setting them.
+   */
+  const struct CustomCondition *custom_conditions;
+  uintptr_t custom_conditions_len;
 } DependencyOptions;
 
 /**
@@ -824,7 +983,8 @@ typedef uint64_t DiagnosticsRef;
  * `size` (`PARCEL_HAS_FIELD()` checks), and the plugin before calling
  * `parcel_asset_resolve()`, as `ResolveResult result = {.size = sizeof(ResolveResult)};`.
  *
- * When type == PARCEL_RESOLUTION_FILE_PATH, fill `file_path` (and optionally `pipeline`) via `parcel_buffer_alloc()`.
+ * When type == PARCEL_RESOLUTION_FILE_PATH, fill `file_path` (and optionally `pipeline` and
+ * `code`) via `parcel_buffer_alloc()`.
  */
 typedef struct ResolveResult {
   /**
@@ -837,6 +997,35 @@ typedef struct ResolveResult {
   ResolutionType resolution_type;
   struct Buffer file_path;
   struct Buffer pipeline;
+  /**
+   * The asset's contents, for a module the resolver generates rather than one read from
+   * `file_path`, which then only names it: its type comes from the extension, and relative
+   * imports in it resolve from its directory. Left unset (NULL) to read the file. Parcel never
+   * sets it in `parcel_asset_resolve()`. Check `PARCEL_HAS_FIELD(result, code)` before writing
+   * it.
+   */
+  struct Buffer code;
+  /**
+   * Tags for the asset the file path names (see `parcel_asset_has_tag()`): their 16-byte ids,
+   * one after another. Left unset (NULL) for none. Parcel never sets it in
+   * `parcel_asset_resolve()`. Check `PARCEL_HAS_FIELD(result, tags)` before writing it.
+   */
+  struct Buffer tags;
+  /**
+   * Whether `code` is the asset's contents even if it's unset, for a generated module that's
+   * empty: buffers hold no bytes as NULL. Implied by any other `code`. Check
+   * `PARCEL_HAS_FIELD(result, has_code)` before writing it.
+   */
+  bool has_code;
+  /**
+   * Whether the resolver generates the asset's contents itself, with `parcel_plugin_load()`,
+   * when the asset is transformed: a virtual module. `file_path` then only names it, as with
+   * `code`, but unlike `code` the contents are generated once however many dependencies resolve
+   * to it, and the files read generating them invalidate only the asset, not the assets with
+   * those dependencies. Can't be combined with `code`. Parcel never sets it in
+   * `parcel_asset_resolve()`. Check `PARCEL_HAS_FIELD(result, load)` before writing it.
+   */
+  bool load;
 } ResolveResult;
 
 /**
@@ -1012,6 +1201,146 @@ typedef struct ResolvedDependency {
 } ResolvedDependency;
 
 /**
+ * Opaque handle to the entries an entry resolver adds with `parcel_entries_add()`. Passed in
+ * `ResolveEntryArgs`, and valid until `parcel_plugin_resolve_entry()` returns.
+ */
+typedef uint64_t Entries;
+
+/**
+ * A name and its expression, in `TargetOptions`' `defines`. Neither is NUL-terminated.
+ */
+typedef struct TargetDefine {
+  const uint8_t *name;
+  uintptr_t name_len;
+  const uint8_t *value;
+  uintptr_t value_len;
+} TargetDefine;
+
+/**
+ * The target of an entry an entry resolver adds. Whatever it leaves unset is filled in as for any
+ * entry: the output format from the entry's extension and its package.json `type`, the engines
+ * from the package.json, and the dist dir, public URL and optimization from the build's options.
+ *
+ * Initialize it as `TargetOptions target = {.size = sizeof(TargetOptions)};`, which zeroes the
+ * rest: a browser target with every default.
+ */
+typedef struct TargetOptions {
+  /**
+   * `sizeof(TargetOptions)`. Always the first member.
+   */
+  uintptr_t size;
+  /**
+   * `PARCEL_ENV_*`
+   */
+  EnvironmentFFI environment;
+  /**
+   * `PARCEL_TARGET_HAS_*` bits: which of `output_format`, `source_type`, `should_optimize` and
+   * `include_node_modules` are set.
+   */
+  TargetOptionFlags flags;
+  /**
+   * `PARCEL_OUTPUT_FORMAT_*`
+   */
+  OutputFormat output_format;
+  /**
+   * `PARCEL_SOURCE_TYPE_*`
+   */
+  SourceType source_type;
+  bool should_optimize;
+  /**
+   * Whether to bundle packages from node_modules, rather than leave them to be imported at
+   * runtime.
+   */
+  bool include_node_modules;
+  bool is_library;
+  /**
+   * The minimum engine versions, or NULL for those of the nearest package.json. Point it at an
+   * `Engines` whose versions are all zero for none.
+   */
+  const struct Engines *engines;
+  /**
+   * The absolute path of the output directory, or NULL for the build's.
+   */
+  const uint8_t *dist_dir;
+  uintptr_t dist_dir_len;
+  /**
+   * The URL the output is served from, or NULL for the build's.
+   */
+  const uint8_t *public_url;
+  uintptr_t public_url_len;
+  /**
+   * The targets of other environments the entry's code switches to, e.g. the browser target of a
+   * server entry's client components: an array of `environments_len` of them, each initialized as
+   * this one is, or NULL. What they leave unset is that of the target derived from this one, not
+   * filled in as for an entry. Their own `environments` must be NULL and `is_library` false, and
+   * they can't configure this target's environment, or another one twice.
+   */
+  const struct TargetOptions *environments;
+  uintptr_t environments_len;
+  /**
+   * Global names and member paths (`__DEV__`, `process.env.API_URL`, `import.meta.env.API_URL`)
+   * the target's code has replaced by JavaScript expressions, given as source code (`true`,
+   * `"1.2.3"` with its quotes), when `PARCEL_TARGET_HAS_DEFINES` is set:
+   * an array of `defines_len`. Otherwise, none, or for the target of another environment, the
+   * entry's. Check `PARCEL_HAS_FIELD(target, defines_len)` before setting it.
+   */
+  const struct TargetDefine *defines;
+  uintptr_t defines_len;
+  /**
+   * `PARCEL_EXPORTS_CONDITION_*` bits, and `custom_conditions`, an array of
+   * `custom_conditions_len` for those without a flag: conditions to resolve packages' `exports`
+   * with, besides the environment's (e.g. `react-server`), when
+   * `PARCEL_TARGET_HAS_CONDITIONS` is set. Otherwise, none, or for the target of another
+   * environment of the same kind (server or browser), the entry's. Check
+   * `PARCEL_HAS_FIELD(target, custom_conditions_len)` before setting them.
+   */
+  ExportsConditions conditions;
+  const struct CustomCondition *custom_conditions;
+  uintptr_t custom_conditions_len;
+} TargetOptions;
+
+/**
+ * An entry passed to `parcel_entries_add()`.
+ *
+ * Initialize it as `EntryOptions entry = {.size = sizeof(EntryOptions)};`, and zero any padding
+ * if you fill it in some other way: Parcel rejects an entry that sets a field it doesn't know.
+ */
+typedef struct EntryOptions {
+  /**
+   * `sizeof(EntryOptions)`. Always the first member.
+   */
+  uintptr_t size;
+  /**
+   * The absolute path of the entry's file. Required.
+   */
+  const uint8_t *file_path;
+  uintptr_t file_path_len;
+  /**
+   * The entry's contents, for an entry the plugin generates, e.g. a framework's default when the
+   * project doesn't have its own. `file_path` then only names it: its type comes from the
+   * extension, and imports in it resolve from its directory, but the file need not exist. NULL
+   * reads the file.
+   */
+  const uint8_t *code;
+  uintptr_t code_len;
+  /**
+   * The absolute path to write the entry's bundle to, in place of a name a namer chooses, or NULL.
+   */
+  const uint8_t *dist_entry;
+  uintptr_t dist_entry_len;
+  /**
+   * The entry's target, or NULL for a browser target with every default.
+   */
+  const struct TargetOptions *target;
+} EntryOptions;
+
+/**
+ * Opaque handle to the files an entry resolver generates with `parcel_outputs_add()`. Valid until
+ * `parcel_plugin_generate_outputs()` returns.
+ */
+typedef uint64_t Outputs;
+
+/**
  * The host functions available to a plugin.
  */
 typedef struct ParcelApi {
@@ -1169,6 +1498,40 @@ typedef struct ParcelApi {
                                                     BundleGraph bundle_graph,
                                                     AssetIndex asset,
                                                     uint64_t *cursor);
+  bool (*bundle_graph_get_used_exports)(struct Buffer *buf,
+                                        BundleGraph bundle_graph,
+                                        AssetIndex asset);
+  bool (*bundle_graph_get_referenced_bundles)(struct Buffer *buf,
+                                              BundleGraph bundle_graph,
+                                              BundleIndex bundle);
+  IoStatus (*fs_glob)(struct Buffer *buf,
+                      Options options,
+                      const uint8_t *pattern,
+                      uintptr_t pattern_len);
+  bool (*asset_has_tag)(AssetRef asset, const uint8_t (*tag)[16]);
+  void (*asset_add_tag)(Asset asset, const uint8_t (*tag)[16]);
+  void (*asset_remove_tag)(Asset asset, const uint8_t (*tag)[16]);
+  bool (*bundle_graph_get_assets_with_tag)(struct Buffer *buf,
+                                           BundleGraph bundle_graph,
+                                           const uint8_t (*tag)[16]);
+  bool (*entries_add)(Entries entries, const struct EntryOptions *entry);
+  void (*options_get_dist_dir)(struct Buffer *buf, Options options);
+  void (*options_get_public_url)(struct Buffer *buf, Options options);
+  bool (*options_get_should_optimize)(Options options);
+  ExportsConditions (*target_get_conditions)(Target target);
+  uintptr_t (*target_get_custom_condition_count)(Target target);
+  void (*target_get_custom_condition)(struct Buffer *buf, Target target, uintptr_t index);
+  uintptr_t (*dep_get_custom_condition_count)(Dependency dep);
+  void (*dep_get_custom_condition)(struct Buffer *buf, Dependency dep, uintptr_t index);
+  bool (*outputs_add)(Outputs outputs,
+                      const uint8_t *path,
+                      uintptr_t path_len,
+                      const uint8_t *contents,
+                      uintptr_t contents_len);
+  bool (*bundle_graph_get_dependency_symbols)(struct Buffer *buf,
+                                              BundleGraph bundle_graph,
+                                              AssetIndex asset,
+                                              uintptr_t dependency_index);
 } ParcelApi;
 
 /**
@@ -1352,6 +1715,42 @@ typedef void (*ParcelPluginResolveFn)(Dependency dependency,
                                       struct DiagnosticOptions *diagnostic);
 
 /**
+ * The arguments of `parcel_plugin_load()`. Parcel allocates it and sets `size` to
+ * `sizeof(LoadArgs)` as Parcel was built. Fields may be appended in later versions: check one
+ * with `PARCEL_HAS_FIELD()` before reading it, unless it is in the first layout (through
+ * `options`). Everything it points to is valid only until `parcel_plugin_load()` returns.
+ */
+typedef struct LoadArgs {
+  /**
+   * `sizeof(LoadArgs)` as Parcel was built. Always the first member.
+   */
+  uintptr_t size;
+  /**
+   * The asset to load, which the resolver resolved with `load` set: mutable, as in
+   * `parcel_plugin_transform()`. Its file path, query, target and tags are those it was
+   * resolved with. Set its contents (and source map) with `parcel_asset_set_content()` and
+   * friends.
+   */
+  Asset asset;
+  /**
+   * The build's options. Files read through it with `parcel_fs_read_file()` and friends
+   * invalidate only this asset: a change to one loads and transforms it again, without
+   * resolving the dependencies on it again.
+   */
+  Options options;
+} LoadArgs;
+
+/**
+ * `parcel_plugin_load()`: generates the contents of an asset this resolver resolved with
+ * `ResolveResult::load` set (a virtual module), when the asset is transformed, before its
+ * transformers. Called once for the asset, however many dependencies resolve to it. Fill in
+ * `diagnostic` to fail; leaving the contents unset fails too.
+ */
+typedef void (*ParcelPluginLoadFn)(const struct LoadArgs *args,
+                                   void *state,
+                                   struct DiagnosticOptions *diagnostic);
+
+/**
  * `parcel_plugin_name()`: writes `bundle`'s name, relative to its target's dist
  * directory, into `*name`. Leave `*name` empty to let the next namer try. Fill
  * in `diagnostic` to fail.
@@ -1388,6 +1787,176 @@ typedef void (*ParcelPluginReportFn)(const struct ReportEvent *event,
                                      Options options,
                                      void *state,
                                      struct DiagnosticOptions *diagnostic);
+
+/**
+ * An entry `parcel_plugin_resolve_entry()` resolved, once it's built, in the array passed to
+ * `parcel_plugin_generate_outputs()`.
+ */
+typedef struct BuiltEntry {
+  /**
+   * The path the build was given, which the plugin resolved to the entry. Not NUL-terminated.
+   */
+  const uint8_t *path;
+  uintptr_t path_len;
+  /**
+   * The index of the entry's bundle in the bundle graph.
+   */
+  BundleIndex bundle;
+} BuiltEntry;
+
+/**
+ * The dependency `parcel_plugin_link()` links. The symbols it requests, and the assets they come
+ * from, are `parcel_bundle_graph_get_dependency_symbols()`. Parcel allocates it and sets `size`.
+ * Check fields after the first layout with `PARCEL_HAS_FIELD()`.
+ */
+typedef struct LinkDependency {
+  /**
+   * `sizeof(LinkDependency)` as Parcel was built. Always the first member.
+   */
+  uintptr_t size;
+  /**
+   * The asset whose dependency it is.
+   */
+  AssetIndex importer;
+  /**
+   * The index of the dependency among the importer's.
+   */
+  uintptr_t dependency_index;
+  /**
+   * The bundle the dependency loads, when it resolved to an asset in another bundle, or
+   * `PARCEL_INVALID_BUNDLE_INDEX`.
+   */
+  BundleIndex bundle;
+} LinkDependency;
+
+/**
+ * The dependency `parcel_plugin_generate()` generates a module for: one the plugin
+ * resolved with `PARCEL_RESOLUTION_GENERATED`, which has no target. Parcel allocates it and sets `size`.
+ * Check fields after the first layout with `PARCEL_HAS_FIELD()`.
+ */
+typedef struct GenerateDependency {
+  /**
+   * `sizeof(GenerateDependency)` as Parcel was built. Always the first member.
+   */
+  uintptr_t size;
+  /**
+   * The asset whose dependency it is.
+   */
+  AssetIndex importer;
+  /**
+   * The index of the dependency among the importer's.
+   */
+  uintptr_t dependency_index;
+} GenerateDependency;
+
+/**
+ * A module a plugin generated, filled in by `parcel_plugin_link()`, `parcel_plugin_link_entry()`
+ * or `parcel_plugin_generate()`. Parcel zero-initializes it, apart from `size`, so leaving it
+ * alone generates nothing.
+ */
+typedef struct GeneratedModule {
+  /**
+   * `sizeof(GeneratedModule)` as Parcel was built. Always the first member.
+   */
+  uintptr_t size;
+  /**
+   * Whether the plugin generated a module. When false, everything else is ignored, and a linker
+   * leaves the dependency to the next one.
+   */
+  bool generated;
+  /**
+   * The module's code, in CommonJS form, as a sequence of parts written with
+   * `parcel_buffer_write()`. Each part is a `PARCEL_CODE_*` byte followed by its payload, with
+   * integers in little-endian byte order. It runs before `exports` are evaluated, or may assign its
+   * own.
+   */
+  struct Buffer code;
+  /**
+   * The module's exports, written with `parcel_buffer_write()`: for each, its name as a `uint32_t`
+   * byte length and UTF-8, then an expression for it as a `uint32_t` byte length and parts, like
+   * `code`. An export named `*` is the whole exports object. These should include every symbol the
+   * dependency requests. An expression that uses `PARCEL_CODE_IMPORT_SYMBOL` is evaluated when the
+   * export is first read.
+   */
+  struct Buffer exports;
+  /**
+   * The module's id in the output, which must be unique and stable between builds. Leave empty
+   * for one Parcel derives from the plugin and what the module was generated for.
+   */
+  struct Buffer id;
+} GeneratedModule;
+
+/**
+ * `parcel_plugin_link()`: decides what the importer of `dependency` sees in place of the asset it
+ * resolved to, once the bundle graph is complete. Write a module into `*result`, whose `size`
+ * Parcel set, and set `generated`, or leave it alone to let the next linker try. For application
+ * targets, called in parallel for each dependency that resolves to an asset, so return quickly
+ * when the dependency isn't one the linker handles. Fill in `diagnostic` to fail.
+ */
+typedef void (*ParcelPluginLinkFn)(BundleGraph bundle_graph,
+                                   const struct LinkDependency *dependency,
+                                   Options options,
+                                   struct GeneratedModule *result,
+                                   void *state,
+                                   struct DiagnosticOptions *diagnostic);
+
+/**
+ * `parcel_plugin_generate()`: generates the module for a dependency this resolver resolved with
+ * `PARCEL_RESOLUTION_GENERATED`, once the bundle graph is complete, e.g. one listing assets a
+ * framework found in it. Write it into `*result`, whose `size` Parcel set, and set `generated`; it's
+ * an error to leave it alone. Library targets cannot use `PARCEL_RESOLUTION_GENERATED`.
+ * Called in parallel. Fill in `diagnostic` to fail.
+ */
+typedef void (*ParcelPluginGenerateFn)(BundleGraph bundle_graph,
+                                       const struct GenerateDependency *dependency,
+                                       Options options,
+                                       struct GeneratedModule *result,
+                                       void *state,
+                                       struct DiagnosticOptions *diagnostic);
+
+/**
+ * `parcel_plugin_link_entry()`: returns a module that runs when the bundle at `bundle` (an index
+ * into the bundle graph) starts, before its entries, by writing it into `*result` and setting
+ * `generated`. Called once for each application bundle. Fill in `diagnostic` to fail.
+ */
+typedef void (*ParcelPluginLinkEntryFn)(BundleGraph bundle_graph,
+                                        BundleIndex bundle,
+                                        Options options,
+                                        struct GeneratedModule *result,
+                                        void *state,
+                                        struct DiagnosticOptions *diagnostic);
+
+/**
+ * `parcel_plugin_resolve_entry()`: resolves an entry the build was given, at `args->path`, to the
+ * entries to build: add each with `parcel_entries_add()` and return true, e.g. to resolve the
+ * project directory to a framework's server and browser entries, generating either when the
+ * project doesn't have its own. Return false to leave the path to the next entry resolver. Fill
+ * in `diagnostic` to fail, which discards the entries added.
+ */
+typedef bool (*ParcelPluginResolveEntryFn)(const uint8_t *path,
+                                           uintptr_t path_len,
+                                           Options options,
+                                           Entries entries,
+                                           void *state,
+                                           struct DiagnosticOptions *diagnostic);
+
+/**
+ * `parcel_plugin_generate_outputs()`: generates files from the finished build, e.g. a deployment
+ * platform's configuration naming the server's modules and the browser's assets, by adding each
+ * with `parcel_outputs_add()`. `entries` is an array of `entries_len`: every entry
+ * `parcel_plugin_resolve_entry()` added, in order, for each path the build was given in turn.
+ * Called once per build, after every bundle is written, so bundle names are final. Parcel writes
+ * the files, skipping those whose contents didn't change, and deletes those a later build no longer
+ * generates. Files read through `options` are tracked: a change to one generates the files again.
+ * Fill in `diagnostic` to fail, which discards the files added.
+ */
+typedef void (*ParcelPluginGenerateOutputsFn)(const struct BuiltEntry *entries,
+                                              uintptr_t entries_len,
+                                              BundleGraph bundle_graph,
+                                              Options options,
+                                              Outputs outputs,
+                                              void *state,
+                                              struct DiagnosticOptions *diagnostic);
 
 /**
  * An asset index no asset has, returned by getters for a missing asset.
@@ -1879,6 +2448,252 @@ static inline bool parcel_bundle_graph_get_next_resolved_dependency(struct Resol
   return parcel_api->bundle_graph_get_next_resolved_dependency(dependency, bundle_graph, asset, cursor);
 }
 
+/** Appended after the first layout: check `parcel_api_has_bundle_graph_get_used_exports()`. */
+static inline bool parcel_api_has_bundle_graph_get_used_exports(void) {
+  return PARCEL_API_HAS(bundle_graph_get_used_exports);
+}
+
+/** Does nothing and returns zero when Parcel is too old to provide it. */
+static inline bool parcel_bundle_graph_get_used_exports(struct Buffer *buf, BundleGraph bundle_graph, AssetIndex asset) {
+  if (!PARCEL_API_HAS(bundle_graph_get_used_exports)) {
+    bool zero = {0};
+    return zero;
+  }
+  return parcel_api->bundle_graph_get_used_exports(buf, bundle_graph, asset);
+}
+
+/** Appended after the first layout: check `parcel_api_has_bundle_graph_get_referenced_bundles()`. */
+static inline bool parcel_api_has_bundle_graph_get_referenced_bundles(void) {
+  return PARCEL_API_HAS(bundle_graph_get_referenced_bundles);
+}
+
+/** Does nothing and returns zero when Parcel is too old to provide it. */
+static inline bool parcel_bundle_graph_get_referenced_bundles(struct Buffer *buf, BundleGraph bundle_graph, BundleIndex bundle) {
+  if (!PARCEL_API_HAS(bundle_graph_get_referenced_bundles)) {
+    bool zero = {0};
+    return zero;
+  }
+  return parcel_api->bundle_graph_get_referenced_bundles(buf, bundle_graph, bundle);
+}
+
+/** Appended after the first layout: check `parcel_api_has_fs_glob()`. */
+static inline bool parcel_api_has_fs_glob(void) {
+  return PARCEL_API_HAS(fs_glob);
+}
+
+/** Does nothing and returns zero when Parcel is too old to provide it. */
+static inline IoStatus parcel_fs_glob(struct Buffer *buf, Options options, const uint8_t *pattern, uintptr_t pattern_len) {
+  if (!PARCEL_API_HAS(fs_glob)) {
+    IoStatus zero = {0};
+    return zero;
+  }
+  return parcel_api->fs_glob(buf, options, pattern, pattern_len);
+}
+
+/** Appended after the first layout: check `parcel_api_has_asset_has_tag()`. */
+static inline bool parcel_api_has_asset_has_tag(void) {
+  return PARCEL_API_HAS(asset_has_tag);
+}
+
+/** Does nothing and returns zero when Parcel is too old to provide it. */
+static inline bool parcel_asset_has_tag(AssetRef asset, const uint8_t (*tag)[16]) {
+  if (!PARCEL_API_HAS(asset_has_tag)) {
+    bool zero = {0};
+    return zero;
+  }
+  return parcel_api->asset_has_tag(asset, tag);
+}
+
+/** Appended after the first layout: check `parcel_api_has_asset_add_tag()`. */
+static inline bool parcel_api_has_asset_add_tag(void) {
+  return PARCEL_API_HAS(asset_add_tag);
+}
+
+/** Does nothing when Parcel is too old to provide it. */
+static inline void parcel_asset_add_tag(Asset asset, const uint8_t (*tag)[16]) {
+  if (!PARCEL_API_HAS(asset_add_tag)) {
+    return;
+  }
+  parcel_api->asset_add_tag(asset, tag);
+}
+
+/** Appended after the first layout: check `parcel_api_has_asset_remove_tag()`. */
+static inline bool parcel_api_has_asset_remove_tag(void) {
+  return PARCEL_API_HAS(asset_remove_tag);
+}
+
+/** Does nothing when Parcel is too old to provide it. */
+static inline void parcel_asset_remove_tag(Asset asset, const uint8_t (*tag)[16]) {
+  if (!PARCEL_API_HAS(asset_remove_tag)) {
+    return;
+  }
+  parcel_api->asset_remove_tag(asset, tag);
+}
+
+/** Appended after the first layout: check `parcel_api_has_bundle_graph_get_assets_with_tag()`. */
+static inline bool parcel_api_has_bundle_graph_get_assets_with_tag(void) {
+  return PARCEL_API_HAS(bundle_graph_get_assets_with_tag);
+}
+
+/** Does nothing and returns zero when Parcel is too old to provide it. */
+static inline bool parcel_bundle_graph_get_assets_with_tag(struct Buffer *buf, BundleGraph bundle_graph, const uint8_t (*tag)[16]) {
+  if (!PARCEL_API_HAS(bundle_graph_get_assets_with_tag)) {
+    bool zero = {0};
+    return zero;
+  }
+  return parcel_api->bundle_graph_get_assets_with_tag(buf, bundle_graph, tag);
+}
+
+/** Appended after the first layout: check `parcel_api_has_entries_add()`. */
+static inline bool parcel_api_has_entries_add(void) {
+  return PARCEL_API_HAS(entries_add);
+}
+
+/** Does nothing and returns zero when Parcel is too old to provide it. */
+static inline bool parcel_entries_add(Entries entries, const struct EntryOptions *entry) {
+  if (!PARCEL_API_HAS(entries_add)) {
+    bool zero = {0};
+    return zero;
+  }
+  return parcel_api->entries_add(entries, entry);
+}
+
+/** Appended after the first layout: check `parcel_api_has_options_get_dist_dir()`. */
+static inline bool parcel_api_has_options_get_dist_dir(void) {
+  return PARCEL_API_HAS(options_get_dist_dir);
+}
+
+/** Does nothing when Parcel is too old to provide it. */
+static inline void parcel_options_get_dist_dir(struct Buffer *buf, Options options) {
+  if (!PARCEL_API_HAS(options_get_dist_dir)) {
+    return;
+  }
+  parcel_api->options_get_dist_dir(buf, options);
+}
+
+/** Appended after the first layout: check `parcel_api_has_options_get_public_url()`. */
+static inline bool parcel_api_has_options_get_public_url(void) {
+  return PARCEL_API_HAS(options_get_public_url);
+}
+
+/** Does nothing when Parcel is too old to provide it. */
+static inline void parcel_options_get_public_url(struct Buffer *buf, Options options) {
+  if (!PARCEL_API_HAS(options_get_public_url)) {
+    return;
+  }
+  parcel_api->options_get_public_url(buf, options);
+}
+
+/** Appended after the first layout: check `parcel_api_has_options_get_should_optimize()`. */
+static inline bool parcel_api_has_options_get_should_optimize(void) {
+  return PARCEL_API_HAS(options_get_should_optimize);
+}
+
+/** Does nothing and returns zero when Parcel is too old to provide it. */
+static inline bool parcel_options_get_should_optimize(Options options) {
+  if (!PARCEL_API_HAS(options_get_should_optimize)) {
+    bool zero = {0};
+    return zero;
+  }
+  return parcel_api->options_get_should_optimize(options);
+}
+
+/** Appended after the first layout: check `parcel_api_has_target_get_conditions()`. */
+static inline bool parcel_api_has_target_get_conditions(void) {
+  return PARCEL_API_HAS(target_get_conditions);
+}
+
+/** Does nothing and returns zero when Parcel is too old to provide it. */
+static inline ExportsConditions parcel_target_get_conditions(Target target) {
+  if (!PARCEL_API_HAS(target_get_conditions)) {
+    ExportsConditions zero = {0};
+    return zero;
+  }
+  return parcel_api->target_get_conditions(target);
+}
+
+/** Appended after the first layout: check `parcel_api_has_target_get_custom_condition_count()`. */
+static inline bool parcel_api_has_target_get_custom_condition_count(void) {
+  return PARCEL_API_HAS(target_get_custom_condition_count);
+}
+
+/** Does nothing and returns zero when Parcel is too old to provide it. */
+static inline uintptr_t parcel_target_get_custom_condition_count(Target target) {
+  if (!PARCEL_API_HAS(target_get_custom_condition_count)) {
+    uintptr_t zero = {0};
+    return zero;
+  }
+  return parcel_api->target_get_custom_condition_count(target);
+}
+
+/** Appended after the first layout: check `parcel_api_has_target_get_custom_condition()`. */
+static inline bool parcel_api_has_target_get_custom_condition(void) {
+  return PARCEL_API_HAS(target_get_custom_condition);
+}
+
+/** Does nothing when Parcel is too old to provide it. */
+static inline void parcel_target_get_custom_condition(struct Buffer *buf, Target target, uintptr_t index) {
+  if (!PARCEL_API_HAS(target_get_custom_condition)) {
+    return;
+  }
+  parcel_api->target_get_custom_condition(buf, target, index);
+}
+
+/** Appended after the first layout: check `parcel_api_has_dep_get_custom_condition_count()`. */
+static inline bool parcel_api_has_dep_get_custom_condition_count(void) {
+  return PARCEL_API_HAS(dep_get_custom_condition_count);
+}
+
+/** Does nothing and returns zero when Parcel is too old to provide it. */
+static inline uintptr_t parcel_dep_get_custom_condition_count(Dependency dep) {
+  if (!PARCEL_API_HAS(dep_get_custom_condition_count)) {
+    uintptr_t zero = {0};
+    return zero;
+  }
+  return parcel_api->dep_get_custom_condition_count(dep);
+}
+
+/** Appended after the first layout: check `parcel_api_has_dep_get_custom_condition()`. */
+static inline bool parcel_api_has_dep_get_custom_condition(void) {
+  return PARCEL_API_HAS(dep_get_custom_condition);
+}
+
+/** Does nothing when Parcel is too old to provide it. */
+static inline void parcel_dep_get_custom_condition(struct Buffer *buf, Dependency dep, uintptr_t index) {
+  if (!PARCEL_API_HAS(dep_get_custom_condition)) {
+    return;
+  }
+  parcel_api->dep_get_custom_condition(buf, dep, index);
+}
+
+/** Appended after the first layout: check `parcel_api_has_outputs_add()`. */
+static inline bool parcel_api_has_outputs_add(void) {
+  return PARCEL_API_HAS(outputs_add);
+}
+
+/** Does nothing and returns zero when Parcel is too old to provide it. */
+static inline bool parcel_outputs_add(Outputs outputs, const uint8_t *path, uintptr_t path_len, const uint8_t *contents, uintptr_t contents_len) {
+  if (!PARCEL_API_HAS(outputs_add)) {
+    bool zero = {0};
+    return zero;
+  }
+  return parcel_api->outputs_add(outputs, path, path_len, contents, contents_len);
+}
+
+/** Appended after the first layout: check `parcel_api_has_bundle_graph_get_dependency_symbols()`. */
+static inline bool parcel_api_has_bundle_graph_get_dependency_symbols(void) {
+  return PARCEL_API_HAS(bundle_graph_get_dependency_symbols);
+}
+
+/** Does nothing and returns zero when Parcel is too old to provide it. */
+static inline bool parcel_bundle_graph_get_dependency_symbols(struct Buffer *buf, BundleGraph bundle_graph, AssetIndex asset, uintptr_t dependency_index) {
+  if (!PARCEL_API_HAS(bundle_graph_get_dependency_symbols)) {
+    bool zero = {0};
+    return zero;
+  }
+  return parcel_api->bundle_graph_get_dependency_symbols(buf, bundle_graph, asset, dependency_index);
+}
+
 /**
  * The entry points a plugin defines, matching the `ParcelPlugin*Fn` types Parcel loads
  * them as. Define those your plugin implements: `parcel_plugin_init2()` always, and the
@@ -1900,11 +2715,23 @@ void parcel_plugin_transform(Asset asset, Options options, void *state, struct D
 
 void parcel_plugin_resolve(Dependency dependency, const uint8_t *specifier, uintptr_t specifier_len, const uint8_t *pipeline, uintptr_t pipeline_len, Options options, struct ResolveResult *result, void *state, struct DiagnosticOptions *diagnostic);
 
+void parcel_plugin_load(const struct LoadArgs *args, void *state, struct DiagnosticOptions *diagnostic);
+
 void parcel_plugin_name(BundleGraph bundle_graph, Bundle bundle, Options options, struct Buffer *name, void *state, struct DiagnosticOptions *diagnostic);
 
 void parcel_plugin_optimize(BundleGraph bundle_graph, Bundle bundle, const uint8_t *contents, uintptr_t contents_len, const uint8_t *source_map, uintptr_t source_map_len, Options options, struct OptimizeResult *result, void *state, struct DiagnosticOptions *diagnostic);
 
 void parcel_plugin_report(const struct ReportEvent *event, Options options, void *state, struct DiagnosticOptions *diagnostic);
+
+void parcel_plugin_link(BundleGraph bundle_graph, const struct LinkDependency *dependency, Options options, struct GeneratedModule *result, void *state, struct DiagnosticOptions *diagnostic);
+
+void parcel_plugin_generate(BundleGraph bundle_graph, const struct GenerateDependency *dependency, Options options, struct GeneratedModule *result, void *state, struct DiagnosticOptions *diagnostic);
+
+void parcel_plugin_link_entry(BundleGraph bundle_graph, BundleIndex bundle, Options options, struct GeneratedModule *result, void *state, struct DiagnosticOptions *diagnostic);
+
+bool parcel_plugin_resolve_entry(const uint8_t *path, uintptr_t path_len, Options options, Entries entries, void *state, struct DiagnosticOptions *diagnostic);
+
+void parcel_plugin_generate_outputs(const struct BuiltEntry *entries, uintptr_t entries_len, BundleGraph bundle_graph, Options options, Outputs outputs, void *state, struct DiagnosticOptions *diagnostic);
 
 #endif
 

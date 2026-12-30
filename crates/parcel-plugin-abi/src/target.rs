@@ -9,7 +9,7 @@ use parcel_core::{
 };
 
 use crate::{
-  AssetRef, Buffer, Options, Target,
+  AssetRef, Buffer, ExportsConditionsFFI, Options, Target,
   extensible::{Extensible, write_extensible},
   write_buffer,
 };
@@ -25,23 +25,73 @@ pub enum Environment {
   PARCEL_ENV_NODE = 4,
   PARCEL_ENV_ELECTRON_MAIN = 5,
   PARCEL_ENV_ELECTRON_RENDERER = 6,
+  /// Deprecated and reserved: Parcel never returns it. Use `PARCEL_ENV_BROWSER`, which it's read
+  /// as.
   PARCEL_ENV_REACT_CLIENT = 7,
+  /// Deprecated and reserved: Parcel never returns it. Use the server's runtime, e.g.
+  /// `PARCEL_ENV_NODE`, which it's read as, with `PARCEL_EXPORTS_CONDITION_REACT_SERVER`.
   PARCEL_ENV_REACT_SERVER = 8,
+  /// Bun.
+  PARCEL_ENV_BUN = 9,
+  /// Deno.
+  PARCEL_ENV_DENO = 10,
+  /// Cloudflare Workers.
+  PARCEL_ENV_WORKERD = 11,
 }
 
-impl_enum_conversion! {
-  CoreEnvironment => Environment {
-    CoreEnvironment::Browser => Environment::PARCEL_ENV_BROWSER,
-    CoreEnvironment::WebWorker => Environment::PARCEL_ENV_WEB_WORKER,
-    CoreEnvironment::ServiceWorker => Environment::PARCEL_ENV_SERVICE_WORKER,
-    CoreEnvironment::Worklet => Environment::PARCEL_ENV_WORKLET,
-    CoreEnvironment::Node => Environment::PARCEL_ENV_NODE,
-    CoreEnvironment::ElectronMain => Environment::PARCEL_ENV_ELECTRON_MAIN,
-    CoreEnvironment::ElectronRenderer => Environment::PARCEL_ENV_ELECTRON_RENDERER,
-    CoreEnvironment::ReactClient => Environment::PARCEL_ENV_REACT_CLIENT,
-    CoreEnvironment::ReactServer => Environment::PARCEL_ENV_REACT_SERVER,
+pub type EnvironmentFFI = u8;
+
+impl From<CoreEnvironment> for Environment {
+  fn from(value: CoreEnvironment) -> Self {
+    match value {
+      CoreEnvironment::Browser => Environment::PARCEL_ENV_BROWSER,
+      CoreEnvironment::WebWorker => Environment::PARCEL_ENV_WEB_WORKER,
+      CoreEnvironment::ServiceWorker => Environment::PARCEL_ENV_SERVICE_WORKER,
+      CoreEnvironment::Worklet => Environment::PARCEL_ENV_WORKLET,
+      CoreEnvironment::Node => Environment::PARCEL_ENV_NODE,
+      CoreEnvironment::ElectronMain => Environment::PARCEL_ENV_ELECTRON_MAIN,
+      CoreEnvironment::ElectronRenderer => Environment::PARCEL_ENV_ELECTRON_RENDERER,
+      CoreEnvironment::Bun => Environment::PARCEL_ENV_BUN,
+      CoreEnvironment::Deno => Environment::PARCEL_ENV_DENO,
+      CoreEnvironment::Workerd => Environment::PARCEL_ENV_WORKERD,
+    }
   }
 }
+
+/// `PARCEL_ENV_REACT_SERVER` also implies the `react-server` condition, which callers add.
+impl From<Environment> for CoreEnvironment {
+  fn from(value: Environment) -> Self {
+    match value {
+      Environment::PARCEL_ENV_BROWSER | Environment::PARCEL_ENV_REACT_CLIENT => {
+        CoreEnvironment::Browser
+      }
+      Environment::PARCEL_ENV_WEB_WORKER => CoreEnvironment::WebWorker,
+      Environment::PARCEL_ENV_SERVICE_WORKER => CoreEnvironment::ServiceWorker,
+      Environment::PARCEL_ENV_WORKLET => CoreEnvironment::Worklet,
+      Environment::PARCEL_ENV_NODE | Environment::PARCEL_ENV_REACT_SERVER => CoreEnvironment::Node,
+      Environment::PARCEL_ENV_ELECTRON_MAIN => CoreEnvironment::ElectronMain,
+      Environment::PARCEL_ENV_ELECTRON_RENDERER => CoreEnvironment::ElectronRenderer,
+      Environment::PARCEL_ENV_BUN => CoreEnvironment::Bun,
+      Environment::PARCEL_ENV_DENO => CoreEnvironment::Deno,
+      Environment::PARCEL_ENV_WORKERD => CoreEnvironment::Workerd,
+    }
+  }
+}
+
+impl_raw_enum!(Environment {
+  PARCEL_ENV_BROWSER,
+  PARCEL_ENV_WEB_WORKER,
+  PARCEL_ENV_SERVICE_WORKER,
+  PARCEL_ENV_WORKLET,
+  PARCEL_ENV_NODE,
+  PARCEL_ENV_ELECTRON_MAIN,
+  PARCEL_ENV_ELECTRON_RENDERER,
+  PARCEL_ENV_REACT_CLIENT,
+  PARCEL_ENV_REACT_SERVER,
+  PARCEL_ENV_BUN,
+  PARCEL_ENV_DENO,
+  PARCEL_ENV_WORKERD,
+});
 
 // OutputFormat (target, read-only)
 #[repr(u8)]
@@ -97,6 +147,7 @@ assert_flag_values! {
     SHOULD_SCOPE_HOIST => PARCEL_ENV_FLAG_SHOULD_SCOPE_HOIST,
     MODULE_TYPE_EXTENSION => PARCEL_ENV_FLAG_MODULE_TYPE_EXTENSION,
   }
+  ignored = [ISOMORPHIC];
 }
 
 // Engines (target, read-only)
@@ -133,7 +184,7 @@ impl Default for Engines {
   }
 }
 
-// Only Parcel writes this struct.
+// Parcel writes it for `parcel_target_get_engines()`, and plugins for `TargetOptions.engines`.
 unsafe impl Extensible for Engines {
   const MIN_SIZE: usize = std::mem::offset_of!(Engines, parcel) + size_of::<u16>();
 }
@@ -181,6 +232,42 @@ pub extern "C" fn parcel_target_get_environment(target: Target) -> Environment {
   }
   let target: &parcel_core::Target = unsafe { &*(target as *const parcel_core::Target) };
   target.environment.into()
+}
+
+/// Returns the conditions packages' `exports` are resolved with besides the environment's that
+/// have a flag (`PARCEL_EXPORTS_CONDITION_*` bits).
+pub extern "C" fn parcel_target_get_conditions(target: Target) -> ExportsConditionsFFI {
+  if target == 0 {
+    return 0;
+  }
+  let target: &parcel_core::Target = unsafe { &*(target as *const parcel_core::Target) };
+  target.conditions.flags.bits()
+}
+
+/// Returns how many of the target's conditions have no `PARCEL_EXPORTS_CONDITION_*` flag.
+pub extern "C" fn parcel_target_get_custom_condition_count(target: Target) -> usize {
+  if target == 0 {
+    return 0;
+  }
+  let target: &parcel_core::Target = unsafe { &*(target as *const parcel_core::Target) };
+  target.conditions.custom().len()
+}
+
+/// Returns the name of one of the target's conditions without a flag into `*buf`, or leaves
+/// `buf->data == NULL` when `index` is out of bounds. Caller must `parcel_buffer_free(buf)` when
+/// `data != NULL`.
+pub extern "C" fn parcel_target_get_custom_condition(
+  buf: *mut Buffer,
+  target: Target,
+  index: usize,
+) {
+  if buf.is_null() || target == 0 {
+    return;
+  }
+  let target: &parcel_core::Target = unsafe { &*(target as *const parcel_core::Target) };
+  if let Some(name) = target.conditions.custom().get(index) {
+    unsafe { write_buffer(buf, name.as_bytes().to_vec(), true) };
+  }
 }
 
 /// Returns the output format (`PARCEL_OUTPUT_FORMAT_*`).

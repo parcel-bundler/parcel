@@ -1,0 +1,10 @@
+{
+  "description": "should treat Bun's modules as external builtins in bun targets",
+  "input": "index.js",
+  "bundles": [
+    {
+      "assets": ["index.js"],
+      "contains": ["from \"bun\"", "from \"bun:sqlite\"", "from \"bun:jsc\""]
+    }
+  ]
+}

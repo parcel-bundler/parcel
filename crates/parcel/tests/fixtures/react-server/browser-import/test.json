@@ -1,0 +1,38 @@
+[
+  {
+    "description": "a dynamic import of worker code from a React server needs a linker",
+    "input": "index.js",
+    "diagnostics": [
+      {
+        "message": "'./client' is built for the web-worker environment, so ",
+        "codeFrames": [
+          {"codeHighlights": [{"start": {"line": 1, "column": 23}}]}
+        ]
+      }
+    ]
+  },
+  {
+    "description": "a linker after the RSC linker can handle a dynamic import of worker code",
+    "input": "index.js",
+    "options": {"config": "linked.parcelrc"},
+    "skipNodeModules": true,
+    "bundles": [
+      {
+        "assets": ["index.js"],
+        "context": "node",
+        "contains": ["Promise.resolve({url: \"/{{bundleName:client.js}}\"})"]
+      },
+      {"assets": ["client.js"], "context": "web-worker"}
+    ]
+  },
+  {
+    "description": "a React server loads browser code, which is its client code, to render it",
+    "input": "rendered.js",
+    "skipNodeModules": true,
+    "output": "client",
+    "bundles": [
+      {"assets": ["rendered.js"], "context": "node"},
+      {"assets": ["client.js"], "context": "browser"}
+    ]
+  }
+]

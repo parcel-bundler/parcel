@@ -1,0 +1,5 @@
+{
+  "name": "react-server-browser-import-test",
+  "private": true,
+  "dependencies": {"react": "^19"}
+}

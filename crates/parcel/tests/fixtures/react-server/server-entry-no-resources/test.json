@@ -1,0 +1,6 @@
+{
+  "description": "should import a server entry that has no CSS or client entry",
+  "input": "index.jsx",
+  "skipNodeModules": true,
+  "output": 42
+}

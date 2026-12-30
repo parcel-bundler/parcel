@@ -316,6 +316,42 @@ fn incremental_rebuild_change_inside_async_bundle() {
 }
 
 #[test]
+fn incremental_rebuild_repackages_importer_when_its_link_changes() {
+  let (mut parcel, input, output) = setup(
+    &[
+      (
+        "/project/index.js",
+        "@async ./page.js\nconsole.log('index')",
+      ),
+      ("/project/page.js", "@export v1\nconsole.log('page')"),
+    ],
+    &["/project/index.js"],
+  );
+
+  parcel.build().expect("initial build failed");
+  let _ = written_names(&output);
+  let index_out = read_dist(&output, "index.js");
+  assert!(index_out.contains("@link"), "got: {index_out}");
+  assert!(index_out.contains(" v1\n"), "got: {index_out}");
+
+  // Only page.js changes, but the module index.js's dependency is linked to embeds its content,
+  // so index.js must be re-packaged too.
+  write_file(
+    &input,
+    "/project/page.js",
+    "@export v2\nconsole.log('page')",
+  );
+  parcel
+    .invalidate(&[path_id("/project/page.js")], &[], &[])
+    .unwrap();
+  parcel.build().expect("incremental build failed");
+
+  assert_eq!(written_names(&output), vec!["index.js", "page.js"]);
+  let index_out = read_dist(&output, "index.js");
+  assert!(index_out.contains(" v2\n"), "got: {index_out}");
+}
+
+#[test]
 fn incremental_rebuild_no_changes_writes_nothing() {
   let (mut parcel, _input, output) = setup(
     &[
@@ -1268,4 +1304,149 @@ fn bundles_that_reference_each_other_are_hashed_together() {
     .collect();
   removed.sort();
   assert_eq!(removed, vec![other, page]);
+}
+
+#[test]
+fn context_closure_includes_what_roots_linked_modules_load_load() {
+  let (mut parcel, _input, _output) = setup(
+    &[
+      (
+        "/project/index.js",
+        "@import ./marker.js\nconsole.log('index')",
+      ),
+      ("/project/marker.js", "@require /project/other.js"),
+      (
+        "/project/other.js",
+        "@async ./lazy.js\nconsole.log('other')",
+      ),
+      ("/project/lazy.js", "console.log('lazy')"),
+    ],
+    &["/project/index.js", "/project/other.js"],
+  );
+
+  let bundle_graph = parcel.build().expect("build failed");
+  let bundle = |name: &str| {
+    bundle_graph
+      .bundles
+      .iter()
+      .position(|bundle| bundle.dist_path().to_path_buf().ends_with(name))
+      .unwrap()
+  };
+  let (index, other, lazy) = (bundle("index.js"), bundle("other.js"), bundle("lazy.js"));
+  // other.js is a root, but runs in index.js's context, loaded by the linked module, so what it
+  // loads does too.
+  let mut expected = vec![other, lazy];
+  expected.sort();
+  assert_eq!(
+    bundle_graph.context_closure(&bundle_graph.bundles[index]),
+    expected
+  );
+  // Without index.js, other.js's closure is just what it loads.
+  assert_eq!(
+    bundle_graph.context_closure(&bundle_graph.bundles[other]),
+    [lazy]
+  );
+}
+
+#[test]
+fn context_closure_includes_bundles_linked_modules_load() {
+  let (mut parcel, _input, _output) = setup(
+    &[
+      (
+        "/project/index.js",
+        "@import ./marker.js\nconsole.log('index')",
+      ),
+      ("/project/marker.js", "@require /project/other.js"),
+      ("/project/other.js", "console.log('other')"),
+    ],
+    &["/project/index.js", "/project/other.js"],
+  );
+
+  let bundle_graph = parcel.build().expect("build failed");
+  let bundle = |name: &str| {
+    bundle_graph
+      .bundles
+      .iter()
+      .position(|bundle| bundle.dist_path().to_path_buf().ends_with(name))
+      .unwrap()
+  };
+  let (index, other) = (bundle("index.js"), bundle("other.js"));
+  // index.js only loads other.js through the module its dependency on marker.js is linked to, so
+  // other.js runs in index.js's context, e.g. for HMR updates to the process running it.
+  assert!(
+    bundle_graph
+      .links()
+      .modules()
+      .any(|module| module.requires_bundles == [other]),
+    "the linked module loads other.js"
+  );
+  assert_eq!(
+    bundle_graph.context_closure(&bundle_graph.bundles[index]),
+    [other]
+  );
+}
+
+#[test]
+fn linked_modules_do_not_load_bundles_for_assets_they_run_with() {
+  // The mock bundler copies synchronous imports into each entry's bundle. other.js's comes first, so
+  // it's the first with dep.js.
+  let (mut parcel, _input, _output) = setup(
+    &[
+      (
+        "/project/other.js",
+        "@import ./dep.js\nconsole.log('other')",
+      ),
+      (
+        "/project/index.js",
+        "@import ./marker.js\n@import ./dep.js\nconsole.log('index')",
+      ),
+      (
+        "/project/lacks-dep.js",
+        "@import ./shared.js\nconsole.log('lacks dep')",
+      ),
+      (
+        "/project/has-dep.js",
+        "@import ./shared.js\n@import ./dep.js\nconsole.log('has dep')",
+      ),
+      (
+        "/project/shared.js",
+        "@import ./marker.js\nconsole.log('shared')",
+      ),
+      ("/project/marker.js", "@require /project/dep.js"),
+      ("/project/dep.js", "console.log('dep')"),
+    ],
+    &[
+      "/project/other.js",
+      "/project/index.js",
+      "/project/lacks-dep.js",
+      "/project/has-dep.js",
+    ],
+  );
+
+  let bundle_graph = parcel.build().expect("build failed");
+  let asset = |name: &str| {
+    (0..bundle_graph.asset_graph.assets.len())
+      .map(|index| parcel_core::AssetIndex(index as u32))
+      .find(|&index| {
+        let url = &bundle_graph.asset_graph.asset(index).loc.url;
+        url.to_file_path().unwrap().to_path_buf().ends_with(name)
+      })
+      .unwrap()
+  };
+  let requires = |importer: &str| {
+    let links = bundle_graph.links().for_asset(asset(importer));
+    assert_eq!(links.len(), 1, "{importer} is linked");
+    links[0].1.requires_bundles.clone()
+  };
+
+  let first = bundle_graph.first_bundle_containing(asset("dep.js"));
+  assert_eq!(bundle_graph.bundles_containing(asset("dep.js")).len(), 3);
+  assert_ne!(
+    first,
+    bundle_graph.first_bundle_containing(asset("index.js"))
+  );
+  // index.js's only bundle has its own copy.
+  assert_eq!(requires("index.js"), [0; 0]);
+  // One of shared.js's bundles doesn't.
+  assert_eq!(requires("shared.js"), [first.unwrap()]);
 }

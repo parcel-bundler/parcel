@@ -1,0 +1,5 @@
+{
+  "extends": "@parcel/config-default",
+  "entryResolvers": ["./entries.mjs"],
+  "transformers": {"*.txt": ["./transformer.mjs"]}
+}

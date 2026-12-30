@@ -1,0 +1,6 @@
+{
+  "name": "react-server-reference-barrel-test",
+  "private": true,
+  "sideEffects": false,
+  "dependencies": {"react": "^19"}
+}

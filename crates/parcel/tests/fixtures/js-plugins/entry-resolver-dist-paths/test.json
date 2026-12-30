@@ -1,0 +1,19 @@
+[
+  {
+    "description": "a server entry resolves the URLs of client files written directly into a dist directory of their own",
+    "options": {"config": ".parcelrc", "contentHash": false},
+    "input": ".",
+    "bundles": [
+      {"assets": ["server.js"], "context": "node", "name": "app.js", "distDir": "dist"},
+      {"assets": ["client.js"], "context": "browser", "name": "client-f0e1ef62f863eaa1.js", "distDir": "dist/public"},
+      {"assets": ["data.txt"], "context": "browser", "distDir": "dist/public"}
+    ],
+    "output": true
+  },
+  {
+    "description": "a server entry resolves content-hashed client URLs across dist directories",
+    "options": {"config": ".parcelrc", "mode": "production"},
+    "input": ".",
+    "output": true
+  }
+]

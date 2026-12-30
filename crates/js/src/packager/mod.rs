@@ -8,7 +8,7 @@ use crate::transformer::{
 };
 use indexmap::{IndexMap, IndexSet};
 use parcel_core::*;
-use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
+use rayon::iter::{IndexedParallelIterator, IntoParallelRefIterator, ParallelIterator};
 use swc_core::{
   common::{DUMMY_SP, SyntaxContext},
   ecma::ast::{
@@ -17,6 +17,7 @@ use swc_core::{
   quote, quote_expr,
 };
 
+mod assets;
 mod dependencies;
 mod local_modules;
 mod printer;
@@ -29,7 +30,7 @@ pub use dependencies::asset_dependencies;
 use dependencies::{awaited_bundles, manifest_entries, static_import_ids, static_imports};
 pub(crate) use dependencies::{bundle_dependencies, embedded_assets, embedded_css_modules};
 pub use local_modules::LocalModules;
-pub use rsc::RscModule;
+pub use rsc::RscLinker;
 use synthetic::AsyncRegistration;
 pub use synthetic::{BundleShim, SyntheticAsset};
 pub use tree_shake::{ModuleId, Resolution, tree_shake};
@@ -53,6 +54,8 @@ const RUNTIME_REQUIRE: &str = "r";
 const RUNTIME_DIST_DIR: &str = "d";
 const RUNTIME_PUBLIC_URL: &str = "u";
 const RUNTIME_BUNDLE_URL: &str = "l";
+/// The bundle's CommonJS `module`, or `undefined` in other output formats.
+const RUNTIME_COMMONJS_MODULE: &str = "c";
 /// The table of a bundle's modules numbered within it (see `LocalModules`).
 const RUNTIME_LOCAL_MODULES: &str = "h";
 const NODE_PATH: &str = "$parcel$path";
@@ -119,14 +122,8 @@ impl JsContent {
       options,
     );
     // Optimized modules skip interop for modules with the `__esModule` flag, and drop the flags
-    // nothing else reads (see `Interop`). Hot updates may replace a module with one without it,
-    // and React looks up client and server references itself.
-    let skips_interop = should_optimize
-      && options.hmr.is_none()
-      && !matches!(
-        bundle.target.environment,
-        Environment::ReactServer | Environment::ReactClient
-      );
+    // nothing else reads (see `Interop`). Hot updates may replace a module with one without it.
+    let skips_interop = should_optimize && options.hmr.is_none();
     let script_dependencies = match script {
       Some(asset_index) => asset_dependencies(
         asset_index,
@@ -147,39 +144,63 @@ impl JsContent {
     // assets it needs, which are merged in bundle order, as if resolved one after the other.
     let source_root: Option<Arc<str>> =
       bundle_source_root(bundle, &options.project_root).map(Into::into);
-    let rendered = bundle
+    let render = |asset_index: AssetIndex| -> Result<_, DiagnosticList> {
+      let asset = bundle_graph.asset_graph.asset(asset_index);
+      let mut synthetic = IndexSet::new();
+      let dependencies = asset_dependencies(
+        asset_index,
+        asset,
+        bundle_graph,
+        Some(bundle),
+        &mut synthetic,
+        None,
+        &local_modules,
+        skips_interop,
+        &options.project_root,
+      )?;
+      let module = render_asset_module(
+        asset,
+        local_modules.id(bundle_graph, asset_index),
+        bundle,
+        bundle_graph.is_async_asset(asset_index),
+        dependencies,
+        skips_interop && !asset.symbols.exports_object_used,
+        source_root.as_ref(),
+        should_build_source_map,
+        should_optimize,
+      )?;
+      Ok((synthetic, module))
+    };
+    // Start with the largest modules, so that one big module (e.g. react-dom) isn't picked up
+    // last and left to finish alone while the rest of the pool is idle. The results are put back
+    // in bundle order below.
+    let mut order: Vec<(usize, AssetIndex)> = bundle
       .assets
+      .iter()
+      .copied()
+      .filter(|&asset_index| script != Some(asset_index))
+      .enumerate()
+      .collect();
+    order.sort_by_cached_key(|&(_, asset_index)| {
+      std::cmp::Reverse(
+        bundle_graph
+          .asset_graph
+          .asset(asset_index)
+          .content
+          .estimate_size()
+          .unwrap_or(0),
+      )
+    });
+    // One module per task: rayon otherwise hands each thread a contiguous chunk to render
+    // sequentially, which after sorting would put all the largest modules on one thread.
+    let mut rendered = order
       .par_iter()
-      .filter(|asset_index| script != Some(**asset_index))
-      .map(|&asset_index| {
-        let asset = bundle_graph.asset_graph.asset(asset_index);
-        let mut synthetic = IndexSet::new();
-        let dependencies = asset_dependencies(
-          asset_index,
-          asset,
-          bundle_graph,
-          Some(bundle),
-          &mut synthetic,
-          None,
-          &local_modules,
-          skips_interop,
-          &options.project_root,
-        )?;
-        let module = render_asset_module(
-          asset,
-          local_modules.id(bundle_graph, asset_index),
-          bundle,
-          bundle_graph.is_async_asset(asset_index),
-          dependencies,
-          skips_interop && !asset.symbols.exports_object_used,
-          source_root.as_ref(),
-          should_build_source_map,
-          should_optimize,
-        )?;
-        Ok((synthetic, module))
-      })
-      .collect::<Vec<Result<_, DiagnosticList>>>();
-    let mut modules = Vec::with_capacity(rendered.len());
+      .with_max_len(1)
+      .map(|&(position, asset_index)| (position, render(asset_index)))
+      .collect::<Vec<_>>();
+    rendered.sort_unstable_by_key(|&(position, _)| position);
+    let rendered = rendered.into_iter().map(|(_, result)| result);
+    let mut modules = Vec::with_capacity(order.len());
     for result in rendered {
       let (synthetic, module) = result?;
       synthetic_assets.extend(synthetic);
@@ -200,6 +221,7 @@ impl JsContent {
       used_helpers |= content.used_esm_helpers;
     }
 
+    let setup_modules = bundle_graph.links().for_bundle(bundle.id);
     let script = match script {
       Some(asset_index) => {
         let asset = bundle_graph.asset_graph.asset(asset_index);
@@ -208,7 +230,7 @@ impl JsContent {
         };
         let script = package_script(content, asset, bundle, script_dependencies, options)?;
         // Without a module table, the script is the whole bundle.
-        if synthetic_assets.is_empty() {
+        if synthetic_assets.is_empty() && setup_modules.is_empty() {
           return Ok(match script.1 {
             Some(map) => Arc::new(ContentWithSourceMap::new(script.0, map.into_bytes())),
             None => Arc::new(BufferContent::new(script.0)),
@@ -234,13 +256,19 @@ impl JsContent {
       }
     }
 
-    let rsc_server_entry = if let Some(module) = rsc::server_entry(bundle, bundle_graph)? {
-      let id = module.id(bundle_graph);
-      synthetic_assets.insert(SyntheticAsset::Rsc(module));
-      Some(id)
-    } else {
-      None
-    };
+    // Linked modules that run before the bundle's entries (see `Linker::link_entry`).
+    for (index, module) in setup_modules.iter().enumerate() {
+      if module.evaluates_async() {
+        synthetic_assets.insert(SyntheticAsset::AsyncEvaluator);
+      }
+      synthetic_assets.insert(SyntheticAsset::Link {
+        key: LinkKey::Entry {
+          bundle: bundle.id,
+          index: index as u32,
+        },
+        interop_flag: false,
+      });
+    }
 
     let mut printer = Printer::new(should_build_source_map, should_optimize);
     if let Some(main) = bundle.main_entry_asset {
@@ -256,7 +284,7 @@ impl JsContent {
     if script.is_none() {
       write_node_replacement_helpers(&mut printer, bundle_graph, bundle, options)?;
     }
-    let externals = write_external_imports(&mut printer, bundle_graph, bundle)?;
+    let externals = write_externals(&mut printer, bundle_graph, bundle)?;
     let sync_bundles =
       write_sync_bundle_imports(&mut printer, bundle_graph, bundle, &synthetic_assets)?;
     write_bundle_references(&mut printer, bundle_graph, bundle)?;
@@ -278,6 +306,17 @@ impl JsContent {
       false,
     )?;
 
+    // Hot updates may add the first one.
+    let has_file_urls = (options.hmr.is_some() && dependencies::has_file_urls(&bundle.target))
+      || synthetic_assets.iter().any(|asset| {
+        matches!(
+          asset,
+          SyntheticAsset::Bundle {
+            kind: BundleShim::FileUrl,
+            ..
+          }
+        )
+      });
     let mut first = !write_modules(&mut printer, modules)?;
     for synthetic_asset in synthetic_assets {
       if bundle.target.output_format == OutputFormat::Esmodule
@@ -334,9 +373,10 @@ impl JsContent {
       &mut printer,
       bundle_graph,
       bundle,
-      rsc_server_entry,
+      setup_modules,
       &externals,
       &sync_bundles,
+      has_file_urls,
       &options.project_root,
       should_optimize,
       options,
@@ -349,11 +389,26 @@ impl JsContent {
     } else {
       write!(
         printer,
-        "var {RUNTIME_REQUIRE};(globalThis[{RUNTIME_PARCEL_REQUIRE_NAME}]=globalThis[{RUNTIME_PARCEL_REQUIRE_NAME}]||[]).push(g=>{{{RUNTIME_REQUIRE}=g({RUNTIME_MODULES},{RUNTIME_LOCAL_MODULES},{RUNTIME_EXTERNALS},{RUNTIME_MANIFEST})}})"
+        "var {RUNTIME_REQUIRE};(globalThis[{RUNTIME_PARCEL_REQUIRE_NAME}]=globalThis[{RUNTIME_PARCEL_REQUIRE_NAME}]||[]).push(g=>{{{RUNTIME_REQUIRE}=g({RUNTIME_MODULES},{RUNTIME_LOCAL_MODULES},{RUNTIME_EXTERNALS},{RUNTIME_MANIFEST})"
       )?;
+      // Bundles without their own runtime register immediately or queue until a root loads.
+      // Run setup inside the callback, once this bundle's require is available.
+      for module in setup_modules {
+        write!(
+          printer,
+          ";{RUNTIME_REQUIRE}({})",
+          serde_json::to_string(&module.id)?
+        )?;
+      }
+      printer.write_str("})")?;
     }
     if is_global {
       printer.write_str("\n})();")?;
+    }
+    if bundle.target.output_format == OutputFormat::Esmodule
+      && bundle.target.source_type != SourceType::Script
+    {
+      write_entry_exports(&mut printer, bundle_graph, bundle, should_optimize, options)?;
     }
     if let Some((code, map)) = script {
       printer.newline()?;
@@ -380,12 +435,7 @@ fn package_script(
     .contains(EnvironmentFlags::SHOULD_OPTIMIZE);
   let mut ast = content.ast()?.clone();
   insert_node_replacements(&mut ast, content, asset, bundle, should_optimize);
-  insert_node_replacement_helpers(
-    &mut ast,
-    content,
-    bundle.target.output_format,
-    should_optimize,
-  );
+  insert_node_replacement_helpers(&mut ast, content, &bundle.target, should_optimize);
   if !dependencies.is_empty() {
     link_script(&mut ast, dependencies, "parcelRequire".into());
   }
@@ -447,27 +497,38 @@ fn write_sync_bundle_imports(
   Ok(sync_bundles)
 }
 
-/// Hoists external modules because `require` is unavailable in ESM output.
-fn write_external_imports(
+/// The external modules the bundle requires. ESM output imports them up front, because `require` is
+/// unavailable, while CommonJS output requires each when it's used (see `write_runtime_globals`).
+/// Either way, the runtime finds them in the bundle's own `externals` rather than asking the other
+/// bundles, which may not be able to require them: a CommonJS server also loads ESM client bundles.
+fn write_externals(
   printer: &mut Printer,
   bundle_graph: &BundleGraph,
   bundle: &Bundle,
 ) -> Result<IndexSet<String>, DiagnosticList> {
   let mut externals = IndexSet::new();
-  if bundle.target.output_format != OutputFormat::Esmodule {
+  let is_esm = bundle.target.output_format == OutputFormat::Esmodule;
+  if !is_esm && bundle.target.output_format != OutputFormat::Commonjs {
     return Ok(externals);
   }
 
   for asset_index in &bundle.assets {
     let asset = &bundle_graph.asset_graph.asset(*asset_index);
     for (dependency_index, dependency) in asset.dependencies.iter().enumerate() {
-      if !dependency.flags.contains(DependencyFlags::OPTIONAL)
+      // An import of a missing module can't be caught.
+      if !(is_esm && dependency.flags.contains(DependencyFlags::OPTIONAL))
         && bundle_graph.dependency_resolution(*asset_index, dependency_index)
           == BundleGraphDependencyResolution::External
       {
-        externals.insert((*dependency.specifier).to_string());
+        externals.insert(
+          dependencies::external_specifier(&dependency.specifier, &bundle.target).into_owned(),
+        );
       }
     }
+  }
+
+  if !is_esm {
+    return Ok(externals);
   }
 
   for (index, external) in externals.iter().enumerate() {
@@ -660,10 +721,7 @@ fn render_asset_module<'a>(
       ModuleId::Global(_) => None,
     },
     unused_interop_flag,
-    bundle
-      .target
-      .engines
-      .supports(EnvironmentFeature::ArrowFunctions),
+    bundle.target.supports(EnvironmentFeature::ArrowFunctions),
   );
   ast.finalize();
   let (code, map) = content.to_code(
@@ -869,9 +927,12 @@ fn write_node_replacement_helpers(
     .target
     .flags
     .contains(EnvironmentFlags::SHOULD_OPTIMIZE);
-  // Hot updates may add modules that need the helpers (see `hmr::hot_update_code`).
-  let hot_updates_need_helpers =
-    options.hmr.is_some() && !should_optimize && bundle.target.environment.is_node();
+  // Hot updates may add modules that need the helpers (see `hmr::hot_update_code`). workerd reloads
+  // the whole worker instead, and may not support Node's modules.
+  let hot_updates_need_helpers = options.hmr.is_some()
+    && !should_optimize
+    && bundle.target.environment.is_node()
+    && bundle.target.environment != Environment::Workerd;
   if !hot_updates_need_helpers
     && !bundle.assets.iter().any(|asset_index| {
       bundle_graph
@@ -887,7 +948,8 @@ fn write_node_replacement_helpers(
   let path = runtime_name(should_optimize, NODE_PATH, RUNTIME_NODE_PATH);
   let bundle_dir = runtime_name(should_optimize, BUNDLE_DIR, RUNTIME_BUNDLE_DIR);
   if bundle.target.output_format == OutputFormat::Esmodule {
-    writeln!(printer, "import * as {path} from 'path';")?;
+    let specifier = dependencies::external_specifier("path", &bundle.target);
+    writeln!(printer, "import * as {path} from '{specifier}';")?;
     printer.write_var(bundle_dir, "import.meta.dirname", true)?;
   } else {
     printer.write_var(path, "module.require('path')", true)?;
@@ -972,7 +1034,7 @@ fn insert_node_replacement_decls(
 pub(super) fn insert_node_replacement_helpers(
   ast: &mut Ast,
   content: &JsContent,
-  output_format: OutputFormat,
+  target: &Target,
   should_optimize: bool,
 ) {
   if !content.needs_filename && !content.needs_dirname {
@@ -994,9 +1056,10 @@ pub(super) fn insert_node_replacement_helpers(
     );
     let mut items = Vec::new();
 
-    if output_format == OutputFormat::Esmodule {
+    if target.output_format == OutputFormat::Esmodule {
+      let specifier = dependencies::external_specifier("path", target);
       items.push(ModuleItem::ModuleDecl(ModuleDecl::Import(ImportDecl {
-        src: Box::new("path".into()),
+        src: Box::new(specifier.as_ref().into()),
         phase: Default::default(),
         span: DUMMY_SP,
         specifiers: vec![ImportSpecifier::Namespace(ImportStarAsSpecifier {
@@ -1063,7 +1126,7 @@ fn write_synthetic_module(
   should_optimize: bool,
 ) -> Result<(), DiagnosticList> {
   let id = synthetic_asset.id(bundle_graph, project_root);
-  let registration = synthetic_asset.async_registration(bundle_graph);
+  let registration = synthetic_asset.async_registration(bundle_graph, bundle)?;
   printer.write_module_header(&id.into())?;
   if should_optimize {
     printer.write_str("function(module,exports){")?;
@@ -1083,7 +1146,10 @@ fn write_synthetic_module(
     project_root,
   )?;
   let deps = serde_json::to_string(&synthetic_asset.dependencies(bundle_graph))?;
-  if registration.is_some() {
+  if let Some(registration) = &registration {
+    if !registration.waits_first {
+      printer.write_str(ASYNC_MODULE_WAIT)?;
+    }
     printer.write_str(ASYNC_MODULE_FOOTER)?;
   }
   if should_optimize {
@@ -1115,9 +1181,10 @@ fn write_runtime_globals(
   printer: &mut Printer,
   bundle_graph: &BundleGraph,
   bundle: &Bundle,
-  rsc_server_entry: Option<String>,
+  setup_modules: &[Arc<GeneratedModule>],
   externals: &IndexSet<String>,
   sync_bundles: &IndexSet<u32>,
+  has_file_urls: bool,
   project_root: &PathId,
   should_optimize: bool,
   options: &ParcelOptions,
@@ -1137,12 +1204,13 @@ fn write_runtime_globals(
     false,
   )?;
   for (index, external) in externals.iter().enumerate() {
-    write!(
-      printer,
-      "{}:__parcelExternal{},",
-      serde_json::to_string(external)?,
-      index
-    )?;
+    let name = serde_json::to_string(external)?;
+    if bundle.target.output_format == OutputFormat::Esmodule {
+      write!(printer, "{name}:__parcelExternal{index},")?;
+    } else {
+      // A getter, so it's only required once the code that needs it runs.
+      write!(printer, "get {name}(){{return module.require({name})}},")?;
+    }
   }
   for bundle_index in sync_bundles {
     write!(
@@ -1188,34 +1256,43 @@ fn write_runtime_globals(
       true,
     )?;
 
-    let mut public_url = bundle.target.public_url.clone();
-    if !public_url.ends_with('/') {
-      public_url.push('/');
-    }
     printer.write_var(
       runtime_name(should_optimize, "publicUrl", RUNTIME_PUBLIC_URL),
-      &serde_json::to_string(&public_url)?,
+      &serde_json::to_string(&bundle.target.base_url())?,
+      true,
+    )?;
+  }
+
+  // What `new URL('./file.txt', import.meta.url)` resolves against on servers (see
+  // `BundleShim::FileUrl`).
+  if has_file_urls {
+    let bundle_url = if bundle.target.output_format == OutputFormat::Esmodule {
+      "import.meta.url"
+    } else {
+      "module.require('url').pathToFileURL(__filename).href"
+    };
+    printer.write_var(
+      runtime_name(should_optimize, "bundleUrl", RUNTIME_BUNDLE_URL),
+      bundle_url,
       true,
     )?;
   }
 
   if has_runtime {
-    // In Node, URLs to other bundles (e.g. `new URL('./file.txt', import.meta.url)`) refer to their
-    // files rather than public URLs, so the runtime resolves them against this bundle's file URL.
-    // Any bundle that joins this root's runtime may reference URLs, so roots always set it.
-    let bundle_url = match bundle.target.environment {
-      Environment::Node | Environment::ElectronMain => {
-        if bundle.target.output_format == OutputFormat::Esmodule {
-          "import.meta.url"
-        } else {
-          "module.require('url').pathToFileURL(__filename).href"
-        }
-      }
-      _ => "null",
-    };
+    // The runtime reads `module` through this rather than by name, since Bun runs a file that
+    // mentions a free `module` as CommonJS, even with `import` statements. Browser bundles that
+    // servers render with are ES modules that CommonJS servers require too, though: Node runs those
+    // that don't import anything as CommonJS, and the first bundle's runtime is the one that
+    // requires built-in modules for all of them.
+    let commonjs_module =
+      if bundle.target.output_format == OutputFormat::Esmodule && !bundle.target.is_isomorphic() {
+        "undefined"
+      } else {
+        "typeof module==='undefined'?undefined:module"
+      };
     printer.write_var(
-      runtime_name(should_optimize, "bundleUrl", RUNTIME_BUNDLE_URL),
-      bundle_url,
+      runtime_name(should_optimize, "commonjsModule", RUNTIME_COMMONJS_MODULE),
+      commonjs_module,
       true,
     )?;
 
@@ -1224,8 +1301,8 @@ fn write_runtime_globals(
       "[",
       false,
     )?;
-    if let Some(entry) = rsc_server_entry {
-      write!(printer, "'{}',", entry)?;
+    for module in setup_modules {
+      write!(printer, "{},", serde_json::to_string(&module.id)?)?;
     }
     // A classic script's entry runs after the module table rather than from it.
     let is_script = bundle.target.source_type == SourceType::Script;
@@ -1309,21 +1386,101 @@ fn write_runtime_globals(
   Ok(())
 }
 
+/// Writes ES module exports from bundles with a main entry asset, e.g. a server's `export default {fetch}`.
+/// They're a snapshot: assignments to a `let` export after it runs aren't seen.
+fn write_entry_exports(
+  printer: &mut Printer,
+  bundle_graph: &BundleGraph,
+  bundle: &Bundle,
+  should_optimize: bool,
+  options: &ParcelOptions,
+) -> Result<(), DiagnosticList> {
+  let Some(main) = bundle.main_entry_asset else {
+    return Ok(());
+  };
+  let exported = if bundle.target.environment.is_browser() {
+    !bundle_graph.is_page_hosted(bundle)
+  } else {
+    bundle.target.exports_entry() && bundle.flags.contains(BundleFlags::ENTRY)
+  };
+  if !exported
+    || bundle.target.flags.contains(EnvironmentFlags::IS_LIBRARY)
+    || bundle.entry_assets.is_empty()
+  {
+    return Ok(());
+  }
+  let names = bundle_graph
+    .asset_graph
+    .get_exports(main, bundle.target.environment);
+  if names.is_empty() {
+    return Ok(());
+  }
+  let require = runtime_name(should_optimize, "parcelRequire", RUNTIME_REQUIRE);
+  // An async entry's id is a shim exposing a promise for its exports.
+  let wait = if bundle_graph.is_async_asset(main) {
+    "await "
+  } else {
+    ""
+  };
+  printer.newline()?;
+  write!(
+    printer,
+    ";var $parcel$entry={wait}{require}('{}');",
+    entry_id(bundle_graph, main, &options.project_root)
+  )?;
+  let mut specifiers = Vec::new();
+  for (i, (name, _)) in names.iter().enumerate() {
+    write!(
+      printer,
+      "var $parcel$export{i}=$parcel$entry[{}];",
+      serde_json::to_string(name.as_str())?
+    )?;
+    specifiers.push(format!(
+      "$parcel$export{i} as {}",
+      export_name(name.as_str())?
+    ));
+  }
+  write!(printer, "export{{{}}};", specifiers.join(","))?;
+  Ok(())
+}
+
+/// `name` as the exported name in an `export {local as name}` specifier: an identifier, or a string.
+fn export_name(name: &str) -> Result<String, DiagnosticList> {
+  let is_identifier = name
+    .chars()
+    .enumerate()
+    .all(|(i, c)| c == '_' || c == '$' || c.is_alphabetic() || (i > 0 && c.is_alphanumeric()));
+  Ok(if is_identifier && !name.is_empty() {
+    name.to_owned()
+  } else {
+    serde_json::to_string(name)?
+  })
+}
+
 /// Starts the content of a synthetic module that the runtime's async module evaluator runs, like an
 /// asset module wrapped by `wrap_async_module`. Its link code runs first, then the evaluator enters
-/// its imports, then its content runs, before it waits for them. `ASYNC_MODULE_FOOTER` ends it.
+/// its imports, then its content runs, before `ASYNC_MODULE_WAIT` waits for them, or after if it
+/// `waits_first`. `ASYNC_MODULE_FOOTER` ends it.
 fn async_module_header(
   registration: &AsyncRegistration,
   require: &str,
 ) -> Result<String, DiagnosticList> {
   Ok(format!(
-    "{require}(\"_tla\").enter(module,{},0,async function($parcel$tla){{try{{{}var $parcel$wait=$parcel$tla();\n",
+    "{require}(\"_tla\").enter(module,{},0,async function($parcel$tla){{try{{{}var $parcel$wait=$parcel$tla();{}\n",
     serde_json::to_string(&registration.imports)?,
     registration.link,
+    if registration.waits_first {
+      ASYNC_MODULE_WAIT
+    } else {
+      ""
+    },
   ))
 }
 
-const ASYNC_MODULE_FOOTER: &str = "\n;if($parcel$wait)(await $parcel$wait)();$parcel$tla.d()}catch($parcel$error){$parcel$tla.c($parcel$error)}});";
+const ASYNC_MODULE_WAIT: &str = "\n;if($parcel$wait)(await $parcel$wait)();";
+
+const ASYNC_MODULE_FOOTER: &str =
+  "\n;$parcel$tla.d()}catch($parcel$error){$parcel$tla.c($parcel$error)}});";
 
 /// The id the runtime requires to run an entry. For an async entry, that's a shim evaluating it,
 /// which exposes a promise for its exports.

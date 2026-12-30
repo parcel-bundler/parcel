@@ -371,6 +371,26 @@ fn test_url_searchparams() {
     assert.deepEqual(sp.entries(), [['a','1'],['a','3'],['b','2'],['query','1']]);
     assert.equal(sp.toString(), 'a=1&a=3&b=2&query=1');
     assert.equal(u.toString(), 'https://user:pass@host:8080/path/name?a=1&a=3&b=2&query=1#frag');
+    assert.equal(sp.size, 4);
+    "#,
+  );
+}
+
+#[test]
+fn test_url_searchparams_constructor() {
+  run(
+    r#"
+    import assert from 'assert';
+    // The init argument is optional.
+    const empty = new URLSearchParams();
+    assert.equal(empty.size, 0);
+    assert.equal(empty.toString(), '');
+    empty.append('a', 'b c');
+    assert.equal(empty.toString(), 'a=b+c');
+    assert.equal(empty.size, 1);
+    const parsed = new URLSearchParams('?x=1&y=2');
+    assert.equal(parsed.get('y'), '2');
+    assert.equal(parsed.size, 2);
     "#,
   );
 }

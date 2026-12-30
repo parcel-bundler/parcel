@@ -5,8 +5,8 @@ use glob_match::glob_match;
 use parcel_core::{
   Asset, AssetGraph, AssetIndex, AssetType, BuildMode, Bundle, BundleBehavior, BundleFlags,
   BundleGraph, BundleGraphDependencyResolution, Bundler, ContentType, DependencyFlags,
-  DependencyId, Diagnostic, DiagnosticList, Environment, EnvironmentFlags, ParcelOptions, Priority,
-  SpecifierType,
+  DependencyId, Diagnostic, DiagnosticList, Environment, EnvironmentFlags, ImportType,
+  ParcelOptions, PathId, Priority, SpecifierType,
 };
 
 use crate::library_bundler::LibraryBundler;
@@ -19,6 +19,7 @@ use reachability::Reachability;
 mod availability;
 mod bit_matrix;
 mod bundle_roots;
+mod export_splitting;
 mod internalization;
 mod optimizer;
 mod reachability;
@@ -57,7 +58,7 @@ pub struct DefaultBundler {
   min_bundle_size: usize,
   /// Requests per loading context. Zero disables request consolidation.
   max_parallel_requests: usize,
-  /// Probability of a one-activation session, otherwise two activations.
+  /// Probability of ending a session after the first activation.
   first_page_load_priority: f64,
   /// Relative edit frequency of dependencies; source assets have weight one.
   dependency_change_rate: f64,
@@ -172,7 +173,7 @@ impl<'a> BundleKey<'a> {
 impl Bundler for DefaultBundler {
   fn bundle<'a>(
     &self,
-    asset_graph: AssetGraph<'a>,
+    mut asset_graph: AssetGraph<'a>,
     options: &ParcelOptions,
   ) -> Result<BundleGraph<'a>, DiagnosticList> {
     self.validate()?;
@@ -203,7 +204,11 @@ impl Bundler for DefaultBundler {
     // internalization only deactivates loading contexts. Keep the initial class
     // partition (a valid finer partition after roots disappear) and reuse all
     // topology and solver allocations across rounds.
-    let reachability = Reachability::from_bundle_roots(&asset_graph, &bundle_roots);
+    let reachability = if options.mode == BuildMode::Production && bundle_roots.len() > 1 {
+      export_splitting::reachability(&mut asset_graph, &bundle_roots, options.project_root)
+    } else {
+      Reachability::from_bundle_roots(&asset_graph, &bundle_roots)
+    };
     let availability =
       AvailabilityGraph::from_asset_graph(&asset_graph, &bundle_roots, &reachability);
     let mut availability_state = AvailabilityState::new(&availability);
@@ -251,6 +256,13 @@ impl Bundler for DefaultBundler {
     // same assets because their packager cannot use empty execution facades.
     let mut mirrored_bundles = HashMap::<usize, Vec<usize>>::new();
 
+    // The paths entry resolvers asked for entries' bundles to be written to, by entry asset.
+    let entry_dist_paths: HashMap<AssetIndex, PathId> = asset_graph
+      .entries
+      .iter()
+      .filter_map(|entry| Some((asset_graph.resolved_entry(entry)?, entry.dist_entry?)))
+      .collect();
+
     // Create bundles for each bundle root first.
     for (root_index, bundle_root_asset_index) in bundle_roots.iter_active() {
       let asset = &asset_graph.asset(bundle_root_asset_index);
@@ -288,7 +300,12 @@ impl Bundler for DefaultBundler {
         } else {
           BundleFlags::empty()
         },
-        dist_path: None,
+        dist_path: match members {
+          [member] if bundle_roots.is_entry_root(root_index) => {
+            entry_dist_paths.get(member).copied()
+          }
+          _ => None,
+        },
         assets: Vec::new(),
         entry_assets: if executes_on_load {
           members.to_vec()
@@ -319,7 +336,8 @@ impl Bundler for DefaultBundler {
                 target: bundles[existing].target.clone(),
                 bundle_behavior: bundles[existing].bundle_behavior,
                 flags: bundles[existing].flags,
-                dist_path: None,
+                // The entry's path, which the facade now loads instead.
+                dist_path: bundles[existing].dist_path.take(),
                 assets: Vec::new(),
                 main_entry_asset: Some(previous_root),
                 entry_assets: vec![previous_root],
@@ -747,6 +765,7 @@ fn resolve_bundle_dependencies(
         continue;
       };
       let is_sync_module_dep = dep.priority == Priority::Sync
+        && dep.import_type != ImportType::None
         && dep.bundle_behavior == BundleBehavior::None
         && dep.specifier_type != SpecifierType::Url
         && bundles[root.load].bundle_behavior == BundleBehavior::None;

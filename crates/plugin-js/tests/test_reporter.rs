@@ -7,9 +7,9 @@ use parcel_core::{
   Asset, AssetFlags, AssetGraph, AssetIndex, AssetNode, AssetNodeIndex, AssetType, BufferContent,
   BuildSuccess, Bundle, BundleBehavior, BundleFlags, BundleGraph, BundleGraphDependencyResolution,
   Dependency, DependencyFlags, DependencyId, DependencyResolution, Diagnostic, DiagnosticList,
-  Environment, ExportsCondition, FileSystem, ImportType, LogEvent, LogLevel, LogMessage,
-  OverlayFileSystem, ParcelOptions, PathId, Priority, Reporter, ReporterEvent, SourceLocation,
-  SourceUrl, SpecifierType, Target,
+  Environment, FileSystem, ImportType, LogEvent, LogLevel, LogMessage, OverlayFileSystem,
+  ParcelOptions, PathId, Priority, Reporter, ReporterEvent, SourceLocation, SourceUrl,
+  SpecifierType, Target,
 };
 use parcel_plugin_js::JsPlugin;
 
@@ -85,7 +85,7 @@ fn report_with_output_fs(
   )
   .expect("Error writing plugin API");
 
-  let plugin = JsPlugin::new(plugin_path, "test-plugin", config);
+  let plugin = JsPlugin::new(plugin_path, "test-plugin", "test-plugin", config);
   let options = ParcelOptions {
     input_fs: fs,
     output_fs,
@@ -161,6 +161,7 @@ fn test_asset(url: &str, ty: AssetType, target: Arc<Target>) -> Asset {
     bundle_behavior: BundleBehavior::None,
     flags: AssetFlags::empty(),
     unique_key: None,
+    tags: Default::default(),
     dependencies: vec![],
     symbols: Default::default(),
   }
@@ -269,13 +270,12 @@ fn lazy_bundle_graph() -> BundleGraph<'static> {
     import_type: ImportType::JavaScript,
     flags,
     concurrent_group: 0,
-    custom_conditions: Default::default(),
     target: target.clone(),
     loc: None,
     placeholder: None,
     resolve_from: None,
     range: None,
-    conditions: ExportsCondition::empty(),
+    conditions: Default::default(),
     resolution: DependencyResolution::Asset(AssetNodeIndex(1)),
   };
   let mut index = test_asset(

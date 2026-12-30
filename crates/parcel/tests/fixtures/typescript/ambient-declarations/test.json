@@ -1,0 +1,16 @@
+{
+  "description": "names TypeScript declares with `declare` refer to globals, not to variables of the module",
+  "options": {
+    "env": {
+      "TEST_VAR": "inlined"
+    }
+  },
+  "input": "index.ts",
+  "output": [
+    "inlined",
+    "set up",
+    "undefined",
+    "real",
+    "shadowed"
+  ]
+}

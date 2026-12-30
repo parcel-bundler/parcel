@@ -1,0 +1,7 @@
+{
+  "description": "an ES module server entry's bundle exports the entry's exports, for the platform that imports it (in production)",
+  "input": "index.mjs",
+  "options": {"mode": "production"},
+  "bundles": [{"context": "node", "outputFormat": "esmodule", "assets": ["index.mjs", "handler.js", "more.js", "version.js"]}],
+  "output": {"default": {}, "more": "more", "name": "server", "version": 1}
+}

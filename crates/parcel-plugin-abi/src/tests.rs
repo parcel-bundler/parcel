@@ -7,13 +7,14 @@ use parcel_core::{
   Asset as CoreAsset, AssetFlags as CoreAssetFlags, AssetGraph, AssetIndex as CoreAssetIndex,
   AssetNode, AssetNodeIndex, AssetRequest, AssetType, Browsers, BufferContent,
   Bundle as CoreBundle, BundleBehavior as CoreBundleBehavior, BundleFlags as CoreBundleFlags,
-  BundleGraph as CoreBundleGraph, Content, ContentWithSourceMap, Dependency as CoreDependency,
-  DependencyFlags as CoreDependencyFlags, DependencyId, DependencyResolution, DiagnosticList,
-  Engines as CoreEngines, Environment as CoreEnvironment, EnvironmentFlags as CoreEnvironmentFlags,
-  ExportsCondition as CoreExportsCondition, FileSystem, ImportType, MemoryFileSystem,
-  OutputFormat as CoreOutputFormat, ParcelOptions, PathId, PluginContext, Priority as CorePriority,
-  Resolver, SourceLocation, SourceType as CoreSourceType, SourceUrl,
-  SpecifierType as CoreSpecifierType, Target as CoreTarget, TrackingFileSystem,
+  BundleGraph as CoreBundleGraph, Conditions as CoreConditions, Content, ContentWithSourceMap,
+  Dependency as CoreDependency, DependencyFlags as CoreDependencyFlags, DependencyId,
+  DependencyResolution, DiagnosticList, Engines as CoreEngines, Environment as CoreEnvironment,
+  EnvironmentFlags as CoreEnvironmentFlags, ExportsCondition as CoreExportsCondition, FileSystem,
+  ImportType, LoadContent, MemoryFileSystem, OutputFormat as CoreOutputFormat, ParcelOptions,
+  PathId, PluginContext, Priority as CorePriority, Resolver, SourceLocation,
+  SourceType as CoreSourceType, SourceUrl, SpecifierType as CoreSpecifierType,
+  Target as CoreTarget, TrackingFileSystem,
 };
 
 use super::*;
@@ -59,10 +60,9 @@ fn dependency_fixture(target: Arc<CoreTarget>) -> CoreDependency {
     placeholder: None,
     resolve_from: Some(SourceUrl::from_path(&path("/project/src/resolve-from.js"))),
     range: None,
-    conditions: CoreExportsCondition::IMPORT | CoreExportsCondition::BROWSER,
+    conditions: CoreConditions::from_names(["import", "browser", "custom"]),
     resolution: DependencyResolution::None,
     concurrent_group: 0,
-    custom_conditions: Default::default(),
   }
 }
 
@@ -82,6 +82,7 @@ fn asset_fixture(target: Arc<CoreTarget>) -> CoreAsset {
     bundle_behavior: CoreBundleBehavior::Isolated,
     flags: CoreAssetFlags::IS_SOURCE | CoreAssetFlags::SIDE_EFFECTS,
     unique_key: Some("asset-key".into()),
+    tags: Default::default(),
     dependencies: Vec::new(),
     symbols: Default::default(),
   }
@@ -435,14 +436,6 @@ fn target_accessors_map_every_enum_variant_and_return_fields() {
       CoreEnvironment::ElectronRenderer,
       Environment::PARCEL_ENV_ELECTRON_RENDERER,
     ),
-    (
-      CoreEnvironment::ReactClient,
-      Environment::PARCEL_ENV_REACT_CLIENT,
-    ),
-    (
-      CoreEnvironment::ReactServer,
-      Environment::PARCEL_ENV_REACT_SERVER,
-    ),
   ];
   for (core, abi) in environment_cases {
     let target = CoreTarget {
@@ -452,6 +445,15 @@ fn target_accessors_map_every_enum_variant_and_return_fields() {
     assert_eq!(parcel_target_get_environment(target_handle(&target)), abi);
     assert_eq!(CoreEnvironment::from(abi), core);
   }
+  // Deprecated values plugins may still pass.
+  assert_eq!(
+    CoreEnvironment::from(Environment::PARCEL_ENV_REACT_CLIENT),
+    CoreEnvironment::Browser
+  );
+  assert_eq!(
+    CoreEnvironment::from(Environment::PARCEL_ENV_REACT_SERVER),
+    CoreEnvironment::Node
+  );
 
   let output_format_cases = [
     (
@@ -562,8 +564,18 @@ fn dependency_accessors_return_values_and_map_every_enum_variant() {
   );
   assert_eq!(
     parcel_dep_get_conditions(handle),
-    dependency.conditions.bits()
+    (CoreExportsCondition::IMPORT | CoreExportsCondition::BROWSER).bits()
   );
+  assert_eq!(parcel_dep_get_custom_condition_count(handle), 1);
+  assert_eq!(
+    string_output(|buffer| parcel_dep_get_custom_condition(buffer, handle, 0)).as_deref(),
+    Some("custom")
+  );
+  assert_eq!(
+    string_output(|buffer| parcel_dep_get_custom_condition(buffer, handle, 1)),
+    None
+  );
+  assert_eq!(parcel_dep_get_custom_condition_count(0), 0);
   for (core, abi) in [
     (
       ImportType::JavaScript,
@@ -579,6 +591,7 @@ fn dependency_accessors_return_values_and_map_every_enum_variant() {
       ImportType::Bytes,
       crate::ImportType::PARCEL_IMPORT_TYPE_BYTES,
     ),
+    (ImportType::None, crate::ImportType::PARCEL_IMPORT_TYPE_NONE),
   ] {
     let dependency = CoreDependency {
       import_type: core,
@@ -921,6 +934,7 @@ fn bundle_graph_accessors_cover_every_dependency_resolution() {
     content: Arc::new(BufferContent::new(Vec::new())),
     side_effects: true,
     unique_key: None,
+    tags: Default::default(),
   });
 
   for resolution in [
@@ -1597,6 +1611,7 @@ impl Resolver for RecordingResolver {
           content: Arc::new(BufferContent::new_string(String::new())),
           side_effects: false,
           unique_key: None,
+          tags: Default::default(),
         })))
       }
       "excluded" => Ok(DependencyResolution::Excluded),
@@ -1755,7 +1770,7 @@ fn asset_resolve_runs_the_resolver_chain() {
 
   let seen = recorder.seen.lock().unwrap();
   assert!(Arc::ptr_eq(&seen[0].target, &asset.target));
-  assert_eq!(seen[0].conditions, CoreExportsCondition::SASS);
+  assert_eq!(seen[0].conditions, CoreExportsCondition::SASS.into());
   assert_eq!(seen[0].import_type, ImportType::StyleSheet);
   assert_eq!(
     seen[1].resolve_from,
@@ -1773,7 +1788,7 @@ fn asset_resolve_runs_the_resolver_chain() {
 }
 
 #[test]
-fn fs_is_unavailable_outside_transform_and_resolve() {
+fn fs_is_unavailable_without_a_plugin_context() {
   let (options, _) = tracked_project();
   let context = OptionsContext::new(&options);
   let handle = context.handle();
@@ -1783,7 +1798,7 @@ fn fs_is_unavailable_outside_transform_and_resolve() {
 
   let (status, message) = read_file(handle, &file);
   assert_eq!(status, IoStatus::PARCEL_IO_ERROR);
-  assert!(message.unwrap().contains("only available"));
+  assert!(message.unwrap().contains("isn't available"));
   assert_eq!(parcel_fs_get_kind(handle, file.as_ptr(), file.len()), 0);
   let asset = asset_fixture(target_fixture());
   assert!(asset_resolve(&asset, handle, "pkg", "").is_err());
@@ -1841,11 +1856,18 @@ fn add_dependency_reads_what_the_plugin_passed() {
   let before = asset.dependencies.len();
   let handle = asset_mut_handle(&mut asset);
 
+  let custom = ["workerd", "custom", "node"].map(|name| CustomCondition {
+    name: name.as_ptr(),
+    name_len: name.len(),
+  });
   let dep = DependencyOptions {
     priority: Priority::PARCEL_PRIORITY_LAZY as u8,
     import_type: crate::ImportType::PARCEL_IMPORT_TYPE_URL as u8,
     // Unknown bits are dropped, as they always have been.
     flags: 0xffff,
+    conditions: CoreExportsCondition::IMPORT.bits() | 1 << 31,
+    custom_conditions: custom.as_ptr(),
+    custom_conditions_len: custom.len(),
     ..dependency_options("./a.js")
   };
   assert!(parcel_asset_add_dependency(handle, &dep));
@@ -1860,6 +1882,38 @@ fn add_dependency_reads_what_the_plugin_passed() {
     added.flags.bits(),
     CoreDependencyFlags::from_bits_truncate(0xff).bits()
   );
+  // A known condition passed by name is a flag like any other.
+  assert_eq!(
+    added.conditions,
+    CoreConditions::from_names(["import", "node", "custom", "workerd"])
+  );
+  assert_eq!(added.conditions.custom(), ["custom", "workerd"]);
+}
+
+#[test]
+fn add_dependency_switches_environment_only_when_asked() {
+  let mut asset = asset_fixture(target_fixture());
+  let handle = asset_mut_handle(&mut asset);
+
+  let dep = DependencyOptions {
+    import_type: crate::ImportType::PARCEL_IMPORT_TYPE_NONE as u8,
+    has_environment: true,
+    environment: crate::Environment::PARCEL_ENV_BROWSER as u8,
+    ..dependency_options("./client.js")
+  };
+  assert!(parcel_asset_add_dependency(handle, &dep));
+  // Zero is the browser, so an environment that isn't set must not switch to it.
+  assert!(parcel_asset_add_dependency(
+    handle,
+    &dependency_options("./same.js")
+  ));
+
+  let [.., switched, same] = &asset.dependencies[..] else {
+    unreachable!()
+  };
+  assert_eq!(switched.import_type, ImportType::None);
+  assert_eq!(switched.target.environment, CoreEnvironment::Browser);
+  assert_eq!(same.target.environment, CoreEnvironment::Node);
 }
 
 #[test]
@@ -1898,6 +1952,16 @@ fn add_dependency_rejects_what_it_cannot_honor() {
     },
     DependencyOptions {
       import_type: 200,
+      ..dependency_options("./a.js")
+    },
+    DependencyOptions {
+      has_environment: true,
+      environment: 200,
+      ..dependency_options("./a.js")
+    },
+    // Custom conditions without the array they say there are.
+    DependencyOptions {
+      custom_conditions_len: 1,
       ..dependency_options("./a.js")
     },
   ];
@@ -2029,6 +2093,15 @@ fn struct_layouts_only_grow() {
   assert_eq!(offset_of!(ResolveResult, file_path), 16);
   assert_eq!(offset_of!(ResolveResult, pipeline), 48);
   assert_eq!(ResolveResult::MIN_SIZE, 80);
+  assert_eq!(offset_of!(ResolveResult, code), 80);
+  assert_eq!(offset_of!(ResolveResult, tags), 112);
+  assert_eq!(offset_of!(ResolveResult, has_code), 144);
+  assert_eq!(offset_of!(ResolveResult, load), 145);
+
+  assert_eq!(offset_of!(LoadArgs, size), 0);
+  assert_eq!(offset_of!(LoadArgs, asset), 8);
+  assert_eq!(offset_of!(LoadArgs, options), 16);
+  assert_eq!(LoadArgs::MIN_SIZE, 24);
 
   assert_eq!(offset_of!(OptimizeResult, size), 0);
   assert_eq!(offset_of!(OptimizeResult, contents), 8);
@@ -2080,7 +2153,7 @@ fn raw_enum_conversion_accepts_exactly_the_declared_variants() {
     );
     assert_eq!(
       ResolutionType::try_from(value).map(|v| v as u8),
-      if value <= 3 { Ok(value) } else { Err(value) }
+      if value <= 4 { Ok(value) } else { Err(value) }
     );
     assert_eq!(
       LogLevel::try_from(value).map(|v| v as u8),
@@ -2189,6 +2262,66 @@ fn invalid_utf8_string_arguments_change_nothing() {
   assert_eq!(asset.unique_key.as_deref(), Some("key"));
   assert_eq!(asset.symbols.exports.len(), exports);
   assert_eq!(asset.dependencies.len(), dependencies);
+}
+
+/// Tags are ids, so plugins' tags of the same name are distinct, and adding one twice keeps one.
+#[test]
+fn tags_mark_assets() {
+  let mut asset = asset_fixture(target_fixture());
+  let handle = asset_mut_handle(&mut asset);
+  let (mine, theirs) = (
+    parcel_core::AssetTag::new("a", "kind").0,
+    parcel_core::AssetTag::new("b", "kind").0,
+  );
+
+  assert!(!parcel_asset_has_tag(handle, &mine));
+  parcel_asset_add_tag(handle, &mine);
+  parcel_asset_add_tag(handle, &mine);
+  assert!(parcel_asset_has_tag(handle, &mine));
+  assert!(!parcel_asset_has_tag(handle, &theirs));
+
+  parcel_asset_add_tag(handle, &theirs);
+  parcel_asset_remove_tag(handle, &mine);
+  assert!(!parcel_asset_has_tag(handle, &mine));
+  assert!(parcel_asset_has_tag(handle, &theirs));
+  assert_eq!(asset.tags.iter().count(), 1);
+
+  // Null handles and ids do nothing.
+  parcel_asset_add_tag(0, &mine);
+  parcel_asset_add_tag(handle, ptr::null());
+  assert!(!parcel_asset_has_tag(0, &theirs));
+  assert!(!parcel_asset_has_tag(handle, ptr::null()));
+}
+
+#[test]
+fn tagged_assets_include_only_current_bundle_members_once() {
+  let target = target_fixture();
+  let tag = parcel_core::AssetTag::new("router", "route");
+  let mut assets = vec![asset_fixture(target.clone()); 6];
+  // Asset 1 is still cached from a previous build. Asset 2 is in both bundles.
+  for asset in &mut assets[1..=3] {
+    asset.tags.insert(tag);
+  }
+  let mut first = bundle_fixture(target.clone(), None);
+  first.assets.insert(0, CoreAssetIndex(3));
+  let mut second = bundle_fixture(target, None);
+  second.id = 1;
+  let graph = CoreBundleGraph::new(
+    AssetGraph {
+      asset_nodes: Default::default(),
+      assets: Cow::Owned(assets),
+      entries: Default::default(),
+      asset_ids: Default::default(),
+    },
+    vec![first, second],
+    HashMap::new(),
+    path("/project"),
+  );
+  let handle = &graph as *const CoreBundleGraph as BundleGraph;
+  assert_eq!(
+    buffer_output(|buf| parcel_bundle_graph_get_assets_with_tag(buf, handle, &tag.0)),
+    Some((vec![2, 0, 0, 0, 3, 0, 0, 0], false))
+  );
 }
 
 static FREED_CONTENT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -2899,4 +3032,524 @@ fn created_lists_are_reported_through_a_diagnostic() {
   let diagnostics = unsafe { copy_plugin_cdiagnostic(&logged, Some(&context)) };
   assert_eq!(diagnostics.len(), 1);
   assert_eq!(diagnostics[0].code_frames.len(), 2);
+}
+
+fn entry_options(file_path: &str, target: *const TargetOptions) -> EntryOptions {
+  EntryOptions {
+    file_path: file_path.as_ptr(),
+    file_path_len: file_path.len(),
+    target,
+    ..EntryOptions::default()
+  }
+}
+
+#[test]
+fn entries_add_resolves_targets_from_what_is_set_and_the_defaults() {
+  let options = ParcelOptions {
+    input_fs: Arc::new(MemoryFileSystem::new()),
+    project_root: path("/project"),
+    default_target_options: parcel_core::DefaultTargetOptions {
+      public_url: "/".into(),
+      ..Default::default()
+    },
+    ..Default::default()
+  };
+  let context = EntriesContext::new(&options);
+  let file_path = test_utils::path("/project/server.js");
+  let file_path = file_path.to_str().unwrap();
+  let dist_dir = test_utils::path("/out");
+  let dist_dir = dist_dir.to_str().unwrap();
+
+  // Nothing set: a browser target with every default.
+  assert!(parcel_entries_add(
+    context.handle(),
+    &entry_options(file_path, ptr::null())
+  ));
+
+  let engines = Engines {
+    node: 18 << 8,
+    ..Engines::from(&CoreEngines::default())
+  };
+  let define = |name: &'static str, value: &'static str| TargetDefine {
+    name: name.as_ptr(),
+    name_len: name.len(),
+    value: value.as_ptr(),
+    value_len: value.len(),
+  };
+  let defines = [define("__DEV__", "false")];
+  let condition = "custom";
+  let conditions = [CustomCondition {
+    name: condition.as_ptr(),
+    name_len: condition.len(),
+  }];
+  let target = TargetOptions {
+    environment: Environment::PARCEL_ENV_WORKERD as u8,
+    flags: TargetOptionFlags::PARCEL_TARGET_HAS_OUTPUT_FORMAT as u8
+      | TargetOptionFlags::PARCEL_TARGET_HAS_INCLUDE_NODE_MODULES as u8
+      | TargetOptionFlags::PARCEL_TARGET_HAS_DEFINES as u8
+      | TargetOptionFlags::PARCEL_TARGET_HAS_CONDITIONS as u8,
+    defines: defines.as_ptr(),
+    defines_len: defines.len(),
+    conditions: CoreExportsCondition::REACT_SERVER.bits(),
+    custom_conditions: conditions.as_ptr(),
+    custom_conditions_len: conditions.len(),
+    output_format: OutputFormat::PARCEL_OUTPUT_FORMAT_COMMONJS as u8,
+    include_node_modules: false,
+    engines: &engines,
+    dist_dir: dist_dir.as_ptr(),
+    dist_dir_len: dist_dir.len(),
+    public_url: "".as_ptr(),
+    ..TargetOptions::default()
+  };
+  let code = "module.exports = 1;";
+  let entry = EntryOptions {
+    code: code.as_ptr(),
+    code_len: code.len(),
+    ..entry_options(file_path, &target)
+  };
+  assert!(parcel_entries_add(context.handle(), &entry));
+
+  let entries = context.entries.into_inner().unwrap();
+  let [default, server] = &entries[..] else {
+    panic!("expected two entries, got {entries:?}");
+  };
+  assert_eq!(default.target.environment, CoreEnvironment::Browser);
+  assert_eq!(default.target.dist_dir, path("/project/dist"));
+  assert_eq!(default.target.public_url, "/");
+  assert!(default.is_file());
+  assert!(default.target.defines.is_empty());
+  assert!(default.target.conditions.is_empty());
+
+  assert_eq!(server.target.environment, CoreEnvironment::Workerd);
+  assert_eq!(server.target.output_format, CoreOutputFormat::Commonjs);
+  assert_eq!(server.target.engines.node.map(|v| v.major()), Some(18));
+  assert_eq!(server.target.dist_dir, path("/out"));
+  // Set, though empty.
+  assert_eq!(server.target.public_url, "");
+  assert_eq!(
+    server.target.include_node_modules,
+    parcel_core::IncludeNodeModules::Bool(false)
+  );
+  assert_eq!(
+    server.target.defines.iter().collect::<Vec<_>>(),
+    [(&"__DEV__".to_string(), &"false".to_string())]
+  );
+  assert_eq!(
+    server.target.conditions,
+    CoreConditions::from_names(["react-server", "custom"])
+  );
+  let handle = &*server.target as *const CoreTarget as Target;
+  assert_eq!(
+    parcel_target_get_conditions(handle),
+    CoreExportsCondition::REACT_SERVER.bits()
+  );
+  assert_eq!(parcel_target_get_custom_condition_count(handle), 1);
+  assert_eq!(
+    string_output(|buffer| parcel_target_get_custom_condition(buffer, handle, 0)).as_deref(),
+    Some("custom")
+  );
+  assert_eq!(
+    parcel_target_get_environment(handle),
+    Environment::PARCEL_ENV_WORKERD
+  );
+  assert_eq!(
+    server.content.as_ref().unwrap().read().unwrap().to_vec(),
+    code.as_bytes()
+  );
+}
+
+#[test]
+fn entries_add_rejects_what_it_cannot_honor() {
+  let options = ParcelOptions::default();
+  let context = EntriesContext::new(&options);
+  let file_path = test_utils::path("/project/server.js");
+  let file_path = file_path.to_str().unwrap();
+
+  // A relative path.
+  assert!(!parcel_entries_add(
+    context.handle(),
+    &entry_options("server.js", ptr::null())
+  ));
+  // No path.
+  assert!(!parcel_entries_add(
+    context.handle(),
+    &EntryOptions::default()
+  ));
+  // A target flag this build doesn't know.
+  let target = TargetOptions {
+    flags: 1 << 7,
+    ..TargetOptions::default()
+  };
+  assert!(!parcel_entries_add(
+    context.handle(),
+    &entry_options(file_path, &target)
+  ));
+  // An environment this build doesn't know.
+  let target = TargetOptions {
+    environment: 200,
+    ..TargetOptions::default()
+  };
+  assert!(!parcel_entries_add(
+    context.handle(),
+    &entry_options(file_path, &target)
+  ));
+  // Conditions without the array they say there are.
+  let target = TargetOptions {
+    flags: TargetOptionFlags::PARCEL_TARGET_HAS_CONDITIONS as u8,
+    custom_conditions_len: 1,
+    ..TargetOptions::default()
+  };
+  assert!(!parcel_entries_add(
+    context.handle(),
+    &entry_options(file_path, &target)
+  ));
+  // A condition flag this build doesn't know.
+  let target = TargetOptions {
+    flags: TargetOptionFlags::PARCEL_TARGET_HAS_CONDITIONS as u8,
+    conditions: 1 << 31,
+    ..TargetOptions::default()
+  };
+  assert!(!parcel_entries_add(
+    context.handle(),
+    &entry_options(file_path, &target)
+  ));
+  assert!(context.entries.into_inner().unwrap().is_empty());
+}
+
+#[test]
+fn entries_add_configures_other_environments() {
+  let options = ParcelOptions {
+    input_fs: Arc::new(MemoryFileSystem::new()),
+    project_root: path("/project"),
+    ..Default::default()
+  };
+  let context = EntriesContext::new(&options);
+  let file_path = test_utils::path("/project/server.js");
+  let file_path = file_path.to_str().unwrap();
+
+  let public_url = "/static/";
+  let environments = [TargetOptions {
+    environment: Environment::PARCEL_ENV_BROWSER as u8,
+    public_url: public_url.as_ptr(),
+    public_url_len: public_url.len(),
+    ..TargetOptions::default()
+  }];
+  let target = TargetOptions {
+    environment: Environment::PARCEL_ENV_NODE as u8,
+    environments: environments.as_ptr(),
+    environments_len: environments.len(),
+    ..TargetOptions::default()
+  };
+  assert!(parcel_entries_add(
+    context.handle(),
+    &entry_options(file_path, &target)
+  ));
+  let entries = context.entries.into_inner().unwrap();
+  let [server] = &entries[..] else {
+    panic!("expected one entry, got {entries:?}");
+  };
+  let client = server.target.with_environment(CoreEnvironment::Browser);
+  assert_eq!(client.public_url, "/static/");
+  // What it leaves unset is derived from the server's target.
+  assert_eq!(client.output_format, CoreOutputFormat::Esmodule);
+  assert_eq!(client.dist_dir, server.target.dist_dir);
+}
+
+#[test]
+fn entries_add_rejects_nested_environments() {
+  let options = ParcelOptions::default();
+  let context = EntriesContext::new(&options);
+  let file_path = test_utils::path("/project/server.js");
+  let file_path = file_path.to_str().unwrap();
+
+  let nested = [TargetOptions::default()];
+  let environments = [TargetOptions {
+    environment: Environment::PARCEL_ENV_BROWSER as u8,
+    environments: nested.as_ptr(),
+    environments_len: nested.len(),
+    ..TargetOptions::default()
+  }];
+  let target = TargetOptions {
+    environment: Environment::PARCEL_ENV_NODE as u8,
+    environments: environments.as_ptr(),
+    environments_len: environments.len(),
+    ..TargetOptions::default()
+  };
+  assert!(!parcel_entries_add(
+    context.handle(),
+    &entry_options(file_path, &target)
+  ));
+  // The entry's own environment.
+  let environments = [TargetOptions {
+    environment: Environment::PARCEL_ENV_NODE as u8,
+    ..TargetOptions::default()
+  }];
+  let target = TargetOptions {
+    environment: Environment::PARCEL_ENV_NODE as u8,
+    environments: environments.as_ptr(),
+    environments_len: environments.len(),
+    ..TargetOptions::default()
+  };
+  assert!(!parcel_entries_add(
+    context.handle(),
+    &entry_options(file_path, &target)
+  ));
+  assert!(context.entries.into_inner().unwrap().is_empty());
+}
+
+/// A resolver resolving `virtual.css` as a virtual module, with `load` set.
+extern "C" fn resolve_virtual(
+  _dependency: Dependency,
+  _specifier: *const u8,
+  _specifier_len: usize,
+  _pipeline: *const u8,
+  _pipeline_len: usize,
+  _options: Options,
+  result: *mut ResolveResult,
+  _state: *mut c_void,
+  _diagnostic: *mut DiagnosticOptions,
+) {
+  let file = test_utils::path("/project/src/virtual.css")
+    .to_string_lossy()
+    .into_owned();
+  let result = unsafe { &mut *result };
+  result.resolution_type = ResolutionType::PARCEL_RESOLUTION_FILE_PATH as ResolutionTypeFFI;
+  parcel_buffer_write_utf8(&mut result.file_path, file.as_ptr(), file.len());
+  result.load = true;
+}
+
+/// Loads the virtual module from `index.scss`, read through the call's `Options`.
+extern "C" fn load_virtual(
+  args: *const LoadArgs,
+  _state: *mut c_void,
+  _diagnostic: *mut DiagnosticOptions,
+) {
+  let args = unsafe { &*args };
+  let (_, source) = read_file(args.options, "/project/src/index.scss");
+  let code = format!("/* loaded */ {}", source.unwrap());
+  parcel_asset_set_content_utf8(args.asset, code.as_ptr(), code.len(), ptr::null(), 0);
+}
+
+#[test]
+fn resolvers_load_virtual_modules() {
+  let (options, fs) = tracked_project();
+  let dyn_fs: Arc<dyn FileSystem> = fs.clone();
+  let resolvers: Vec<Arc<dyn Resolver>> = vec![Arc::new(CPlugin::test_resolver(
+    resolve_virtual,
+    Some(load_virtual),
+  ))];
+  let transformers = Default::default();
+  let ctx = PluginContext::new(&options, &dyn_fs).with_resolvers(&resolvers, &transformers);
+  let dep = CoreDependency {
+    import_type: ImportType::StyleSheet,
+    ..dependency_fixture(target_fixture())
+  };
+
+  let DependencyResolution::Deferred(req) = ctx.resolve(&dep).unwrap() else {
+    panic!("not resolved to an asset");
+  };
+  assert!(req.content.downcast_ref::<LoadContent>().is_some());
+  // Resolving again is the same request, so it isn't transformed again.
+  let DependencyResolution::Deferred(again) = ctx.resolve(&dep).unwrap() else {
+    panic!("not resolved to an asset");
+  };
+  assert!(req.content.eq(&*again.content));
+  assert!(fs.take().invalidate_on_file_change.is_empty());
+
+  let asset = CoreAsset {
+    loc: req.loc.clone(),
+    content: req.content.clone(),
+    ..asset_fixture(target_fixture())
+  };
+  let asset = resolvers[0].load(asset, &ctx).unwrap();
+  assert_eq!(
+    asset.content.read_string().unwrap(),
+    "/* loaded */ a { color: red }"
+  );
+  assert_eq!(
+    fs.take().invalidate_on_file_change,
+    [path("/project/src/index.scss")]
+  );
+}
+
+extern "C" fn resolve_virtual_with_code(
+  dependency: Dependency,
+  specifier: *const u8,
+  specifier_len: usize,
+  pipeline: *const u8,
+  pipeline_len: usize,
+  options: Options,
+  result: *mut ResolveResult,
+  state: *mut c_void,
+  diagnostic: *mut DiagnosticOptions,
+) {
+  resolve_virtual(
+    dependency,
+    specifier,
+    specifier_len,
+    pipeline,
+    pipeline_len,
+    options,
+    result,
+    state,
+    diagnostic,
+  );
+  let result = unsafe { &mut *result };
+  parcel_buffer_write_utf8(&mut result.code, b"x".as_ptr(), 1);
+}
+
+#[test]
+fn resolving_with_load_needs_the_load_entry_point_and_no_code() {
+  let (options, fs) = tracked_project();
+  let dyn_fs: Arc<dyn FileSystem> = fs.clone();
+  let dep = CoreDependency {
+    import_type: ImportType::StyleSheet,
+    // Not optional, which would exclude it rather than fail.
+    flags: CoreDependencyFlags::SIDE_EFFECTS,
+    ..dependency_fixture(target_fixture())
+  };
+  for (resolve, load, message) in [
+    (
+      resolve_virtual as ParcelPluginResolveFn,
+      None,
+      "with `load`, but the plugin doesn't export `parcel_plugin_load()`",
+    ),
+    (
+      resolve_virtual_with_code,
+      Some(load_virtual as ParcelPluginLoadFn),
+      "with both `code` and `load`",
+    ),
+  ] {
+    let resolvers: Vec<Arc<dyn Resolver>> = vec![Arc::new(CPlugin::test_resolver(resolve, load))];
+    let transformers = Default::default();
+    let ctx = PluginContext::new(&options, &dyn_fs).with_resolvers(&resolvers, &transformers);
+    let error = ctx.resolve(&dep).unwrap_err();
+    assert!(
+      error.0.iter().any(|d| d.message.ends_with(message)),
+      "{:?}",
+      error.0
+    );
+  }
+}
+
+#[test]
+fn outputs_add_collects_files_with_absolute_paths() {
+  let context = OutputsContext::default();
+  let path = test_utils::path("/project/dist/deploy.json");
+  let path = path.to_str().unwrap();
+  let contents = br#"{"main": "worker.js"}"#;
+  assert!(parcel_outputs_add(
+    context.handle(),
+    path.as_ptr(),
+    path.len(),
+    contents.as_ptr(),
+    contents.len()
+  ));
+  // A relative path, and no path.
+  assert!(!parcel_outputs_add(
+    context.handle(),
+    "deploy.json".as_ptr(),
+    "deploy.json".len(),
+    contents.as_ptr(),
+    contents.len()
+  ));
+  assert!(!parcel_outputs_add(
+    context.handle(),
+    ptr::null(),
+    0,
+    contents.as_ptr(),
+    contents.len()
+  ));
+  assert_eq!(
+    context.outputs.into_inner().unwrap(),
+    vec![parcel_core::OutputFile {
+      path: PathId::new(std::path::Path::new(path)),
+      contents: contents.to_vec(),
+    }]
+  );
+}
+
+/// A resolver whose generated module is empty.
+extern "C" fn resolve_empty_code(
+  _dependency: Dependency,
+  _specifier: *const u8,
+  _specifier_len: usize,
+  _pipeline: *const u8,
+  _pipeline_len: usize,
+  _options: Options,
+  result: *mut ResolveResult,
+  _state: *mut c_void,
+  _diagnostic: *mut DiagnosticOptions,
+) {
+  let file = test_utils::path("/project/src/generated.css")
+    .to_string_lossy()
+    .into_owned();
+  let result = unsafe { &mut *result };
+  result.resolution_type = ResolutionType::PARCEL_RESOLUTION_FILE_PATH as ResolutionTypeFFI;
+  parcel_buffer_write_utf8(&mut result.file_path, file.as_ptr(), file.len());
+  parcel_buffer_write_utf8(&mut result.code, b"x".as_ptr(), 0);
+  result.has_code = true;
+}
+
+#[test]
+fn resolvers_can_generate_empty_modules() {
+  let (options, fs) = tracked_project();
+  let dyn_fs: Arc<dyn FileSystem> = fs.clone();
+  let resolvers: Vec<Arc<dyn Resolver>> =
+    vec![Arc::new(CPlugin::test_resolver(resolve_empty_code, None))];
+  let transformers = Default::default();
+  let ctx = PluginContext::new(&options, &dyn_fs).with_resolvers(&resolvers, &transformers);
+  let dep = CoreDependency {
+    import_type: ImportType::StyleSheet,
+    ..dependency_fixture(target_fixture())
+  };
+  let DependencyResolution::Deferred(req) = ctx.resolve(&dep).unwrap() else {
+    panic!("not resolved to an asset");
+  };
+  // Rather than the contents of the file, which doesn't exist.
+  assert_eq!(req.content.read_string().unwrap(), "");
+}
+
+/// A resolver returning a pipeline, and tags that aren't whole ids.
+extern "C" fn resolve_invalid_tags(
+  _dependency: Dependency,
+  _specifier: *const u8,
+  _specifier_len: usize,
+  _pipeline: *const u8,
+  _pipeline_len: usize,
+  _options: Options,
+  result: *mut ResolveResult,
+  _state: *mut c_void,
+  _diagnostic: *mut DiagnosticOptions,
+) {
+  let file = test_utils::path("/project/src/generated.css")
+    .to_string_lossy()
+    .into_owned();
+  let result = unsafe { &mut *result };
+  result.resolution_type = ResolutionType::PARCEL_RESOLUTION_FILE_PATH as ResolutionTypeFFI;
+  parcel_buffer_write_utf8(&mut result.file_path, file.as_ptr(), file.len());
+  parcel_buffer_write_utf8(&mut result.pipeline, b"custom".as_ptr(), 6);
+  parcel_buffer_write(&mut result.tags, [0u8; 17].as_ptr(), 17);
+}
+
+#[test]
+fn invalid_resolved_tags_are_an_error() {
+  let (options, fs) = tracked_project();
+  let dyn_fs: Arc<dyn FileSystem> = fs.clone();
+  let resolvers: Vec<Arc<dyn Resolver>> =
+    vec![Arc::new(CPlugin::test_resolver(resolve_invalid_tags, None))];
+  let transformers = Default::default();
+  let ctx = PluginContext::new(&options, &dyn_fs).with_resolvers(&resolvers, &transformers);
+  let dep = CoreDependency {
+    flags: CoreDependencyFlags::SIDE_EFFECTS,
+    ..dependency_fixture(target_fixture())
+  };
+  let error = ctx.resolve(&dep).unwrap_err();
+  assert!(
+    error.0.iter().any(|d| d
+      .message
+      .ends_with("with invalid tags: 17 bytes is not a whole number of 16-byte tag ids")),
+    "{:?}",
+    error.0
+  );
 }

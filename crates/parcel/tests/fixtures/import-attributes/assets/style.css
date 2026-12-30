@@ -1,0 +1,2 @@
+@font-face { font-family: Test; src: url(./font.woff2) format("woff2"); }
+.app { background: url(./image.png); font-family: Test; }

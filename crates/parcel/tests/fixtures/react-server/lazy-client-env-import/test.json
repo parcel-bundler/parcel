@@ -6,10 +6,10 @@
     {"assets": ["index.jsx"]},
     {
       "assets": ["Page.jsx"],
-      "context": "react-server",
+      "context": "node",
       "contains": ["require(\"../client/"]
     },
-    {"assets": ["format.js"], "context": "react-client"},
-    {"assets": [], "context": "react-client"}
+    {"assets": ["format.js"], "context": "browser"},
+    {"assets": [], "context": "browser"}
   ]
 }

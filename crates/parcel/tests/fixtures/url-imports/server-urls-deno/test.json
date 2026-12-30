@@ -1,0 +1,29 @@
+[
+  {
+    "description": "imported URLs are public and new URL refers to the file (deno)",
+    "input": "index.js",
+    "skipNodeModules": true,
+    "options": {
+      "publicUrl": "/static/"
+    },
+    "output": {
+      "imported": "/static/client",
+      "attribute": "/static/client",
+      "file": "contents"
+    }
+  },
+  {
+    "description": "imported URLs are public and new URL refers to the file (deno, optimized)",
+    "input": "index.js",
+    "skipNodeModules": true,
+    "options": {
+      "publicUrl": "/static/",
+      "mode": "production"
+    },
+    "output": {
+      "imported": "/static/client",
+      "attribute": "/static/client",
+      "file": "contents"
+    }
+  }
+]

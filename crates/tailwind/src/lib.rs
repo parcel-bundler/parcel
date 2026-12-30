@@ -54,7 +54,7 @@ impl Transformer for TailwindTransformer {
               SpecifierType::Cjs,
               &*resolver_fs,
               ResolveOptions {
-                conditions: ExportsCondition::STYLE,
+                conditions: (ExportsCondition::STYLE).into(),
                 ..Default::default()
               },
             )

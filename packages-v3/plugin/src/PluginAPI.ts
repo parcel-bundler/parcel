@@ -5,9 +5,25 @@ import type {
   Namer as NamerOpts,
   Optimizer as OptimizerOpts,
   Reporter as ReporterOpts,
+  Linker as LinkerOpts,
+  EntryResolver as EntryResolverOpts,
 } from './types';
 
 export * from './types';
+export {
+  code,
+  join,
+  quote,
+  importSymbol,
+  requireAsset,
+  assetId,
+  bundleName,
+  bundleUrl,
+  importMap,
+  GeneratedCode,
+  CodePart,
+} from './link';
+export type {GeneratedCodeValue} from './link';
 
 // Parcel finds a plugin's methods under a key for the kind of plugin it is configured as, which
 // every copy of this package agrees on. A plugin of another kind, or one written for Parcel 2,
@@ -37,6 +53,20 @@ export class Optimizer<T> {
   constructor(opts: OptimizerOpts<T>) {
     // @ts-ignore
     this[Symbol.for('parcel.plugin.v3.optimizer')] = opts;
+  }
+}
+
+export class Linker<T> {
+  constructor(opts: LinkerOpts<T>) {
+    // @ts-ignore
+    this[Symbol.for('parcel.plugin.v3.linker')] = opts;
+  }
+}
+
+export class EntryResolver<T> {
+  constructor(opts: EntryResolverOpts<T>) {
+    // @ts-ignore
+    this[Symbol.for('parcel.plugin.v3.entryResolver')] = opts;
   }
 }
 

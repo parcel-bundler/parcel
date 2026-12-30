@@ -3,8 +3,8 @@ use std::sync::Arc;
 use parcel_core::{
   Asset, BufferContent, Bundle, BundleBehavior, BundleGraph, BundleGraphDependencyResolution,
   Content, ContentType, Dependency, DependencyFlags, DependencyResolution, Diagnostic,
-  DiagnosticList, ExportsCondition, ImportType, ImportedSymbol, ParcelOptions, Priority,
-  SourceLocation, SpecifierType, SymbolResolution, UrlReference,
+  DiagnosticList, ImportType, ImportedSymbol, ParcelOptions, Priority, SourceLocation,
+  SpecifierType, SymbolResolution, UrlReference,
 };
 use serde_json::Value;
 
@@ -30,13 +30,12 @@ impl JsonUrlContent {
       import_type: ImportType::Url,
       flags: DependencyFlags::empty(),
       concurrent_group: 0,
-      custom_conditions: Default::default(),
       target: asset.target.clone(),
       loc,
       placeholder: None,
       resolve_from: Some(asset.loc.url.clone()),
       range: None,
-      conditions: ExportsCondition::empty(),
+      conditions: Default::default(),
       resolution: DependencyResolution::None,
     };
     // Icons, screenshots and the like are rendered as whole documents.

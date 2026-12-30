@@ -1,0 +1,5 @@
+{
+  "targets": {
+    "default": {"context": "node", "outputFormat": "commonjs"}
+  }
+}

@@ -100,6 +100,8 @@ func TestConstantsMatchHeader(t *testing.T) {
 		{"ImportTypeURL", "PARCEL_IMPORT_TYPE_URL", int(parcel.ImportTypeURL)},
 		{"ImportTypeText", "PARCEL_IMPORT_TYPE_TEXT", int(parcel.ImportTypeText)},
 		{"ImportTypeBytes", "PARCEL_IMPORT_TYPE_BYTES", int(parcel.ImportTypeBytes)},
+		{"ImportTypeNone", "PARCEL_IMPORT_TYPE_NONE", int(parcel.ImportTypeNone)},
+		{"ImportTypeAssets", "PARCEL_IMPORT_TYPE_ASSETS", int(parcel.ImportTypeAssets)},
 		// BundleBehavior
 		{"BundleBehaviorNone", "PARCEL_BUNDLE_BEHAVIOR_NONE", int(parcel.BundleBehaviorNone)},
 		{"BundleBehaviorInline", "PARCEL_BUNDLE_BEHAVIOR_INLINE", int(parcel.BundleBehaviorInline)},
@@ -113,6 +115,17 @@ func TestConstantsMatchHeader(t *testing.T) {
 		{"BundleGraphResolutionAsset", "PARCEL_BUNDLE_GRAPH_RESOLUTION_ASSET", int(parcel.BundleGraphResolutionAsset)},
 		{"BundleGraphResolutionBundle", "PARCEL_BUNDLE_GRAPH_RESOLUTION_BUNDLE", int(parcel.BundleGraphResolutionBundle)},
 		{"BundleGraphResolutionInternalized", "PARCEL_BUNDLE_GRAPH_RESOLUTION_INTERNALIZED", int(parcel.BundleGraphResolutionInternalized)},
+		{"BundleGraphResolutionGenerated", "PARCEL_BUNDLE_GRAPH_RESOLUTION_GENERATED", int(parcel.BundleGraphResolutionGenerated)},
+		// The parts of a GeneratedCode, which plugins write with its methods
+		{"codePartText", "PARCEL_CODE_TEXT", parcel.CodePartText},
+		{"codePartRequire", "PARCEL_CODE_REQUIRE", parcel.CodePartRequire},
+		{"codePartAssetID", "PARCEL_CODE_ASSET_ID", parcel.CodePartAssetID},
+		{"codePartBundleName", "PARCEL_CODE_BUNDLE_NAME", parcel.CodePartBundleName},
+		{"codePartBundleURL", "PARCEL_CODE_BUNDLE_URL", parcel.CodePartBundleURL},
+		{"codePartImportMap", "PARCEL_CODE_IMPORT_MAP", parcel.CodePartImportMap},
+		{"codePartQuoteStart", "PARCEL_CODE_QUOTE_START", parcel.CodePartQuoteStart},
+		{"codePartQuoteEnd", "PARCEL_CODE_QUOTE_END", parcel.CodePartQuoteEnd},
+		{"codePartImportSymbol", "PARCEL_CODE_IMPORT_SYMBOL", parcel.CodePartImportSymbol},
 		// DependencyFlags
 		{"DependencyFlagEntry", "PARCEL_DEP_ENTRY", int(parcel.DependencyFlagEntry)},
 		{"DependencyFlagOptional", "PARCEL_DEP_OPTIONAL", int(parcel.DependencyFlagOptional)},
@@ -172,6 +185,10 @@ func TestConstantsMatchHeader(t *testing.T) {
 		{"EnvironmentElectronRenderer", "PARCEL_ENV_ELECTRON_RENDERER", int(parcel.EnvironmentElectronRenderer)},
 		{"EnvironmentReactClient", "PARCEL_ENV_REACT_CLIENT", int(parcel.EnvironmentReactClient)},
 		{"EnvironmentReactServer", "PARCEL_ENV_REACT_SERVER", int(parcel.EnvironmentReactServer)},
+		{"EnvironmentBun", "PARCEL_ENV_BUN", int(parcel.EnvironmentBun)},
+		{"EnvironmentDeno", "PARCEL_ENV_DENO", int(parcel.EnvironmentDeno)},
+		{"EnvironmentWorkerd", "PARCEL_ENV_WORKERD", int(parcel.EnvironmentWorkerd)},
+
 		// OutputFormat
 		{"OutputFormatGlobal", "PARCEL_OUTPUT_FORMAT_GLOBAL", int(parcel.OutputFormatGlobal)},
 		{"OutputFormatCommonJS", "PARCEL_OUTPUT_FORMAT_COMMONJS", int(parcel.OutputFormatCommonJS)},
@@ -213,6 +230,7 @@ func TestConstantsMatchHeader(t *testing.T) {
 		"PARCEL_RESOLUTION_", // switched on as C constants by writeResolveResult and Resolve
 		"PARCEL_EVENT_",      // switched on as C constants by parcel_plugin_report
 		"PARCEL_IO_",         // switched on as C constants by the file system wrappers
+		"PARCEL_TARGET_HAS_", // set as C constants by TargetOptions, for the fields that are set
 	} {
 		for name := range defs {
 			if strings.HasPrefix(name, prefix) {

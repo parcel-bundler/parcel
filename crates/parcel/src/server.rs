@@ -172,7 +172,7 @@ fn bind(host: &str, port: u16) -> io::Result<TcpListener> {
 /// Serves HMR over WebSockets unless disabled, the server's endpoints, and `output` if given
 /// (`parcel serve`). Otherwise pages are served by something else, i.e. the process
 /// started by `parcel run`. That process connects with the token it was started with (see
-/// `NodeRunner`), and its messages are sent to the returned receiver. Returns the bound address,
+/// `Runner`), and its messages are sent to the returned receiver. Returns the bound address,
 /// whose port may differ from `options.port` (see `listen`).
 pub fn serve(
   options: &ServerOptions,

@@ -1,0 +1,33 @@
+[
+  {
+    "description": "linkEntry runs once before each bundle's code, including a lazy bundle imported twice",
+    "options": {"config": ".parcelrc"},
+    "input": "index.js",
+    "sideEffects": ["setup", "entry", "setup", "lazy"],
+    "output": 42
+  },
+  {
+    "description": "optimized lazy bundles run linkEntry when they register with the runtime",
+    "options": {"config": ".parcelrc", "mode": "production"},
+    "input": "index.js",
+    "bundles": [
+      {"assets": ["index.js"]},
+      {"assets": ["lazy.js"]}
+    ],
+    "sideEffects": ["setup", "entry", "setup", "lazy"],
+    "output": 42
+  },
+  {
+    "description": "a bundle queued before the runtime runs its setup before the root requires it",
+    "options": {"config": ".parcelrc", "mode": "production"},
+    "input": "preload.js",
+    "sideEffects": ["setup", "preload", "lazy", "entry"],
+    "output": 42
+  },
+  {
+    "description": "linkEntry runs before a classic script with no dependencies",
+    "options": {"config": ".parcelrc", "mode": "production"},
+    "input": "index.html",
+    "sideEffects": ["setup", "classic"]
+  }
+]

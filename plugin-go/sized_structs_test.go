@@ -47,6 +47,7 @@ func TestResolveSetsSizesAndRejectsUnknownKinds(t *testing.T) {
 			{1, true, func(r ResolveResult) bool { path, file := r.FilePath(); return file && path == "/a.js" }},
 			{2, true, ResolveResult.IsExternal},
 			{3, true, ResolveResult.IsExcluded},
+			{4, true, ResolveResult.IsGenerated},
 			// A kind of resolution a newer Parcel added.
 			{200, false, nil},
 		} {
@@ -67,7 +68,7 @@ func TestResolveSetsSizesAndRejectsUnknownKinds(t *testing.T) {
 func TestDependencyResolutionMapsUnknownTypesToInvalid(t *testing.T) {
 	withSizedStructHost(func(host sizedHost) {
 		graph := &BundleGraph{}
-		for ty := BundleGraphResolutionNone; ty <= BundleGraphResolutionInternalized; ty++ {
+		for ty := BundleGraphResolutionNone; ty <= BundleGraphResolutionGenerated; ty++ {
 			resolution := graph.DependencyResolution(AssetIndex(ty), 0)
 			if resolution.Type != ty || resolution.Asset != 5 || resolution.Bundle != 6 {
 				t.Fatalf("type %d: unexpected resolution %+v", ty, resolution)
@@ -247,4 +248,22 @@ func TestTargetEnginesSetsSizeAndUnpacksVersions(t *testing.T) {
 			t.Fatal("expected versions to compare by major, then minor")
 		}
 	})
+}
+
+func TestVirtualResolveResultsSetLoadWhenParcelHasIt(t *testing.T) {
+	// No path, so nothing is allocated through the host table.
+	result := Virtual("", "")
+	if !result.IsVirtual() {
+		t.Fatal("expected a virtual result")
+	}
+	if load, err := writtenLoad(resolveResultSize, result); err != nil || !load {
+		t.Fatalf("expected load set, got %v, %v", load, err)
+	}
+	if load, err := writtenLoad(resolveResultSize, Resolved("", "")); err != nil || load {
+		t.Fatalf("expected load unset for a file, got %v, %v", load, err)
+	}
+	load, err := writtenLoad(resolveResultWithoutLoad, result)
+	if err == nil || !strings.Contains(err.Error(), "virtual modules") || load {
+		t.Fatalf("expected an error from a Parcel without load, got %v, %v", load, err)
+	}
 }

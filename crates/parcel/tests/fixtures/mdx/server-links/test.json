@@ -1,0 +1,25 @@
+{
+  "description": "links in MDX that a server renders are public URLs",
+  "input": "index.mdx",
+  "skipNodeModules": true,
+  "bundles": [
+    {
+      "assets": [
+        "index.mdx"
+      ],
+      "context": "node",
+      "contains": [
+        "module.bundle.resolve(\"another.js"
+      ],
+      "notContains": [
+        "pathToFileURL"
+      ]
+    },
+    {
+      "assets": [
+        "another.mdx"
+      ],
+      "context": "node"
+    }
+  ]
+}

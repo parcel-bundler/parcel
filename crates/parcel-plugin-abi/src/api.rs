@@ -30,7 +30,7 @@
 //!
 //! | Convention | Example |
 //! | --- | --- |
-//! | Prefixed with the handle the function acts on: `asset_`, `dep_`, `bundle_`, `bundle_graph_`, `target_`, `options_`, `diagnostic_`/`diagnostics_`, `fs_`, `buffer_` | `parcel_target_get_dist_dir()` |
+//! | Prefixed with the handle the function acts on: `asset_`, `dep_`, `bundle_`, `bundle_graph_`, `target_`, `options_`, `entries_`, `diagnostic_`/`diagnostics_`, `fs_`, `buffer_` | `parcel_target_get_dist_dir()` |
 //! | The prefix for a `Dependency` is `dep_`. Spelled out, `dependency` names something else's dependencies | `parcel_dep_get_flags()`, `parcel_asset_get_dependency()` |
 //! | `get_` reads, `set_` replaces, `add_` appends | `parcel_asset_set_type()`, `parcel_asset_add_dependency()` |
 //! | A list is a `get_<item>_count()` and a `get_<item>()` taking an index | `parcel_bundle_get_asset_count()`, `parcel_bundle_get_asset()` |
@@ -299,6 +299,45 @@ pub struct ParcelApi {
     asset: AssetIndex,
     cursor: *mut u64,
   ) -> bool,
+  pub bundle_graph_get_used_exports:
+    unsafe extern "C" fn(buf: *mut Buffer, bundle_graph: BundleGraph, asset: AssetIndex) -> bool,
+  pub bundle_graph_get_referenced_bundles:
+    unsafe extern "C" fn(buf: *mut Buffer, bundle_graph: BundleGraph, bundle: BundleIndex) -> bool,
+  pub fs_glob: unsafe extern "C" fn(
+    buf: *mut Buffer,
+    options: Options,
+    pattern: *const u8,
+    pattern_len: usize,
+  ) -> IoStatus,
+  pub asset_has_tag: unsafe extern "C" fn(asset: AssetRef, tag: *const [u8; 16]) -> bool,
+  pub asset_add_tag: unsafe extern "C" fn(asset: Asset, tag: *const [u8; 16]),
+  pub asset_remove_tag: unsafe extern "C" fn(asset: Asset, tag: *const [u8; 16]),
+  pub bundle_graph_get_assets_with_tag:
+    unsafe extern "C" fn(buf: *mut Buffer, bundle_graph: BundleGraph, tag: *const [u8; 16]) -> bool,
+  pub entries_add: unsafe extern "C" fn(entries: Entries, entry: *const EntryOptions) -> bool,
+  pub options_get_dist_dir: unsafe extern "C" fn(buf: *mut Buffer, options: Options),
+  pub options_get_public_url: unsafe extern "C" fn(buf: *mut Buffer, options: Options),
+  pub options_get_should_optimize: unsafe extern "C" fn(options: Options) -> bool,
+  pub target_get_conditions: unsafe extern "C" fn(target: Target) -> ExportsConditionsFFI,
+  pub target_get_custom_condition_count: unsafe extern "C" fn(target: Target) -> usize,
+  pub target_get_custom_condition:
+    unsafe extern "C" fn(buf: *mut Buffer, target: Target, index: usize),
+  pub dep_get_custom_condition_count: unsafe extern "C" fn(dep: Dependency) -> usize,
+  pub dep_get_custom_condition:
+    unsafe extern "C" fn(buf: *mut Buffer, dep: Dependency, index: usize),
+  pub outputs_add: unsafe extern "C" fn(
+    outputs: Outputs,
+    path: *const u8,
+    path_len: usize,
+    contents: *const u8,
+    contents_len: usize,
+  ) -> bool,
+  pub bundle_graph_get_dependency_symbols: unsafe extern "C" fn(
+    buf: *mut Buffer,
+    bundle_graph: BundleGraph,
+    asset: AssetIndex,
+    dependency_index: usize,
+  ) -> bool,
 }
 
 /// The instance passed to every plugin. Const-initialized, so it is in the
@@ -402,6 +441,24 @@ pub static PARCEL_API: ParcelApi = ParcelApi {
   diagnostics_add_code_highlight: parcel_diagnostics_add_code_highlight,
   diagnostics_add_hint: parcel_diagnostics_add_hint,
   bundle_graph_get_next_resolved_dependency: parcel_bundle_graph_get_next_resolved_dependency,
+  bundle_graph_get_used_exports: parcel_bundle_graph_get_used_exports,
+  bundle_graph_get_referenced_bundles: parcel_bundle_graph_get_referenced_bundles,
+  fs_glob: parcel_fs_glob,
+  asset_has_tag: parcel_asset_has_tag,
+  asset_add_tag: parcel_asset_add_tag,
+  asset_remove_tag: parcel_asset_remove_tag,
+  bundle_graph_get_assets_with_tag: parcel_bundle_graph_get_assets_with_tag,
+  entries_add: parcel_entries_add,
+  options_get_dist_dir: parcel_options_get_dist_dir,
+  options_get_public_url: parcel_options_get_public_url,
+  options_get_should_optimize: parcel_options_get_should_optimize,
+  target_get_conditions: parcel_target_get_conditions,
+  target_get_custom_condition_count: parcel_target_get_custom_condition_count,
+  target_get_custom_condition: parcel_target_get_custom_condition,
+  dep_get_custom_condition_count: parcel_dep_get_custom_condition_count,
+  dep_get_custom_condition: parcel_dep_get_custom_condition,
+  outputs_add: parcel_outputs_add,
+  bundle_graph_get_dependency_symbols: parcel_bundle_graph_get_dependency_symbols,
 };
 
 #[cfg(test)]
@@ -453,6 +510,7 @@ mod tests {
       include_str!("bundle_graph.rs"),
       include_str!("dependency.rs"),
       include_str!("diagnostics.rs"),
+      include_str!("entry.rs"),
       include_str!("fs.rs"),
       include_str!("options.rs"),
       include_str!("target.rs"),

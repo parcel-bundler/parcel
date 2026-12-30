@@ -1,0 +1,10 @@
+{
+  "description": "a JS transformer emits an asset of another type, with a dependency's code",
+  "options": {"config": ".parcelrc"},
+  "input": "index.js",
+  "output": "Hello",
+  "bundles": [
+    {"name": "index.js", "type": "js", "assets": ["index.js", "widget.wdg"]},
+    {"type": "css", "assets": ["widget.wdg"], "contains": [".widget", "red"]}
+  ]
+}

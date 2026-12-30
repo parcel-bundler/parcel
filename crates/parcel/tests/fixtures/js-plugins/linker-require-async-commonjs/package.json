@@ -1,0 +1,12 @@
+{
+  "targets": {
+    "default": {
+      "context": "node",
+      "outputFormat": "commonjs"
+    }
+  },
+  "@parcel/bundler-default": {
+    "minBundles": 1,
+    "minBundleSize": 0
+  }
+}

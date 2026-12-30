@@ -1,0 +1,9 @@
+{
+  "description": "a JS entry resolver configures the target of an environment its entry's code switches to: the client code is a classic script, rather than the ES module a derived browser target would give",
+  "options": {"config": ".parcelrc"},
+  "input": ".",
+  "bundles": [
+    {"assets": ["server.js"], "context": "node"},
+    {"assets": ["client.js"], "context": "browser", "outputFormat": "global"}
+  ]
+}

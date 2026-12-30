@@ -12,11 +12,9 @@ use crate::{
   Target, impl_bitflags_serde,
 };
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone)]
 pub struct Asset {
   pub loc: SourceLocation,
-  #[serde(rename = "type")]
   pub ty: AssetType,
   pub content: Arc<dyn Content>,
   pub target: Arc<Target>,
@@ -26,9 +24,81 @@ pub struct Asset {
   pub unique_key: Option<Arc<str>>,
   pub dependencies: Vec<Dependency>,
   pub symbols: AssetSymbols,
+  /// Markers plugins put on the asset, e.g. that a module registers server functions, for a
+  /// linker to find in the bundle graph.
+  pub tags: AssetTags,
 }
 
-#[derive(PartialEq, Eq, Clone, Debug)]
+/// A marker a plugin put on an asset, for plugins to find it by later, e.g. a linker looking for
+/// the modules a transformer marked. An id hashed from the name of the package of the plugin that
+/// set it and the tag's name (see [`AssetTag::new`]), so plugins never collide by accident.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct AssetTag(pub [u8; 16]);
+
+impl AssetTag {
+  /// The tag `name` of the package `owner`. Plugin SDKs derive the same id.
+  pub const fn new(owner: &str, name: &str) -> AssetTag {
+    let digest = sha2_const_stable::Sha256::new()
+      .update(b"parcel.tag.v1\0")
+      .update(owner.as_bytes())
+      .update(b"\0")
+      .update(name.as_bytes())
+      .finalize();
+    let mut id = [0u8; 16];
+    let mut i = 0;
+    while i < 16 {
+      id[i] = digest[i];
+      i += 1;
+    }
+    AssetTag(id)
+  }
+}
+
+impl std::fmt::Debug for AssetTag {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    for byte in self.0 {
+      write!(f, "{byte:02x}")?;
+    }
+    Ok(())
+  }
+}
+
+impl Serialize for AssetTag {
+  fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.collect_str(&format_args!("{self:?}"))
+  }
+}
+
+/// An asset's tags. Few assets have any, and those have few, so it is a list.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct AssetTags(Vec<AssetTag>);
+
+impl AssetTags {
+  pub fn is_empty(&self) -> bool {
+    self.0.is_empty()
+  }
+
+  pub fn iter(&self) -> impl Iterator<Item = &AssetTag> {
+    self.0.iter()
+  }
+
+  pub fn contains(&self, tag: &AssetTag) -> bool {
+    self.0.contains(tag)
+  }
+
+  pub fn insert(&mut self, tag: AssetTag) {
+    if !self.contains(&tag) {
+      self.0.push(tag);
+    }
+  }
+
+  pub fn remove(&mut self, tag: &AssetTag) {
+    self.0.retain(|existing| existing != tag);
+  }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AssetKey {
   pub loc: SourceLocation,
   pub ty: AssetType,
@@ -113,6 +183,11 @@ pub enum AssetType {
   Xml,
   Rss,
   Atom,
+  Woff,
+  Woff2,
+  Ttf,
+  Otf,
+  Eot,
 }
 
 impl Default for AssetType {
@@ -174,6 +249,11 @@ impl AssetType {
       AssetType::Bmp => "bmp",
       AssetType::Ico => "ico",
       AssetType::Avif => "avif",
+      AssetType::Woff => "woff",
+      AssetType::Woff2 => "woff2",
+      AssetType::Ttf => "ttf",
+      AssetType::Otf => "otf",
+      AssetType::Eot => "eot",
       AssetType::Other(s) => s,
     }
   }
@@ -211,6 +291,11 @@ impl AssetType {
       "bmp" => AssetType::Bmp,
       "ico" => AssetType::Ico,
       "avif" => AssetType::Avif,
+      "woff" => AssetType::Woff,
+      "woff2" => AssetType::Woff2,
+      "ttf" => AssetType::Ttf,
+      "otf" => AssetType::Otf,
+      "eot" => AssetType::Eot,
       ext => AssetType::Other(ext.into()),
     }
   }
@@ -268,6 +353,16 @@ impl AssetType {
       "image/bmp" => AssetType::Bmp,
       "image/x-icon" | "image/vnd.microsoft.icon" => AssetType::Ico,
       "image/avif" => AssetType::Avif,
+      "font/woff" => AssetType::Woff,
+      "font/woff2" => AssetType::Woff2,
+      "font/ttf" => AssetType::Ttf,
+      "application/x-font-ttf" => AssetType::Ttf,
+      "application/x-font-truetype" => AssetType::Ttf,
+      "font/otf" => AssetType::Otf,
+      "application/vnd.ms-opentype" => AssetType::Otf,
+      "application/x-font-opentype" => AssetType::Otf,
+      "application/x-font-otf" => AssetType::Otf,
+      "application/vnd.ms-fontobject" => AssetType::Eot,
       mime => AssetType::Other(
         mime
           .split('/')
@@ -307,15 +402,13 @@ impl AssetType {
       AssetType::Bmp => "image/bmp",
       AssetType::Ico => "image/x-icon",
       AssetType::Avif => "image/avif",
+      AssetType::Woff => "font/woff",
+      AssetType::Woff2 => "font/woff2",
+      AssetType::Ttf => "font/ttf",
+      AssetType::Otf => "font/otf",
+      AssetType::Eot => "application/vnd.ms-fontobject",
       AssetType::Other(_) => "application/octet-stream",
     }
-  }
-
-  pub fn is_js(&self) -> bool {
-    use AssetType::*;
-    // SVG is included because it can be compiled to a React component (JSX),
-    // in which case its output format matters for dep propagation.
-    matches!(self, Js | Jsx | Ts | Tsx | Mdx | Json | Toml | Yaml | Svg)
   }
 
   pub fn is_binary(&self) -> bool {
@@ -343,6 +436,16 @@ bitflags! {
     const AUTOMATIC_JSX_RUNTIME = 1 << 13;
     /// The module contains top-level await, so it evaluates asynchronously.
     const HAS_TOP_LEVEL_AWAIT = 1 << 14;
+    /// Importers get symbols the module re-exports from it, rather than from where they're declared,
+    /// because it does more than re-export them, e.g. a "use server" module makes them actions.
+    const KEEPS_REEXPORTS = 1 << 15;
+    /// The bundler replaced this module with independent parts. Its original dependency
+    /// edges still describe the source graph, but only resolved symbols load code.
+    const SPLIT = 1 << 16;
+    /// Some imports resolve to synthetic parts with no source dependency of their own.
+    const HAS_SPLIT_IMPORTS = 1 << 17;
+    /// An acyclic part of a split module, with immutable export bindings.
+    const SPLIT_PART = 1 << 18;
   }
 }
 
@@ -356,9 +459,12 @@ pub struct AssetSymbols {
   /// namespace object. Packagers keep the `__esModule` flag of an ES module whose exports object
   /// is used, and drop it otherwise, since nothing else reads it.
   pub exports_object_used: bool,
+  /// Sorted by `dep_index`.
   pub imports: Vec<ImportedSymbol>,
   pub exports: Vec<LocalSymbol>,
+  /// Sorted by `dep_index`.
   pub indirect: Vec<IndirectSymbol>,
+  /// Sorted by `dep_index`.
   pub star: Vec<StarSymbol>,
   /// Exports that use other exports of the same asset, e.g. a CommonJS function reading
   /// `exports.foo`, a CSS module class that composes another, or an SVG element that uses another.

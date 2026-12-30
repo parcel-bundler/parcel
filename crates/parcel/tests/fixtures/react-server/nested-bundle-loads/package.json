@@ -3,8 +3,5 @@
   "private": true,
   "dependencies": {
     "react": "^19"
-  },
-  "engines": {
-    "node": ">=22"
   }
 }

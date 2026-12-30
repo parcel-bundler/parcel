@@ -5,11 +5,11 @@
   "bundles": [
     {
       "assets": ["index.jsx"],
-      "context": "react-server"
+      "context": "node"
     },
     {
       "assets": ["button.jsx", "page.jsx"],
-      "context": "react-client"
+      "context": "browser"
     }
   ]
 }

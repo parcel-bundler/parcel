@@ -22,6 +22,7 @@ getrandom = "0.3"
 md-5 = "0.10"
 sha1 = "0.10"
 sha2 = "0.10"
+stacker = "0.1"
 url = "*"
 swc_core = { version = "84.0.3", features = [
   "common",

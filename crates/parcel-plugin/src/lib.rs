@@ -1,6 +1,6 @@
-//! Rust SDK for building Parcel transformer, resolver, namer, optimizer, and
-//! reporter plugins, including transformers that keep their own data on an
-//! asset until it is packaged ([`AssetContent`]).
+//! Rust SDK for building Parcel transformer, resolver, namer, optimizer,
+//! reporter and linker plugins, including transformers that keep their own data
+//! on an asset until it is packaged ([`AssetContent`]).
 //!
 //! Plugins are compiled as `cdylib` crates.  Implement the [`Plugin`] trait on
 //! a struct that holds your parsed config, then call [`register_plugin!`] once
@@ -25,13 +25,15 @@
 //! register_plugin!(MyPlugin);
 //! ```
 //!
-//! The macro generates all seven ABI symbols: `parcel_plugin_init2` (calls
+//! The macro generates every ABI symbol: `parcel_plugin_init2` (calls
 //! `MyPlugin::new`), `parcel_plugin_deinit` (drops the boxed value),
-//! `parcel_plugin_transform`, `parcel_plugin_resolve`, `parcel_plugin_name`,
-//! `parcel_plugin_optimize`, and `parcel_plugin_report`. Override only the
-//! methods you need; the default implementations return an error so
-//! misconfiguration is visible immediately, except the reporter methods, which
-//! do nothing so a reporter only implements the events it handles.
+//! `parcel_plugin_transform`, `parcel_plugin_resolve`, `parcel_plugin_load`,
+//! `parcel_plugin_resolve_entry`, `parcel_plugin_generate_outputs`, `parcel_plugin_name`,
+//! `parcel_plugin_optimize`, `parcel_plugin_report`, `parcel_plugin_link`,
+//! `parcel_plugin_link_entry`, and `parcel_plugin_generate`. Override only the methods you need; the default
+//! implementations return an error so misconfiguration is visible immediately,
+//! except the reporter methods, which do nothing so a reporter only implements
+//! the events it handles, and the linker methods, which link nothing.
 //!
 //! Plugins need no linker configuration. Parcel passes a table of host functions
 //! to `parcel_plugin_init2`, which [`register_plugin!`] stores before calling your
@@ -51,13 +53,16 @@ use std::path::{Path, PathBuf};
 use std::ptr;
 
 mod api;
+mod entries;
 mod entry;
+mod link;
+mod tag;
 // Generated from plugin.h, which declares more than the SDK uses. Variants of
 // the newtype enums keep the names they had as Rust enums.
 #[allow(non_upper_case_globals, dead_code)]
 mod ffi;
 
-use api::host;
+use api::{host, host_opt};
 
 // ── Buffer ─────────────────────────────────────────────────────────────────
 
@@ -250,6 +255,26 @@ impl<'a> Options<'a> {
     unsafe { host!(options_get_hmr)(self.raw) }
   }
 
+  /// The build's dist directory, which an entry's target defaults to, if it was given one.
+  /// Otherwise targets default to `dist` in the project root.
+  pub fn dist_dir(&self) -> Option<PathBuf> {
+    let mut buf = Buffer::default();
+    unsafe { host!(options_get_dist_dir)(&mut buf, self.raw) };
+    buf.to_string().map(PathBuf::from)
+  }
+
+  /// The build's public URL, which an entry's target defaults to.
+  pub fn public_url(&self) -> String {
+    let mut buf = Buffer::default();
+    unsafe { host!(options_get_public_url)(&mut buf, self.raw) };
+    buf.to_string().unwrap_or_default()
+  }
+
+  /// Whether the build optimizes its output, which an entry's target defaults to.
+  pub fn should_optimize(&self) -> bool {
+    unsafe { host!(options_get_should_optimize)(self.raw) }
+  }
+
   /// Returns the build's log level. Messages below it are dropped, so a plugin
   /// can skip formatting them.
   pub fn log_level(&self) -> LogLevel {
@@ -286,8 +311,8 @@ impl<'a> Options<'a> {
   /// Read files through this rather than `std::fs`: Parcel records the path, so
   /// a change to the file re-runs the transform that read it, and a file that was
   /// missing re-runs it when created. Read from [`Plugin::new`], a change
-  /// initializes every plugin again. Only available while initializing,
-  /// transforming or resolving.
+  /// initializes every plugin again. Not available while
+  /// reporting, or reading or packaging custom content.
   pub fn read_file(&self, path: impl AsRef<Path>) -> std::io::Result<Vec<u8>> {
     let path = path_arg(path.as_ref())?;
     let mut buf = Buffer::default();
@@ -313,6 +338,35 @@ impl<'a> Options<'a> {
       return FileKind::empty();
     };
     unsafe { host!(fs_get_kind)(self.raw, path.as_ptr(), path.len()) }
+  }
+
+  /// Returns the paths matching the absolute glob `pattern`, such as
+  /// `/app/routes/**/*.{js,jsx}`, sorted within each directory.
+  ///
+  /// Tracked for the pattern rather than each path: a new file matching it
+  /// re-runs the transform or resolution that globbed, as does deleting a
+  /// match. Not available while
+  /// reporting, or reading or packaging custom content.
+  pub fn glob(&self, pattern: impl AsRef<Path>) -> std::io::Result<Vec<PathBuf>> {
+    let pattern = path_arg(pattern.as_ref())?;
+    let Some(glob) = host_opt!(fs_glob) else {
+      return Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "This version of Parcel does not support globbing",
+      ));
+    };
+    let mut buf = Buffer::default();
+    match unsafe { glob(&mut buf, self.raw, pattern.as_ptr(), pattern.len()) } {
+      IoStatus::Ok => Ok(
+        buf
+          .to_string()
+          .unwrap_or_default()
+          .split_terminator('\0')
+          .map(PathBuf::from)
+          .collect(),
+      ),
+      status => Err(io_error(status, buf)),
+    }
   }
 
   /// Returns the absolute `path` with every symlink resolved.
@@ -422,6 +476,12 @@ pub use ffi::AssetFlags;
 /// Bitfield describing bundle state.
 pub use ffi::BundleFlags;
 
+pub use entries::{BuiltEntry, EntryOptions, OutputFile, TargetOptions};
+pub use link::{
+  DependencySymbol, GenerateDependency, GeneratedCode, GeneratedModule, LinkDependency,
+};
+pub use tag::Tag;
+
 pub type AssetIndex = ffi::AssetIndex;
 pub type BundleIndex = ffi::BundleIndex;
 
@@ -502,6 +562,75 @@ flags!(
   ExportsConditions,
 );
 
+/// Package `exports` (and `imports`) conditions: flags for those Parcel knows, and names for the
+/// rest, e.g. a framework's.
+///
+/// ```rust,ignore
+/// let conditions = Conditions::from(ExportsConditions::STYLE).custom("my-framework");
+/// ```
+#[derive(Default, Debug, Clone, PartialEq, Eq)]
+pub struct Conditions {
+  pub flags: ExportsConditions,
+  /// Conditions without a flag. Parcel reads a name that has one (e.g. `node`) as its flag.
+  pub custom: Vec<String>,
+}
+
+impl Conditions {
+  /// Adds the condition `name`, which has no flag.
+  pub fn custom(mut self, name: impl Into<String>) -> Self {
+    self.custom.push(name.into());
+    self
+  }
+
+  pub fn is_empty(&self) -> bool {
+    self.flags.is_empty() && self.custom.is_empty()
+  }
+
+  /// Whether every one of `flags` is set.
+  pub fn contains(&self, flags: ExportsConditions) -> bool {
+    self.flags.contains(flags)
+  }
+
+  /// The custom conditions as Parcel reads them: they borrow from `self`.
+  fn raw_custom(&self) -> Vec<ffi::CustomCondition> {
+    self
+      .custom
+      .iter()
+      .map(|name| ffi::CustomCondition {
+        name: name.as_ptr(),
+        name_len: name.len(),
+      })
+      .collect()
+  }
+
+  /// The custom conditions Parcel reports through a count and an indexed getter, if it has them.
+  fn read_custom(
+    count: Option<unsafe extern "C" fn(u64) -> usize>,
+    get: Option<unsafe extern "C" fn(*mut Buffer, u64, usize)>,
+    raw: u64,
+  ) -> Vec<String> {
+    let (Some(count), Some(get)) = (count, get) else {
+      return Vec::new();
+    };
+    (0..unsafe { count(raw) })
+      .filter_map(|index| {
+        let mut buf = Buffer::default();
+        unsafe { get(&mut buf, raw, index) };
+        buf.to_string()
+      })
+      .collect()
+  }
+}
+
+impl From<ExportsConditions> for Conditions {
+  fn from(flags: ExportsConditions) -> Self {
+    Conditions {
+      flags,
+      custom: Vec::new(),
+    }
+  }
+}
+
 /// A dependency to be added to an asset from a transformer.
 ///
 /// Non-exhaustive, so Parcel can add options: build one with [`new`](Self::new)
@@ -515,8 +644,11 @@ pub struct DependencyOptions {
   pub priority: Priority,
   pub bundle_behavior: BundleBehavior,
   pub flags: DependencyFlags,
-  pub conditions: ExportsConditions,
+  /// Conditions to resolve package `exports` with, besides the target's.
+  pub conditions: Conditions,
   pub import_type: ImportType,
+  /// The environment the dependency is resolved and built in. Defaults to the asset's.
+  pub environment: Option<Environment>,
 }
 
 impl DependencyOptions {
@@ -555,7 +687,13 @@ impl DependencyOptions {
   /// Sets `conditions` for resolving package `exports`, in addition to any
   /// already set.
   pub fn conditions(mut self, conditions: ExportsConditions) -> Self {
-    self.conditions.insert(conditions);
+    self.conditions.flags.insert(conditions);
+    self
+  }
+
+  /// Resolves package `exports` with the condition `name`, which has no flag, too.
+  pub fn custom_condition(mut self, name: impl Into<String>) -> Self {
+    self.conditions.custom.push(name.into());
     self
   }
 
@@ -565,8 +703,18 @@ impl DependencyOptions {
     self
   }
 
+  /// The environment the dependency is resolved and built in, rather than the asset's, as with
+  /// the `with {env: '...'}` import attribute. With [`ImportType::None`], this includes code in
+  /// another environment's build without the asset loading it, e.g. a browser module's server
+  /// functions.
+  pub fn environment(mut self, environment: Environment) -> Self {
+    self.environment = Some(environment);
+    self
+  }
+
   fn with_raw<R>(&self, f: impl FnOnce(*const ffi::DependencyOptions) -> R) -> R {
     let specifier = self.specifier.as_bytes();
+    let custom_conditions = self.conditions.raw_custom();
     with_sized(|raw: &mut ffi::DependencyOptions| {
       raw.specifier = specifier.as_ptr();
       raw.specifier_len = specifier.len();
@@ -574,8 +722,16 @@ impl DependencyOptions {
       raw.priority = self.priority;
       raw.bundle_behavior = self.bundle_behavior;
       raw.flags = self.flags;
-      raw.conditions = self.conditions;
+      raw.conditions = self.conditions.flags;
+      if !custom_conditions.is_empty() {
+        raw.custom_conditions = custom_conditions.as_ptr();
+        raw.custom_conditions_len = custom_conditions.len();
+      }
       raw.import_type = self.import_type;
+      if let Some(environment) = self.environment {
+        raw.has_environment = true;
+        raw.environment = environment.0;
+      }
       f(raw)
     })
   }
@@ -1455,6 +1611,24 @@ impl<'a> Asset<'a> {
     }
   }
 
+  // ── Tags ──────────────────────────────────────────────────────────────────
+
+  /// Tags the asset with `tag`, for plugins to find it by later, e.g. a linker finding the assets
+  /// this transformer tagged with [`BundleGraph::assets_tagged`]. See [`Tag`].
+  pub fn add_tag(&mut self, tag: Tag) {
+    tag::add(self.raw, &tag)
+  }
+
+  /// Removes `tag` from the asset.
+  pub fn remove_tag(&mut self, tag: Tag) {
+    tag::remove(self.raw, &tag)
+  }
+
+  /// Whether the asset has `tag`.
+  pub fn has_tag(&self, tag: Tag) -> bool {
+    tag::has(self.raw, &tag)
+  }
+
   // ── Target (read-only) ────────────────────────────────────────────────────
 
   /// Returns the target configuration for this asset.
@@ -1532,9 +1706,13 @@ impl<'a> Asset<'a> {
         ffi::ResolutionType::FilePath => ResolveResult::Resolved {
           file_path: PathBuf::from(file_path.to_string().ok_or_else(failed)?),
           pipeline: pipeline.to_string(),
+          code: None,
+          tags: Vec::new(),
+          load: false,
         },
         ffi::ResolutionType::External => ResolveResult::External,
         ffi::ResolutionType::Excluded => ResolveResult::Excluded,
+        ffi::ResolutionType::Generated => ResolveResult::Generated,
         ffi::ResolutionType::None => ResolveResult::None,
         // A kind of resolution this SDK predates, which a plugin cannot act on.
         _ => return Err(failed()),
@@ -1701,6 +1879,14 @@ pub trait AssetContent: Send + Sync + 'static {
 
 // ── Bundle graph ───────────────────────────────────────────────────────────
 
+/// Takes text from the start of `bytes`: its byte length, then UTF-8.
+fn read_text(bytes: &mut &[u8]) -> Option<String> {
+  let (len, rest) = bytes.split_first_chunk::<4>()?;
+  let (text, rest) = rest.split_at_checked(u32::from_le_bytes(*len) as usize)?;
+  *bytes = rest;
+  Some(String::from_utf8_lossy(text).into_owned())
+}
+
 /// Read-only view of the bundle graph during packaging or naming.
 pub struct BundleGraph<'a> {
   raw: ffi::BundleGraph,
@@ -1739,6 +1925,18 @@ impl<'a> BundleGraph<'a> {
     (0..self.asset_count()).filter_map(|index| self.asset(index as AssetIndex))
   }
 
+  /// The bundled assets that have `tag`, e.g. those a transformer marked for a linker to find. See
+  /// [`Tag`].
+  pub fn assets_tagged(&'a self, tag: Tag) -> impl Iterator<Item = AssetRef<'a>> + 'a {
+    let mut buf = Buffer::default();
+    unsafe { host!(bundle_graph_get_assets_with_tag)(&mut buf, self.raw, &tag.id()) };
+    let bytes = buf.to_bytes().unwrap_or_default();
+    (0..bytes.len() / 4).filter_map(move |i| {
+      let (indices, _) = bytes.as_chunks::<4>();
+      self.asset(AssetIndex::from_le_bytes(indices[i]))
+    })
+  }
+
   pub fn bundle_count(&self) -> usize {
     unsafe { host!(bundle_graph_get_bundle_count)(self.raw) }
   }
@@ -1754,6 +1952,72 @@ impl<'a> BundleGraph<'a> {
 
   pub fn bundles(&'a self) -> impl Iterator<Item = Bundle<'a>> + 'a {
     (0..self.bundle_count()).filter_map(|index| self.bundle(index))
+  }
+
+  /// The bundles that loading the bundle at index `bundle` loads: `bundle` itself first, then the
+  /// bundles it references, transitively, in pre-order. Siblings keep their reference order,
+  /// which is cascade order for CSS.
+  pub fn referenced_bundles(&self, bundle: BundleIndex) -> Vec<BundleIndex> {
+    let mut buf = Buffer::default();
+    if !unsafe { host!(bundle_graph_get_referenced_bundles)(&mut buf, self.raw, bundle) } {
+      return Vec::new();
+    }
+    let bytes = buf.to_bytes().unwrap_or_default();
+    let (indices, _) = bytes.as_chunks::<8>();
+    indices
+      .iter()
+      .map(|index| u64::from_le_bytes(*index) as BundleIndex)
+      .collect()
+  }
+
+  /// The names of `asset`'s exports that something in the graph uses, including those it
+  /// re-exports.
+  pub fn used_exports(&self, asset: AssetIndex) -> Vec<String> {
+    let mut buf = Buffer::default();
+    if !unsafe { host!(bundle_graph_get_used_exports)(&mut buf, self.raw, asset) } {
+      return Vec::new();
+    }
+    let encoded = buf.to_bytes().unwrap_or_default();
+    let mut bytes = encoded.as_slice();
+    std::iter::from_fn(|| read_text(&mut bytes)).collect()
+  }
+
+  /// The symbols that one of `asset`'s dependencies requests, and the asset each comes from: those
+  /// `asset` uses, or re-exports for something that does. There are none if the dependency is only
+  /// imported for its side effects.
+  ///
+  /// Symbols come from the asset that declares them, which may be one the dependency's own target
+  /// re-exports. If `asset` needs the whole module, e.g. for `import()` or `import * as ns`, these are
+  /// all of its used exports, or a single `*` symbol if its exports aren't known, as for CommonJS
+  /// modules.
+  pub fn dependency_symbols(
+    &self,
+    asset: AssetIndex,
+    dependency_index: usize,
+  ) -> Vec<DependencySymbol> {
+    let mut buf = Buffer::default();
+    if !unsafe {
+      host!(bundle_graph_get_dependency_symbols)(&mut buf, self.raw, asset, dependency_index)
+    } {
+      return Vec::new();
+    }
+    let encoded = buf.to_bytes().unwrap_or_default();
+    let mut bytes = encoded.as_slice();
+    let mut symbols = Vec::new();
+    while let Some(name) = read_text(&mut bytes)
+      && let Some((asset, rest)) = bytes.split_first_chunk::<4>()
+    {
+      bytes = rest;
+      let Some(export_name) = read_text(&mut bytes) else {
+        break;
+      };
+      let asset = AssetIndex::from_le_bytes(*asset);
+      symbols.push(DependencySymbol {
+        name,
+        resolved: (asset != AssetIndex::MAX).then_some((asset, export_name)),
+      });
+    }
+    symbols
   }
 
   /// The resolution of one of `asset`'s dependencies. [`Invalid`] for an index
@@ -1776,6 +2040,7 @@ impl<'a> BundleGraph<'a> {
       ffi::BundleGraphResolutionType::Deferred => BundleGraphDependencyResolution::Deferred,
       ffi::BundleGraphResolutionType::External => BundleGraphDependencyResolution::External,
       ffi::BundleGraphResolutionType::Excluded => BundleGraphDependencyResolution::Excluded,
+      ffi::BundleGraphResolutionType::Generated => BundleGraphDependencyResolution::Generated,
       ffi::BundleGraphResolutionType::Asset => {
         BundleGraphDependencyResolution::Asset(resolution.asset)
       }
@@ -1904,6 +2169,11 @@ impl<'a> AssetRef<'a> {
     buf.to_string()
   }
 
+  /// Whether the asset has `tag`. See [`Tag`].
+  pub fn has_tag(&self, tag: Tag) -> bool {
+    tag::has(self.raw, &tag)
+  }
+
   pub fn target(&'a self) -> Target<'a> {
     Target {
       raw: unsafe { host!(asset_get_target)(self.raw) },
@@ -1942,6 +2212,8 @@ pub enum BundleGraphDependencyResolution {
   Deferred,
   External,
   Excluded,
+  /// A module its resolver generates ([`Plugin::generate`]).
+  Generated,
   Asset(AssetIndex),
   #[non_exhaustive]
   Bundle {
@@ -1949,6 +2221,22 @@ pub enum BundleGraphDependencyResolution {
     asset_index: AssetIndex,
   },
   Internalized(AssetIndex),
+}
+
+impl BundleGraphDependencyResolution {
+  /// The asset for the file that the dependency's specifier resolved to, if any. The symbols the
+  /// dependency requests may come from other assets, which the file re-exports: see
+  /// [`BundleGraph::dependency_symbols`].
+  pub fn asset(&self) -> Option<AssetIndex> {
+    match *self {
+      BundleGraphDependencyResolution::Asset(asset)
+      | BundleGraphDependencyResolution::Internalized(asset)
+      | BundleGraphDependencyResolution::Bundle {
+        asset_index: asset, ..
+      } => Some(asset),
+      _ => None,
+    }
+  }
 }
 
 // ── Bundle ─────────────────────────────────────────────────────────────────
@@ -2092,6 +2380,20 @@ impl<'a> Target<'a> {
   /// Returns the target execution environment.
   pub fn environment(&self) -> Environment {
     unsafe { host!(target_get_environment)(self.raw) }
+  }
+
+  /// Returns the conditions packages' `exports` are resolved with, besides the environment's.
+  /// Empty when Parcel is too old to know.
+  pub fn conditions(&self) -> Conditions {
+    Conditions {
+      flags: host_opt!(target_get_conditions)
+        .map_or(ExportsConditions::empty(), |get| unsafe { get(self.raw) }),
+      custom: Conditions::read_custom(
+        host_opt!(target_get_custom_condition_count),
+        host_opt!(target_get_custom_condition),
+        self.raw,
+      ),
+    }
   }
 
   /// Returns the output module format.
@@ -2256,9 +2558,17 @@ impl<'a> Dependency<'a> {
     unsafe { host!(dep_get_flags)(self.raw) }
   }
 
-  /// Returns the package `exports` and `imports` conditions bitfield.
-  pub fn conditions(&self) -> ExportsConditions {
-    unsafe { host!(dep_get_conditions)(self.raw) }
+  /// Returns the package `exports` and `imports` conditions the dependency is resolved with,
+  /// besides the target's. Custom ones are empty when Parcel is too old to report them.
+  pub fn conditions(&self) -> Conditions {
+    Conditions {
+      flags: unsafe { host!(dep_get_conditions)(self.raw) },
+      custom: Conditions::read_custom(
+        host_opt!(dep_get_custom_condition_count),
+        host_opt!(dep_get_custom_condition),
+        self.raw,
+      ),
+    }
   }
 
   /// Returns how the importing asset uses the resolved one.
@@ -2309,11 +2619,20 @@ pub enum ResolveResult {
   Resolved {
     file_path: PathBuf,
     pipeline: Option<String>,
+    /// The asset's contents, for a module the resolver generates. `None` reads `file_path`.
+    code: Option<Vec<u8>>,
+    /// Tags for the asset, set with [`ResolveResult::with_tag`].
+    tags: Vec<Tag>,
+    /// Whether [`Plugin::load`] generates the asset's contents, as [`ResolveResult::load`] sets.
+    load: bool,
   },
   /// Treat the dependency as external (not bundled).
   External,
   /// Exclude the dependency from the bundle.
   Excluded,
+  /// A module this plugin generates once the bundle graph is complete ([`Plugin::generate`]), e.g.
+  /// one listing assets a framework found in it. There's no file. Only for application targets.
+  Generated,
 }
 
 impl ResolveResult {
@@ -2322,7 +2641,51 @@ impl ResolveResult {
     ResolveResult::Resolved {
       file_path: path.into(),
       pipeline: None,
+      code: None,
+      tags: Vec::new(),
+      load: false,
     }
+  }
+
+  /// Resolves to a virtual module at the absolute `path`, whose contents this resolver generates
+  /// with [`Plugin::load`] when the asset is transformed. The path only names it, as with
+  /// [`with_code`](Self::with_code): Parcel takes its type from the extension and resolves
+  /// relative imports in it from its directory, but never reads it, so the file need not exist.
+  ///
+  /// Unlike `with_code`, the contents are generated once however many dependencies resolve to the
+  /// module, and the files `load` reads invalidate only the module, rather than the modules that
+  /// import it. Prefer it for a module that's costly to generate or reads files.
+  pub fn load(path: impl Into<PathBuf>) -> Self {
+    let mut result = ResolveResult::file(path);
+    if let ResolveResult::Resolved { load, .. } = &mut result {
+      *load = true;
+    }
+    result
+  }
+
+  /// Tags the resolved asset with `tag`, e.g. to mark a module the resolver generates for a
+  /// linker to find in the bundle graph. See [`Tag`]. Only meaningful for a file; any other
+  /// result is returned unchanged.
+  pub fn with_tag(mut self, tag: Tag) -> Self {
+    if let ResolveResult::Resolved { tags, .. } = &mut self
+      && !tags.contains(&tag)
+    {
+      tags.push(tag);
+    }
+    self
+  }
+
+  /// Makes the resolved asset a module the resolver generates, whose contents are `code`. Its
+  /// path then only names it: Parcel takes its type from the extension and resolves relative
+  /// imports in it from its directory, but never reads it, so the file need not exist. Only
+  /// meaningful for a file; any other result is returned unchanged. Replaces
+  /// [`load`](Self::load).
+  pub fn with_code(mut self, contents: impl Into<Vec<u8>>) -> Self {
+    if let ResolveResult::Resolved { code, load, .. } = &mut self {
+      *code = Some(contents.into());
+      *load = false;
+    }
+    self
   }
 
   /// Transforms the resolved file with the named `pipeline`. Only meaningful for
@@ -2350,7 +2713,32 @@ impl ResolveResult {
         ResolveResult::Resolved {
           file_path,
           pipeline,
+          code,
+          tags,
+          load,
         } => {
+          // Checked first, so an error leaves nothing written for Parcel to free.
+          let has_load =
+            (*raw).size >= std::mem::offset_of!(ffi::ResolveResult, load) + size_of::<bool>();
+          if load && !has_load {
+            return Err(Diagnostic::new(
+              "This version of Parcel does not support resolvers that load virtual modules",
+            ));
+          }
+          let has_code = (*raw).size
+            >= std::mem::offset_of!(ffi::ResolveResult, code) + size_of::<ffi::Buffer>();
+          if code.is_some() && !has_code {
+            return Err(Diagnostic::new(
+              "This version of Parcel does not support resolvers that generate code",
+            ));
+          }
+          let has_tags = (*raw).size
+            >= std::mem::offset_of!(ffi::ResolveResult, tags) + size_of::<ffi::Buffer>();
+          if !tags.is_empty() && !has_tags {
+            return Err(Diagnostic::new(
+              "This version of Parcel does not support resolvers that tag assets",
+            ));
+          }
           let Some((bytes, is_utf8)) = resolved_path_bytes(&file_path) else {
             return Err(Diagnostic::new(format!(
               "Resolved to {}, which is not valid UTF-8",
@@ -2367,9 +2755,24 @@ impl ResolveResult {
           if let Some(pipeline) = pipeline {
             host!(buffer_write_utf8)(&mut (*raw).pipeline, pipeline.as_ptr(), pipeline.len());
           }
+          if let Some(code) = code {
+            host!(buffer_write)(&mut (*raw).code, code.as_ptr(), code.len());
+            // An empty buffer is the same as none.
+            if code.is_empty() {
+              (*raw).has_code = true;
+            }
+          }
+          if !tags.is_empty() {
+            let ids: Vec<u8> = tags.iter().flat_map(Tag::id).collect();
+            host!(buffer_write)(&mut (*raw).tags, ids.as_ptr(), ids.len());
+          }
+          if load {
+            (*raw).load = true;
+          }
         }
         ResolveResult::External => (*raw).resolution_type = ffi::ResolutionType::External,
         ResolveResult::Excluded => (*raw).resolution_type = ffi::ResolutionType::Excluded,
+        ResolveResult::Generated => (*raw).resolution_type = ffi::ResolutionType::Generated,
       }
     }
     Ok(())
@@ -2449,6 +2852,47 @@ pub trait Plugin: Sized + Send + Sync {
     Err(Diagnostic::new("resolve not implemented"))
   }
 
+  /// Generates the contents of a virtual module this resolver resolved with
+  /// [`ResolveResult::load`], when it's transformed, before its transformers: set them with
+  /// [`Asset::set_content`] or [`Asset::set_content_with_map`]. Called once for the module,
+  /// however many dependencies resolve to it. Its path, query, target and tags are those it was
+  /// resolved with.
+  ///
+  /// Files read through `options` invalidate only this module: a change to one loads and
+  /// transforms it again, without resolving the dependencies on it again.
+  fn load(&self, _asset: &mut Asset, _options: &Options) -> Result<(), Diagnostic> {
+    Err(Diagnostic::new("load not implemented"))
+  }
+
+  /// Resolves an entry the build was given, at the absolute `path` of a file or directory, to the
+  /// entries to build, e.g. the project directory to a framework's server and browser entries,
+  /// generating either when the project doesn't have its own. Return `None` to leave it to the
+  /// next entry resolver. Files read through `options` are tracked: a change resolves the entries
+  /// again. Override when acting as an entry resolver.
+  fn resolve_entry(
+    &self,
+    _path: &Path,
+    _options: &Options,
+  ) -> Result<Option<Vec<EntryOptions>>, Diagnostic> {
+    Ok(None)
+  }
+
+  /// Generates files from the finished build, e.g. a deployment platform's configuration naming the
+  /// server's modules and the browser's assets. `entries` are all those
+  /// [`resolve_entry`](Self::resolve_entry) returned, in order, for each path the build was given in
+  /// turn. Called once per build, after every bundle is written, so bundle names are final. Parcel
+  /// writes the files, skipping those whose contents didn't change, and deletes those a later build
+  /// no longer generates. Files read through `options` are tracked: a change to one generates the
+  /// files again. Override when acting as an entry resolver.
+  fn generate_outputs(
+    &self,
+    _entries: &[BuiltEntry],
+    _bundle_graph: &BundleGraph,
+    _options: &Options,
+  ) -> Result<Vec<OutputFile>, Diagnostic> {
+    Ok(Vec::new())
+  }
+
   /// Called for each bundle that needs a name. Return a path relative to the
   /// bundle target's dist directory, or `None` to continue to the next namer.
   fn name(
@@ -2499,14 +2943,53 @@ pub trait Plugin: Sized + Send + Sync {
   fn log(&self, _event: &Log, _options: &Options) -> Result<(), Diagnostic> {
     Ok(())
   }
+
+  /// Called once the application bundle graph is complete, for each dependency that
+  /// resolves to an asset, in parallel. Return the module the importer sees in place of what it
+  /// resolved to, or `None` to leave the dependency to the next linker. The module replaces all of
+  /// the symbols the dependency requests (see [`BundleGraph::dependency_symbols`]). Override when
+  /// acting as a linker, and return quickly for dependencies the linker doesn't handle.
+  fn link(
+    &self,
+    _dependency: &LinkDependency,
+    _bundle_graph: &BundleGraph,
+    _options: &Options,
+  ) -> Result<Option<GeneratedModule>, Diagnostic> {
+    Ok(None)
+  }
+
+  /// Called once the application bundle graph is complete, for each dependency that
+  /// this plugin resolved as [`ResolveResult::Generated`], in parallel. Return the module the
+  /// importer sees, generated from the bundle graph. It's an error to return `None`. Override when
+  /// acting as a resolver that resolves dependencies that way.
+  fn generate(
+    &self,
+    _dependency: &GenerateDependency,
+    _bundle_graph: &BundleGraph,
+    _options: &Options,
+  ) -> Result<Option<GeneratedModule>, Diagnostic> {
+    Ok(None)
+  }
+
+  /// Called for each application bundle once the bundle graph is complete. Return a module that runs
+  /// when the bundle starts, before its entries, or `None`. Override when acting as a linker.
+  fn link_entry(
+    &self,
+    _bundle: BundleIndex,
+    _bundle_graph: &BundleGraph,
+    _options: &Options,
+  ) -> Result<Option<GeneratedModule>, Diagnostic> {
+    Ok(None)
+  }
 }
 
 // ── register_plugin! macro ────────────────────────────────────────────────
 
-/// Generates all seven ABI exports for a type that implements [`Plugin`]:
+/// Generates all twelve ABI exports for a type that implements [`Plugin`]:
 /// `parcel_plugin_init2`, `parcel_plugin_deinit`, `parcel_plugin_transform`,
-/// `parcel_plugin_resolve`, `parcel_plugin_name`, `parcel_plugin_optimize`, and
-/// `parcel_plugin_report`.
+/// `parcel_plugin_resolve`, `parcel_plugin_load`, `parcel_plugin_resolve_entry`, `parcel_plugin_generate_outputs`, `parcel_plugin_name`, `parcel_plugin_optimize`,
+/// `parcel_plugin_report`, `parcel_plugin_link`, `parcel_plugin_generate`, and
+/// `parcel_plugin_link_entry`.
 ///
 /// ```rust,ignore
 /// register_plugin!(MyPlugin);
@@ -2514,12 +2997,75 @@ pub trait Plugin: Sized + Send + Sync {
 ///
 /// `parcel_plugin_init2` calls [`Plugin::new`] and boxes the result as the
 /// per-entry state pointer, and `parcel_plugin_deinit` drops the box. The other
-/// five borrow it as `&MyPlugin` and call the corresponding trait method. Each
+/// ten borrow it as `&MyPlugin` and call the corresponding trait method. Each
 /// catches panics, reporting them as diagnostics rather than unwinding into
 /// Parcel.
 #[macro_export]
 macro_rules! register_plugin {
   ($type:ty) => {
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn parcel_plugin_link(
+      bundle_graph: u64,
+      dependency: *const ::core::ffi::c_void,
+      options: u64,
+      result: *mut ::core::ffi::c_void,
+      state: *mut ::core::ffi::c_void,
+      diagnostic: *mut ::core::ffi::c_void,
+    ) {
+      unsafe {
+        $crate::__private::link::<$type>(
+          bundle_graph,
+          dependency,
+          options,
+          result,
+          state,
+          diagnostic,
+        )
+      }
+    }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn parcel_plugin_generate(
+      bundle_graph: u64,
+      dependency: *const ::core::ffi::c_void,
+      options: u64,
+      result: *mut ::core::ffi::c_void,
+      state: *mut ::core::ffi::c_void,
+      diagnostic: *mut ::core::ffi::c_void,
+    ) {
+      unsafe {
+        $crate::__private::generate::<$type>(
+          bundle_graph,
+          dependency,
+          options,
+          result,
+          state,
+          diagnostic,
+        )
+      }
+    }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn parcel_plugin_link_entry(
+      bundle_graph: u64,
+      bundle: usize,
+      options: u64,
+      result: *mut ::core::ffi::c_void,
+      state: *mut ::core::ffi::c_void,
+      diagnostic: *mut ::core::ffi::c_void,
+    ) {
+      unsafe {
+        $crate::__private::link_entry::<$type>(
+          bundle_graph,
+          bundle,
+          options,
+          result,
+          state,
+          diagnostic,
+        )
+      }
+    }
+
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn parcel_plugin_init2(
       args: *const ::core::ffi::c_void,
@@ -2565,6 +3111,54 @@ macro_rules! register_plugin {
           pipeline_len,
           options,
           result,
+          state,
+          diagnostic,
+        )
+      }
+    }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn parcel_plugin_load(
+      args: *const ::core::ffi::c_void,
+      state: *mut ::core::ffi::c_void,
+      diagnostic: *mut ::core::ffi::c_void,
+    ) {
+      unsafe { $crate::__private::load::<$type>(args, state, diagnostic) }
+    }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn parcel_plugin_resolve_entry(
+      path: *const u8,
+      path_len: usize,
+      options: u64,
+      entries: u64,
+      state: *mut ::core::ffi::c_void,
+      diagnostic: *mut ::core::ffi::c_void,
+    ) -> bool {
+      unsafe {
+        $crate::__private::resolve_entry::<$type>(
+          path, path_len, options, entries, state, diagnostic,
+        )
+      }
+    }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn parcel_plugin_generate_outputs(
+      entries: *const ::core::ffi::c_void,
+      entries_len: usize,
+      bundle_graph: u64,
+      options: u64,
+      outputs: u64,
+      state: *mut ::core::ffi::c_void,
+      diagnostic: *mut ::core::ffi::c_void,
+    ) {
+      unsafe {
+        $crate::__private::generate_outputs::<$type>(
+          entries,
+          entries_len,
+          bundle_graph,
+          options,
+          outputs,
           state,
           diagnostic,
         )
@@ -2750,6 +3344,7 @@ mod tests {
       .priority(Priority::Lazy)
       .conditions(ExportsConditions::SASS)
       .conditions(ExportsConditions::STYLE)
+      .custom_condition("my-framework")
       .import_type(ImportType::StyleSheet);
     assert_eq!(dep.specifier, "./a.css");
     assert_eq!(dep.priority, Priority::Lazy);
@@ -2758,6 +3353,14 @@ mod tests {
         .conditions
         .contains(ExportsConditions::SASS | ExportsConditions::STYLE)
     );
+    assert_eq!(dep.conditions.custom, ["my-framework"]);
+    dep.with_raw(|raw| {
+      let raw = unsafe { &*raw };
+      let custom =
+        unsafe { std::slice::from_raw_parts(raw.custom_conditions, raw.custom_conditions_len) };
+      let name = unsafe { std::slice::from_raw_parts(custom[0].name, custom[0].name_len) };
+      assert_eq!((custom.len(), name), (1, &b"my-framework"[..]));
+    });
     assert_eq!(dep.import_type, ImportType::StyleSheet);
 
     assert_eq!(
@@ -2765,7 +3368,25 @@ mod tests {
       ResolveResult::Resolved {
         file_path: "/a.js".into(),
         pipeline: Some("url".into()),
+        code: None,
+        tags: Vec::new(),
+        load: false,
       }
+    );
+    assert_eq!(
+      ResolveResult::load("/a.js"),
+      ResolveResult::Resolved {
+        file_path: "/a.js".into(),
+        pipeline: None,
+        code: None,
+        tags: Vec::new(),
+        load: true,
+      }
+    );
+    // Code replaces loading.
+    assert_eq!(
+      ResolveResult::load("/a.js").with_code("x"),
+      ResolveResult::file("/a.js").with_code("x")
     );
     // Only a file has a pipeline.
     assert_eq!(

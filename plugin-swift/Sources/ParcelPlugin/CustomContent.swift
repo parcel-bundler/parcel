@@ -51,9 +51,7 @@ public struct ContentTypeID: Hashable, Sendable {
   /// It is namespaced by the module of the code calling this initializer, taken
   /// from `fileID`, so two plugins can use the same name.
   public init(_ name: String, fileID: StaticString = #fileID) {
-    let fileID = fileID.description
-    let module = fileID.firstIndex(of: "/").map { String(fileID[..<$0]) } ?? fileID
-    self.init(namespace: module, name: name)
+    self.init(namespace: moduleName(fileID), name: name)
   }
 
   init(namespace: String, name: String) {
@@ -72,6 +70,12 @@ public struct ContentTypeID: Hashable, Sendable {
     (0..<8).map { UInt8(truncatingIfNeeded: high >> UInt64(56 - $0 * 8)) }
       + (0..<8).map { UInt8(truncatingIfNeeded: low >> UInt64(56 - $0 * 8)) }
   }
+}
+
+/// The module of a `#fileID`, which namespaces the ids a plugin declares.
+func moduleName(_ fileID: StaticString) -> String {
+  let fileID = fileID.description
+  return fileID.firstIndex(of: "/").map { String(fileID[..<$0]) } ?? fileID
 }
 
 /// Owns a plugin's ``AssetContent`` while Parcel holds it.
@@ -133,10 +137,7 @@ final class CustomContentBox: @unchecked Sendable {
     return Unmanaged<CustomContentBox>.fromOpaque(object).takeUnretainedValue()
   }
 
-  private static func typeIDTuple(_ id: ContentTypeID) -> (
-    UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8,
-    UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8
-  ) {
+  private static func typeIDTuple(_ id: ContentTypeID) -> RawID {
     let b = id.bytes
     return (
       b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],

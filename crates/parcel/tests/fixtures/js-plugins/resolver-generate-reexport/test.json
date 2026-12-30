@@ -1,0 +1,6 @@
+{
+  "description": "a module without side effects that re-exports from a generated dependency gives its importers what the resolver generates",
+  "options": {"config": ".parcelrc"},
+  "input": "index.js",
+  "output": "generated"
+}

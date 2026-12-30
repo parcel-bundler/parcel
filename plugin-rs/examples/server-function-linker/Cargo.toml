@@ -1,0 +1,13 @@
+[workspace]
+
+[package]
+name = "server-function-linker-rs"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "server_function_linker_rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+parcel-plugin = { path = "../../../crates/parcel-plugin" }

@@ -1,6 +1,6 @@
 // Package parcel provides an idiomatic Go API for building Parcel transformer,
-// resolver, namer, optimizer, and reporter plugins. Plugins import this package, register
-// a plugin with [RegisterPlugin], and export the compiled shared library:
+// resolver, namer, optimizer, reporter, linker, and entry resolver plugins. Plugins
+// import this package, register a plugin with [RegisterPlugin], and export the compiled shared library:
 //
 //	go build -buildmode=c-shared -o plugin.dylib .
 //
@@ -35,6 +35,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/cgo"
+	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -42,17 +43,17 @@ import (
 )
 
 // A plugin is any value implementing one or more of [Transformer], [Resolver],
-// [Namer], [Optimizer] and the reporter interfaces ([BuildStartReporter],
-// [BuildSuccessReporter], [BuildFailureReporter] and [LogReporter]), returned
-// by the factory passed to
-// [RegisterPlugin]. Parcel calls the method for the role its .parcelrc entry
+// [Namer], [Optimizer], [EntryResolver], the linker interfaces ([Linker],
+// [ModuleGenerator] and [EntryLinker]) and the reporter interfaces
+// ([BuildStartReporter], [BuildSuccessReporter], [BuildFailureReporter] and
+// [LogReporter]), returned by the factory passed to [RegisterPlugin]. Parcel calls the method for the role its .parcelrc entry
 // gives it, and a plugin used in a role it does not implement fails with a
 // diagnostic saying so. A kind of plugin Parcel adds later is a new interface,
 // so existing plugins keep compiling.
 //
 // Parcel calls one plugin from many goroutines at once: transforms and resolves
-// run in parallel, as do optimizers, and log events reach [LogReporter] from
-// whichever thread logged them. Guard any state that changes with a mutex or atomics.
+// run in parallel, as do linkers and optimizers, and log events reach
+// [LogReporter] from whichever thread logged them. Guard any state that changes with a mutex or atomics.
 //
 // The values a method receives, such as *Asset, *Options, *BundleGraph and
 // everything obtained from them, are valid only until the method returns. Never
@@ -70,6 +71,16 @@ type Transformer interface {
 // the next resolver try.
 type Resolver interface {
 	Resolve(dependency *Dependency, specifier, pipeline string, options *Options) (ResolveResult, error)
+}
+
+// Loader generates the contents of the virtual modules a Resolver resolves with
+// Virtual, when each is transformed, before its transformers: set them with
+// asset.SetContent and friends. It's called once for a module, however many
+// dependencies resolve to it. Files read through options invalidate only the
+// module: a change to one loads and transforms it again, without resolving the
+// dependencies on it again.
+type Loader interface {
+	Load(asset *Asset, options *Options) error
 }
 
 // Namer names bundles. Return a path relative to the bundle target's dist
@@ -148,8 +159,8 @@ var pluginFactory func(config *Config, options *Options) (any, error)
 
 // RegisterPlugin sets the factory Parcel calls for each .parcelrc entry naming
 // the plugin, with that entry's config. The factory returns the plugin: a value
-// implementing at least one of [Transformer], [Resolver], [Namer], [Optimizer]
-// and the reporter interfaces.
+// implementing at least one of [Transformer], [Resolver], [Namer], [Optimizer],
+// [EntryResolver], and the linker and reporter interfaces.
 //
 // Files the factory reads through options, such as with [Options.ReadFile], are
 // tracked: when one changes, Parcel starts over and calls the factory again, so
@@ -181,10 +192,10 @@ func pluginAs[T any](state unsafe.Pointer, method string) (T, error) {
 // hasRole reports whether plugin implements any role Parcel can call it in.
 func hasRole(plugin any) bool {
 	switch plugin.(type) {
-	case Transformer, Resolver, Namer, Optimizer:
+	case Transformer, Resolver, Namer, Optimizer, EntryResolver:
 		return true
 	}
-	return isReporter(plugin)
+	return isLinker(plugin) || isReporter(plugin)
 }
 
 // isReporter reports whether plugin handles any kind of build event.
@@ -240,7 +251,7 @@ func parcel_plugin_init2(args *C.InitArgs, outState *unsafe.Pointer, diag *C.Dia
 	}
 	plugin, err := pluginFactory(config, &Options{ptr: args.options})
 	if err == nil && !hasRole(plugin) {
-		err = fmt.Errorf("the plugin factory returned %T, which implements none of Transformer, Resolver, Namer, Optimizer and the reporter interfaces", plugin)
+		err = fmt.Errorf("the plugin factory returned %T, which implements none of Transformer, Resolver, Namer, Optimizer, EntryResolver, and the linker and reporter interfaces", plugin)
 	}
 	if err != nil {
 		writeDiagnostic(diag, err)
@@ -303,7 +314,26 @@ func parcel_plugin_resolve(dep C.Dependency, specifier *C.uint8_t, specifierLen 
 		writeDiagnostic(diag, err)
 		return
 	}
-	writeResolveResult(result, resolution)
+	if err := writeResolveResult(result, resolution); err != nil {
+		writeDiagnostic(diag, err)
+	}
+}
+
+//export parcel_plugin_load
+func parcel_plugin_load(args *C.LoadArgs, state unsafe.Pointer, diag *C.DiagnosticOptions) {
+	defer recoverDiagnostic("load", diag)
+	plugin, err := pluginAs[Loader](state, "Load")
+	if err != nil {
+		writeDiagnostic(diag, err)
+		return
+	}
+	// Every field read here is in the first layout, which any Parcel calling
+	// parcel_plugin_load fills in.
+	a := &Asset{ptr: args.asset, options: args.options}
+	opts := &Options{ptr: args.options}
+	if err := plugin.Load(a, opts); err != nil {
+		writeDiagnostic(diag, err)
+	}
 }
 
 //export parcel_plugin_name
@@ -323,15 +353,22 @@ func parcel_plugin_name(rawGraph C.BundleGraph, rawBundle C.Bundle, rawOptions C
 		writeDiagnostic(diag, err)
 		return
 	}
-	if len(name) > 0 && result != nil {
-		ptr := (*C.uint8_t)(unsafe.Pointer(unsafe.StringData(name)))
-		// Only valid UTF-8 may be marked as such; Parcel checks anything else
-		// itself and reports a name it cannot use.
-		if utf8.ValidString(name) {
-			C.parcel_buffer_write_utf8(result, ptr, C.uintptr_t(len(name)))
-		} else {
-			C.parcel_buffer_write(result, ptr, C.uintptr_t(len(name)))
-		}
+	if result != nil {
+		writeName(result, name)
+	}
+}
+
+// writeName writes name, text a plugin returned, into buf, unless it is empty.
+func writeName(buf *C.Buffer, name string) {
+	if len(name) == 0 {
+		return
+	}
+	// Only valid UTF-8 may be marked as such; Parcel checks anything else itself
+	// and reports a name it cannot use.
+	if utf8.ValidString(name) {
+		C.parcel_buffer_write_utf8(buf, stringPtr(name), C.uintptr_t(len(name)))
+	} else {
+		C.parcel_buffer_write(buf, stringPtr(name), C.uintptr_t(len(name)))
 	}
 }
 
@@ -537,12 +574,7 @@ func writeDiagnosticWithList(raw *C.DiagnosticOptions, err error, list func() C.
 func (d *Diagnostic) buildInList(list C.Diagnostics, message string) bool {
 	var pinner runtime.Pinner
 	defer pinner.Unpin()
-	borrow := func(s string) (*C.uint8_t, C.uintptr_t) {
-		if len(s) > 0 {
-			pinner.Pin(unsafe.StringData(s))
-		}
-		return stringPtr(s), C.uintptr_t(len(s))
-	}
+	borrow := func(s string) (*C.uint8_t, C.uintptr_t) { return borrowString(&pinner, s) }
 
 	var entry C.DiagnosticEntryOptions
 	entry.size = C.sizeof_DiagnosticEntryOptions
@@ -585,8 +617,7 @@ func allocBuffer(s string) C.Buffer {
 	if len(s) == 0 {
 		return C.Buffer{}
 	}
-	data := []byte(s)
-	return C.parcel_buffer_alloc((*C.uint8_t)(unsafe.Pointer(&data[0])), C.uintptr_t(len(data)))
+	return C.parcel_buffer_alloc(stringPtr(s), C.uintptr_t(len(s)))
 }
 
 // Asset represents the asset being transformed. All methods translate directly
@@ -901,6 +932,8 @@ func (a *Asset) Resolve(dep DependencyOptions, from string) (ResolveResult, erro
 		return External(), nil
 	case C.PARCEL_RESOLUTION_EXCLUDED:
 		return Excluded(), nil
+	case C.PARCEL_RESOLUTION_GENERATED:
+		return Generated(), nil
 	case C.PARCEL_RESOLUTION_NONE:
 		return ResolveResult{}, nil
 	default:
@@ -914,21 +947,40 @@ func (a *Asset) Resolve(dep DependencyOptions, from string) (ResolveResult, erro
 // expects zero bytes, and it rejects anything else there rather than ignore a
 // setting it does not understand. Go's zero value covers padding too.
 //
-// The specifier is pinned, since cgo forbids passing C a struct that holds an
+// What it points to is pinned, since cgo forbids passing C a struct that holds an
 // unpinned pointer into the Go heap.
 func (dep *DependencyOptions) writeRaw(raw *C.DependencyOptions, pinner *runtime.Pinner) {
 	raw.size = C.sizeof_DependencyOptions
-	if len(dep.Specifier) > 0 {
-		pinner.Pin(unsafe.StringData(dep.Specifier))
-	}
-	raw.specifier = stringPtr(dep.Specifier)
-	raw.specifier_len = C.uintptr_t(len(dep.Specifier))
+	raw.specifier, raw.specifier_len = borrowString(pinner, dep.Specifier)
 	raw.specifier_type = C.SpecifierType(dep.SpecifierType)
 	raw.priority = C.Priority(dep.Priority)
 	raw.bundle_behavior = C.BundleBehavior(dep.BundleBehavior)
 	raw.flags = C.DependencyFlags(dep.Flags)
 	raw.conditions = C.ExportsConditions(dep.Conditions)
 	raw.import_type = C.ImportType(dep.ImportType)
+	raw.custom_conditions, raw.custom_conditions_len = borrowConditions(pinner, dep.CustomConditions)
+	if dep.Environment != nil {
+		raw.has_environment = true
+		raw.environment = C.EnvironmentFFI(*dep.Environment)
+	}
+}
+
+// customConditions reads the count conditions get returns into buffers.
+func customConditions(count int, get func(buf *C.Buffer, index int)) []string {
+	if count == 0 {
+		return nil
+	}
+	names := make([]string, 0, count)
+	for i := 0; i < count; i++ {
+		var buf C.Buffer
+		get(&buf, i)
+		if buf.data == nil {
+			continue
+		}
+		names = append(names, goString(unsafe.Pointer(buf.data), uintptr(buf.len)))
+		C.parcel_buffer_free(&buf)
+	}
+	return names
 }
 
 // AddExportSymbol registers an exported symbol name (e.g. "default", "foo", "*").
@@ -984,6 +1036,15 @@ func (d *Dependency) Conditions() ExportsConditions {
 	return ExportsConditions(C.parcel_dep_get_conditions(d.ptr))
 }
 
+// CustomConditions returns the names of the dependency's package exports
+// conditions without an ExportsConditions flag, e.g. a framework's. None when
+// Parcel is too old to report them.
+func (d *Dependency) CustomConditions() []string {
+	return customConditions(int(C.parcel_dep_get_custom_condition_count(d.ptr)), func(buf *C.Buffer, index int) {
+		C.parcel_dep_get_custom_condition(buf, d.ptr, C.uintptr_t(index))
+	})
+}
+
 // ImportType returns how the importing asset uses the resolved one.
 func (d *Dependency) ImportType() ImportType {
 	return ImportType(C.parcel_dep_get_import_type(d.ptr))
@@ -1025,6 +1086,7 @@ const (
 	resolveResultFilePath
 	resolveResultExternal
 	resolveResultExcluded
+	resolveResultGenerated
 )
 
 // ResolveResult is the outcome of resolving a dependency. Its zero value
@@ -1033,6 +1095,11 @@ type ResolveResult struct {
 	kind     resolveResultKind
 	filePath string
 	pipeline string
+	load     bool
+	// Strings rather than slices, so that results stay comparable with ==.
+	code    string
+	hasCode bool
+	tags    string
 }
 
 // Resolved returns a result for an absolute file path and optional transformer
@@ -1042,6 +1109,21 @@ func Resolved(filePath, pipeline string) ResolveResult {
 		kind:     resolveResultFilePath,
 		filePath: filePath,
 		pipeline: pipeline,
+	}
+}
+
+// Virtual returns a result for a virtual module at an absolute file path, whose
+// contents the plugin generates with its Loader when the module is transformed.
+// The path only names it: Parcel takes its type from the extension and resolves
+// relative imports in it from its directory, but never reads it, so the file
+// need not exist. The contents are generated once however many dependencies
+// resolve to the module, and what Load reads invalidates only the module.
+func Virtual(filePath, pipeline string) ResolveResult {
+	return ResolveResult{
+		kind:     resolveResultFilePath,
+		filePath: filePath,
+		pipeline: pipeline,
+		load:     true,
 	}
 }
 
@@ -1055,6 +1137,49 @@ func Excluded() ResolveResult {
 	return ResolveResult{kind: resolveResultExcluded}
 }
 
+// Generated returns a result for a module the resolver generates once the bundle
+// graph is complete, e.g. one listing assets a framework found in it. There's no
+// file. The resolver must also be a [ModuleGenerator].
+func Generated() ResolveResult {
+	return ResolveResult{kind: resolveResultGenerated}
+}
+
+// WithCode returns the result as a module the resolver generates, whose contents
+// are code. Its file path then only names it, as for [Virtual], which it
+// replaces: Parcel never reads it, so the file need not exist. Only meaningful
+// for a file; any other result is returned unchanged.
+//
+// The contents are generated for every dependency that resolves to the module,
+// and the files read generating them invalidate the assets with those
+// dependencies, so prefer Virtual for a module that's costly to generate or reads
+// files.
+func (r ResolveResult) WithCode(code string) ResolveResult {
+	if r.kind == resolveResultFilePath {
+		r.code, r.hasCode, r.load = code, true, false
+	}
+	return r
+}
+
+// WithTag returns the result with the resolved asset tagged with tag, e.g. to
+// mark a module the resolver generates for a linker to find in the bundle graph.
+// Only meaningful for a file; any other result is returned unchanged. See [Tag].
+func (r ResolveResult) WithTag(tag Tag) ResolveResult {
+	if r.kind == resolveResultFilePath && !r.HasTag(tag) {
+		r.tags += string(tag.id[:])
+	}
+	return r
+}
+
+// HasTag reports whether [ResolveResult.WithTag] added tag.
+func (r ResolveResult) HasTag(tag Tag) bool {
+	for i := 0; i < len(r.tags); i += len(tag.id) {
+		if r.tags[i:i+len(tag.id)] == string(tag.id[:]) {
+			return true
+		}
+	}
+	return false
+}
+
 // FilePath returns the resolved absolute file path, and false when the result
 // is not a file.
 func (r ResolveResult) FilePath() (string, bool) {
@@ -1064,6 +1189,24 @@ func (r ResolveResult) FilePath() (string, bool) {
 // Pipeline returns the transformer pipeline the resolver chose for a file, or "".
 func (r ResolveResult) Pipeline() string {
 	return r.pipeline
+}
+
+// IsVirtual reports whether the result is a virtual module, which the plugin's
+// Loader generates.
+func (r ResolveResult) IsVirtual() bool {
+	return r.load
+}
+
+// Code returns the contents [ResolveResult.WithCode] set, and false when it has
+// none.
+func (r ResolveResult) Code() (string, bool) {
+	return r.code, r.hasCode
+}
+
+// IsGenerated reports whether the result is a module its resolver generates from
+// the bundle graph.
+func (r ResolveResult) IsGenerated() bool {
+	return r.kind == resolveResultGenerated
 }
 
 // IsExternal reports whether the dependency is external (not bundled).
@@ -1076,27 +1219,56 @@ func (r ResolveResult) IsExcluded() bool {
 	return r.kind == resolveResultExcluded
 }
 
-func writeResolveResult(raw *C.ResolveResult, result ResolveResult) {
+func writeResolveResult(raw *C.ResolveResult, result ResolveResult) error {
 	if raw == nil {
-		return
+		return nil
 	}
 
 	// Parcel allocated raw and set its size, so it is written field by field,
-	// leaving size alone. Every field here is in the first layout; a field added later must
-	// check raw.size before writing it.
-	raw.resolution_type = C.ResolutionType(result.kind)
-	writeBuffer := func(buf *C.Buffer, value string) {
-		if len(value) == 0 {
-			return
-		}
-		data := []byte(value)
-		*buf = C.parcel_buffer_alloc((*C.uint8_t)(unsafe.Pointer(&data[0])), C.uintptr_t(len(data)))
+	// leaving size alone. Those past the first layout are checked against raw.size
+	// first, so an error leaves nothing written.
+	size := uintptr(raw.size)
+	if result.load && size < unsafe.Offsetof(raw.load)+unsafe.Sizeof(raw.load) {
+		return errors.New("this version of Parcel does not support resolvers that load virtual modules")
+	}
+	if result.hasCode && size < unsafe.Offsetof(raw.code)+unsafe.Sizeof(raw.code) {
+		return errors.New("this version of Parcel does not support resolvers that generate code")
+	}
+	if len(result.tags) > 0 && size < unsafe.Offsetof(raw.tags)+unsafe.Sizeof(raw.tags) {
+		return errors.New("this version of Parcel does not support resolvers that tag assets")
+	}
+	if result.hasCode && size < unsafe.Offsetof(raw.has_code)+unsafe.Sizeof(raw.has_code) && result.code == "" {
+		return errors.New("this version of Parcel does not support resolvers that generate empty code")
 	}
 
-	if result.kind == resolveResultFilePath {
-		writeBuffer(&raw.file_path, result.filePath)
-		writeBuffer(&raw.pipeline, result.pipeline)
+	switch result.kind {
+	case resolveResultFilePath:
+		raw.resolution_type = C.PARCEL_RESOLUTION_FILE_PATH
+		raw.file_path = allocBuffer(result.filePath)
+		raw.pipeline = allocBuffer(result.pipeline)
+		if result.hasCode {
+			raw.code = allocBuffer(result.code)
+			// An empty buffer is the same as none.
+			if result.code == "" {
+				raw.has_code = true
+			}
+		}
+		if len(result.tags) > 0 {
+			raw.tags = allocBuffer(result.tags)
+		}
+		if result.load {
+			raw.load = true
+		}
+	case resolveResultExternal:
+		raw.resolution_type = C.PARCEL_RESOLUTION_EXTERNAL
+	case resolveResultExcluded:
+		raw.resolution_type = C.PARCEL_RESOLUTION_EXCLUDED
+	case resolveResultGenerated:
+		raw.resolution_type = C.PARCEL_RESOLUTION_GENERATED
+	default:
+		raw.resolution_type = C.PARCEL_RESOLUTION_NONE
 	}
+	return nil
 }
 
 // ── Target ─────────────────────────────────────────────────────────────────
@@ -1110,6 +1282,20 @@ type Target struct {
 // Environment returns the target execution environment.
 func (t *Target) Environment() Environment {
 	return Environment(C.parcel_target_get_environment(t.ptr))
+}
+
+// Conditions returns the package exports conditions the target's code is
+// resolved with, besides its environment's, that have a flag.
+func (t *Target) Conditions() ExportsConditions {
+	return ExportsConditions(C.parcel_target_get_conditions(t.ptr))
+}
+
+// CustomConditions returns the names of the target's package exports
+// conditions without an ExportsConditions flag, e.g. a framework's.
+func (t *Target) CustomConditions() []string {
+	return customConditions(int(C.parcel_target_get_custom_condition_count(t.ptr)), func(buf *C.Buffer, index int) {
+		C.parcel_target_get_custom_condition(buf, t.ptr, C.uintptr_t(index))
+	})
 }
 
 // OutputFormat returns the output module format.
@@ -1328,6 +1514,16 @@ const (
 	ImportTypeURL        ImportType = 2
 	ImportTypeText       ImportType = 3
 	ImportTypeBytes      ImportType = 4
+	// ImportTypeNone builds the file, as a bundle of its own in its environment,
+	// but the importer never loads it, and no linker is asked about it. E.g. to
+	// include a browser module's server functions in the server's build.
+	ImportTypeNone ImportType = 5
+	// ImportTypeAssets is the files that load the module in a page, for a server
+	// to render tags for: an object with scripts, preloads and styles, each a list
+	// of objects with the file's url. The importer never loads the module. In the
+	// importer's own environment, make the dependency BundleBehaviorIsolated so the
+	// module gets a bundle group of its own.
+	ImportTypeAssets ImportType = 6
 )
 
 // AssetFlags is a bitfield of asset state flags.
@@ -1395,6 +1591,14 @@ type DependencyOptions struct {
 	Flags          DependencyFlags
 	Conditions     ExportsConditions
 	ImportType     ImportType
+	// CustomConditions are package exports conditions without an
+	// ExportsConditions flag to resolve the dependency with, e.g. a framework's.
+	CustomConditions []string
+	// Environment is the environment the dependency is resolved and built in, as
+	// with the `with {env: '...'}` import attribute, or nil for the asset's. With
+	// ImportTypeNone, this includes code in another environment's build without the
+	// asset loading it. Set it with [Ptr].
+	Environment *Environment
 }
 
 // Environment represents the target execution environment.
@@ -1408,8 +1612,15 @@ const (
 	EnvironmentNode             Environment = 4
 	EnvironmentElectronMain     Environment = 5
 	EnvironmentElectronRenderer Environment = 6
-	EnvironmentReactClient      Environment = 7
-	EnvironmentReactServer      Environment = 8
+	// Deprecated: reserved, and never returned. Use EnvironmentBrowser.
+	EnvironmentReactClient Environment = 7
+	// Deprecated: reserved, and never returned. Use the server's runtime, e.g. EnvironmentNode, with
+	// the react-server condition.
+	EnvironmentReactServer Environment = 8
+	EnvironmentBun         Environment = 9
+	EnvironmentDeno        Environment = 10
+	// EnvironmentWorkerd is Cloudflare Workers.
+	EnvironmentWorkerd Environment = 11
 )
 
 // OutputFormat represents the output module format.
@@ -1705,6 +1916,31 @@ func (o *Options) Mode() BuildMode {
 	return BuildMode(takeBufferString(&buf))
 }
 
+// DistDir returns the absolute path of the build's dist directory, which an
+// entry's target defaults to, and false when it wasn't given one. Targets then
+// default to dist in the project root.
+func (o *Options) DistDir() (string, bool) {
+	var buf C.Buffer
+	C.parcel_options_get_dist_dir(&buf, o.ptr)
+	if buf.data == nil {
+		return "", false
+	}
+	return takeBufferString(&buf), true
+}
+
+// PublicURL returns the build's public URL, which an entry's target defaults to.
+func (o *Options) PublicURL() string {
+	var buf C.Buffer
+	C.parcel_options_get_public_url(&buf, o.ptr)
+	return takeBufferString(&buf)
+}
+
+// ShouldOptimize reports whether the build optimizes its output, which an entry's
+// target defaults to.
+func (o *Options) ShouldOptimize() bool {
+	return bool(C.parcel_options_get_should_optimize(o.ptr))
+}
+
 // HMR reports whether hot module replacement is enabled for the build.
 func (o *Options) HMR() bool {
 	return bool(C.parcel_options_get_hmr(o.ptr))
@@ -1763,8 +1999,10 @@ const (
 //
 // Read files through this rather than the os package: Parcel records the path,
 // so a change to the file re-runs the transform that read it, and a file that was
-// missing re-runs it when created. Only available while transforming or
-// resolving. A missing file returns an error matching [fs.ErrNotExist].
+// missing re-runs it when created. Reads by namers, optimizers and linkers re-run
+// those for every bundle. Not available to reporters, or while reading or
+// packaging custom content. A missing file returns an error matching
+// [fs.ErrNotExist].
 func (o *Options) ReadFile(path string) ([]byte, error) {
 	var buf C.Buffer
 	status := C.parcel_fs_read_file(&buf, o.ptr, stringPtr(path), C.uintptr_t(len(path)))
@@ -1779,6 +2017,31 @@ func (o *Options) ReadFile(path string) ([]byte, error) {
 // when created, an existing one when deleted.
 func (o *Options) FileKind(path string) FileKind {
 	return FileKind(C.parcel_fs_get_kind(o.ptr, stringPtr(path), C.uintptr_t(len(path))))
+}
+
+// Glob returns the paths matching the absolute glob pattern, such as
+// /app/routes/**/*.{js,jsx}, sorted within each directory.
+//
+// Tracked for the pattern rather than each path: a new file matching it re-runs
+// the call that globbed, as does deleting a match. Available where
+// [Options.ReadFile] is. Returns an error matching [errors.ErrUnsupported] when
+// Parcel is too old to provide it.
+func (o *Options) Glob(pattern string) ([]string, error) {
+	// Checked, since the call would otherwise look like one that matched nothing.
+	if !C.parcel_api_has_fs_glob() {
+		return nil, fmt.Errorf("this version of Parcel does not support globbing: %w", errors.ErrUnsupported)
+	}
+	var buf C.Buffer
+	status := C.parcel_fs_glob(&buf, o.ptr, stringPtr(pattern), C.uintptr_t(len(pattern)))
+	if err := ioError(status, &buf, pattern); err != nil {
+		return nil, err
+	}
+	// Each path is followed by a NUL byte.
+	matches := strings.TrimSuffix(takeBufferString(&buf), "\x00")
+	if matches == "" {
+		return nil, nil
+	}
+	return strings.Split(matches, "\x00"), nil
 }
 
 // Canonicalize returns the absolute path with every symlink resolved.

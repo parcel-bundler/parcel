@@ -1,0 +1,1 @@
+{"extends": "@parcel/config-default", "resolvers": ["./resolver.mjs", "..."], "transformers": {"math.js": ["./transformer.mjs", "..."]}}

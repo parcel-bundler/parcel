@@ -20,12 +20,36 @@ func (*panickingPlugin) Resolve(*Dependency, string, string, *Options) (ResolveR
 	panic(errors.New("resolve panic"))
 }
 
+func (*panickingPlugin) Load(*Asset, *Options) error {
+	panic("load panic")
+}
+
 func (*panickingPlugin) Name(*BundleGraph, *Bundle, *Options) (string, error) {
 	panic("name panic")
 }
 
 func (*panickingPlugin) Optimize(*BundleGraph, *Bundle, []byte, string, *Options) (OptimizeResult, error) {
 	panic("optimize panic")
+}
+
+func (*panickingPlugin) ResolveEntry(string, *Options) ([]EntryOptions, error) {
+	panic("resolve entry panic")
+}
+
+func (*panickingPlugin) GenerateOutputs([]BuiltEntry, *BundleGraph, *Options) ([]OutputFile, error) {
+	panic("generate outputs panic")
+}
+
+func (*panickingPlugin) Link(*BundleGraph, *LinkDependency, *Options) (*GeneratedModule, error) {
+	panic("link panic")
+}
+
+func (*panickingPlugin) Generate(*BundleGraph, *GenerateDependency, *Options) (*GeneratedModule, error) {
+	panic("generate panic")
+}
+
+func (*panickingPlugin) LinkEntry(*BundleGraph, BundleIndex, *Options) (*GeneratedModule, error) {
+	panic("link entry panic")
 }
 
 type panickingContent struct{}
@@ -128,6 +152,9 @@ func TestPluginPanicsDoNotCrossCBoundary(t *testing.T) {
 
 	parcel_plugin_transform(0, 0, state, nil)
 	parcel_plugin_resolve(0, nil, 0, nil, 0, 0, nil, state, nil)
+	args, free := loadArgs()
+	defer free()
+	parcel_plugin_load(args, state, nil)
 	parcel_plugin_name(0, 0, 0, nil, state, nil)
 	parcel_plugin_optimize(0, 0, nil, 0, nil, 0, 0, nil, state, nil)
 }

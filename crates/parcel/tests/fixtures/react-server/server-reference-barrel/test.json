@@ -1,0 +1,15 @@
+[
+  {
+    "description": "server actions that are re-exported are registered as server references",
+    "input": "index.js",
+    "skipNodeModules": true,
+    "output": [true, true, true, true, "formatted 1"]
+  },
+  {
+    "description": "server actions that are re-exported are registered as server references in optimized builds",
+    "input": "index.js",
+    "options": {"mode": "production", "minify": true},
+    "skipNodeModules": true,
+    "output": [true, true, true, true, "formatted 1"]
+  }
+]

@@ -1,0 +1,10 @@
+{
+  "description": "a linker can't require a module that isn't in any bundle",
+  "options": {"config": ".parcelrc"},
+  "input": "index.js",
+  "diagnostics": [
+    {
+      "message": "A plugin generated a module that requires"
+    }
+  ]
+}

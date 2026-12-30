@@ -1268,6 +1268,38 @@ fn hmr_runtime_reloads_when_entry_is_updated_without_accepting() {
 }
 
 #[test]
+fn hmr_runtime_bubbles_updates_through_skipped_reexports() {
+  // The package has no side effects, so the import of `value` resolves past its index, straight to
+  // `value.js`: the dependency maps to the assets of its symbols rather than to one asset.
+  let mut hmr = HmrRuntimeTest::new(&[
+    (
+      "/project/index.js",
+      "import {value, other} from './lib/index.js';
+output([value, other]);
+if (module.hot) module.hot.accept();",
+    ),
+    ("/project/lib/package.json", r#"{"sideEffects": false}"#),
+    (
+      "/project/lib/index.js",
+      "export {value} from './value.js'; export {other} from './other.js';",
+    ),
+    ("/project/lib/value.js", "export const value = 1;"),
+    ("/project/lib/other.js", "export const other = 'other';"),
+  ]);
+
+  hmr.update(&[("/project/lib/value.js", "export const value = 2;")]);
+
+  assert!(!hmr.reloaded());
+  assert_eq!(
+    hmr.outputs(),
+    vec![
+      serde_json::json!([1, "other"]),
+      serde_json::json!([2, "other"])
+    ]
+  );
+}
+
+#[test]
 fn hmr_runtime_updates_modules_with_multiple_parents() {
   let mut hmr = HmrRuntimeTest::new(&[
     (

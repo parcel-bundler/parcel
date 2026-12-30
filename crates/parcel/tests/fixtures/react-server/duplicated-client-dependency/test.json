@@ -1,0 +1,22 @@
+{
+  "description": "client references use the copy of a shared dependency in their own page's client bundle",
+  "input": "index.jsx",
+  "skipNodeModules": true,
+  "options": {"mode": "production", "contentHash": true},
+  "bundles": [
+    {"assets": ["index.jsx"], "context": "node"},
+    {"assets": [], "context": "node"},
+    {
+      "assets": ["home.jsx"],
+      "context": "node",
+      "contains": ["\"Home\",[\"{{bundleName:home-widget.jsx}}\"]"]
+    },
+    {
+      "assets": ["about.jsx"],
+      "context": "node",
+      "contains": ["\"About\",[\"{{bundleName:about-widget.jsx}}\"]"]
+    },
+    {"assets": ["home-widget.jsx", "shared.js"], "context": "browser"},
+    {"assets": ["about-widget.jsx", "shared.js"], "context": "browser"}
+  ]
+}
