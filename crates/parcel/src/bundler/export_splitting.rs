@@ -7,17 +7,13 @@ use super::reachability::is_sync_dep;
 use indexmap::IndexMap;
 use parcel_core::{
   Asset, AssetFlags, AssetGraph, AssetIndex, AssetNode, AssetType, DependencyFlags,
-  EnvironmentFlags, PathId, SymbolResolution,
+  EnvironmentFlags, SymbolResolution,
 };
 use parcel_js::bundling::{Part, declaration_graph, module_parts};
 
 use super::{BitMatrix, BitRow, BundleRoots, Reachability};
 
-pub(super) fn reachability(
-  graph: &mut AssetGraph,
-  bundle_roots: &BundleRoots,
-  project_root: PathId,
-) -> Reachability {
+pub(super) fn reachability(graph: &mut AssetGraph, bundle_roots: &BundleRoots) -> Reachability {
   let mut requests = HashMap::new();
   for (i, asset) in graph.assets.iter().enumerate() {
     let index = AssetIndex::from_index(i);
@@ -136,9 +132,6 @@ pub(super) fn reachability(
       }
     }
   }
-  let mut ids = parcel_core::AssetIds::default();
-  ids.assign_short(assets.iter().map(|a| a.id_u64(&project_root)).collect());
-  graph.asset_ids = std::borrow::Cow::Owned(ids);
   reach
 }
 

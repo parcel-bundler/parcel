@@ -205,7 +205,7 @@ impl Bundler for DefaultBundler {
     // partition (a valid finer partition after roots disappear) and reuse all
     // topology and solver allocations across rounds.
     let reachability = if options.mode == BuildMode::Production && bundle_roots.len() > 1 {
-      export_splitting::reachability(&mut asset_graph, &bundle_roots, options.project_root)
+      export_splitting::reachability(&mut asset_graph, &bundle_roots)
     } else {
       Reachability::from_bundle_roots(&asset_graph, &bundle_roots)
     };
