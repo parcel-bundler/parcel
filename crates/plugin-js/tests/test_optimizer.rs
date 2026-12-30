@@ -59,6 +59,7 @@ fn run(
     bundle_behavior: BundleBehavior::None,
     flags: AssetFlags::empty(),
     unique_key: None,
+    tags: Default::default(),
     dependencies: vec![],
     symbols: Default::default(),
   }];
@@ -92,7 +93,7 @@ fn run(
     HashMap::new(),
     PathId::new(test_utils::path("/").as_path()),
   );
-  let plugin = JsPlugin::new(plugin_path, "test-plugin", config);
+  let plugin = JsPlugin::new(plugin_path, "test-plugin", "test-plugin", config);
   let options = ParcelOptions {
     input_fs: fs,
     mode: parcel_core::BuildMode::Production,

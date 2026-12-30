@@ -1,4 +1,4 @@
-/* global parcelRequireName, modules, localModules, mainEntry, entries, awaitedBundles, externals, manifest, distDir, publicUrl, bundleUrl */
+/* global parcelRequireName, modules, localModules, mainEntry, entries, awaitedBundles, externals, manifest, distDir, publicUrl, commonjsModule */
 
 var require = createRequire(modules, localModules, externals, manifest);
 function createRequire(modules, localModules, externals, manifest) {
@@ -39,9 +39,9 @@ function createRequire(modules, localModules, externals, manifest) {
 
   // Do not use `require` to prevent Webpack from trying to bundle this call
   var nodeRequire =
-    typeof module !== 'undefined' &&
-    typeof module.require === 'function' &&
-    module.require.bind(module);
+    commonjsModule &&
+    typeof commonjsModule.require === 'function' &&
+    commonjsModule.require.bind(commonjsModule);
 
   function require(name, jumped) {
     // Modules numbered within this bundle are only required by its own modules.
@@ -137,10 +137,8 @@ function createRequire(modules, localModules, externals, manifest) {
   }
 
   function parcelResolve(bundleId) {
-    var name = importMap[bundleId] || bundleId;
-    // In Node, bundles are referenced by their file URLs. Bundle ids are dist-root-relative, and
-    // `distDir` is the path from this bundle's directory back to that root.
-    return bundleUrl ? new URL(distDir + name, bundleUrl).href : publicUrl + name;
+    // Bundle ids are dist-root-relative, and so is the public URL.
+    return publicUrl + (importMap[bundleId] || bundleId);
   }
 
   // Pending and completed stylesheet loads by URL, shared by every bundle on the page so concurrent
@@ -237,8 +235,8 @@ function runEntries() {
     var mainExports = require(mainEntry);
 
     // CommonJS
-    if (typeof exports === 'object' && typeof module !== 'undefined') {
-      module.exports = mainExports;
+    if (commonjsModule) {
+      commonjsModule.exports = mainExports;
 
       // RequireJS
     } else if (typeof define === 'function' && define.amd) {

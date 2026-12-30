@@ -1,14 +1,15 @@
 //! Read-only bundle graph accessors and dependency resolution results.
 
 use parcel_core::{
-  Asset as CoreAsset, AssetIndex as CoreAssetIndex,
+  Asset as CoreAsset, AssetIndex as CoreAssetIndex, AssetTag,
   BundleGraphDependencyResolution as CoreBundleGraphDependencyResolution, ResolvedDependencies,
 };
 
 use crate::{
-  AssetIndex, AssetRef, Bundle, BundleGraph, BundleIndex, PARCEL_INVALID_ASSET_INDEX,
+  AssetIndex, AssetRef, Buffer, Bundle, BundleGraph, BundleIndex, PARCEL_INVALID_ASSET_INDEX,
   PARCEL_INVALID_BUNDLE_INDEX,
   extensible::{Extensible, write_extensible},
+  write_buffer,
 };
 
 #[repr(u8)]
@@ -23,6 +24,8 @@ pub enum BundleGraphResolutionType {
   PARCEL_BUNDLE_GRAPH_RESOLUTION_ASSET = 5,
   PARCEL_BUNDLE_GRAPH_RESOLUTION_BUNDLE = 6,
   PARCEL_BUNDLE_GRAPH_RESOLUTION_INTERNALIZED = 7,
+  /// A module its resolver generates (`parcel_plugin_generate()`). There's no asset.
+  PARCEL_BUNDLE_GRAPH_RESOLUTION_GENERATED = 8,
 }
 
 /// The resolution of a dependency in the bundle graph, written by
@@ -119,6 +122,26 @@ pub extern "C" fn parcel_bundle_graph_get_asset(
     .map_or(0, |asset| asset as *const CoreAsset as AssetRef)
 }
 
+/// Writes the indices of bundled assets with `*tag` into `buf` as little-endian `uint32_t`s,
+/// once each in asset index order. Returns false for invalid arguments.
+pub extern "C" fn parcel_bundle_graph_get_assets_with_tag(
+  buf: *mut Buffer,
+  bundle_graph: BundleGraph,
+  tag: *const [u8; 16],
+) -> bool {
+  if buf.is_null() || bundle_graph == 0 || tag.is_null() {
+    return false;
+  }
+  let bundle_graph: &parcel_core::BundleGraph =
+    unsafe { &*(bundle_graph as *const parcel_core::BundleGraph) };
+  let indices = bundle_graph
+    .assets_with_tag(AssetTag(unsafe { *tag }))
+    .flat_map(|index| index.0.to_le_bytes())
+    .collect();
+  unsafe { write_buffer(buf, indices, false) };
+  true
+}
+
 /// Returns the number of bundles in the graph.
 pub extern "C" fn parcel_bundle_graph_get_bundle_count(bundle_graph: BundleGraph) -> usize {
   if bundle_graph == 0 {
@@ -192,6 +215,9 @@ fn dependency_resolution(
     CoreBundleGraphDependencyResolution::Excluded => {
       result.resolution_type = BundleGraphResolutionType::PARCEL_BUNDLE_GRAPH_RESOLUTION_EXCLUDED;
     }
+    CoreBundleGraphDependencyResolution::Generated => {
+      result.resolution_type = BundleGraphResolutionType::PARCEL_BUNDLE_GRAPH_RESOLUTION_GENERATED;
+    }
     CoreBundleGraphDependencyResolution::Asset(asset) => {
       result.resolution_type = BundleGraphResolutionType::PARCEL_BUNDLE_GRAPH_RESOLUTION_ASSET;
       result.asset = asset.0;
@@ -253,5 +279,113 @@ pub extern "C" fn parcel_bundle_graph_get_next_resolved_dependency(
     return false;
   }
   unsafe { cursor.write(iter.cursor()) };
+  true
+}
+
+/// Writes the names of `asset`'s exports that something in the graph uses into `buf`, including
+/// those it re-exports from other assets: for each, a `uint32_t` byte length in little-endian byte
+/// order, then the name in UTF-8.
+///
+/// Returns false, writing nothing, for invalid handles or indices.
+pub extern "C" fn parcel_bundle_graph_get_used_exports(
+  buf: *mut Buffer,
+  bundle_graph: BundleGraph,
+  asset: AssetIndex,
+) -> bool {
+  if buf.is_null() || bundle_graph == 0 {
+    return false;
+  }
+  let bundle_graph: &parcel_core::BundleGraph =
+    unsafe { &*(bundle_graph as *const parcel_core::BundleGraph) };
+  let asset_graph = &bundle_graph.asset_graph;
+  let Some(environment) = asset_graph
+    .assets
+    .get(asset as usize)
+    .map(|asset| asset.target.environment)
+  else {
+    return false;
+  };
+  let mut names = Vec::new();
+  for (name, resolution) in asset_graph.get_exports(CoreAssetIndex(asset), environment) {
+    if resolution.is_used(asset_graph) {
+      let name = name.as_str().as_bytes();
+      names.extend_from_slice(&(name.len() as u32).to_le_bytes());
+      names.extend_from_slice(name);
+    }
+  }
+  unsafe { write_buffer(buf, names, false) };
+  true
+}
+
+/// Writes the symbols that the dependency at `dependency_index` of `asset` requests into `buf`, and
+/// the assets that provide them. For each: the name `asset` requests it by, as a `uint32_t` byte
+/// length and UTF-8, then the `uint32_t` index of the asset that provides it, and its name there. If
+/// nothing in the graph provides it, these are `PARCEL_INVALID_ASSET_INDEX` and empty. Integers are
+/// in little-endian byte order.
+///
+/// Symbols come from the asset that declares them, which may be one the dependency's own target
+/// re-exports. There are none if the dependency is only imported for its side effects. If `asset` needs
+/// the whole module, these are all of its used exports, or a single `*` if its exports aren't known,
+/// as for CommonJS modules.
+///
+/// Returns false, writing nothing, for invalid handles or indices.
+pub extern "C" fn parcel_bundle_graph_get_dependency_symbols(
+  buf: *mut Buffer,
+  bundle_graph: BundleGraph,
+  asset: AssetIndex,
+  dependency_index: usize,
+) -> bool {
+  if buf.is_null() || bundle_graph == 0 {
+    return false;
+  }
+  let bundle_graph: &parcel_core::BundleGraph =
+    unsafe { &*(bundle_graph as *const parcel_core::BundleGraph) };
+  let asset_graph = &bundle_graph.asset_graph;
+  if (asset_graph.assets.get(asset as usize))
+    .is_none_or(|asset| dependency_index >= asset.dependencies.len())
+  {
+    return false;
+  }
+  let mut bytes = Vec::new();
+  let write_name = |bytes: &mut Vec<u8>, name: &str| {
+    bytes.extend_from_slice(&(name.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(name.as_bytes());
+  };
+  for (name, resolved) in asset_graph.dependency_symbols(CoreAssetIndex(asset), dependency_index) {
+    write_name(&mut bytes, name.as_str());
+    let index = (resolved.as_ref()).map_or(PARCEL_INVALID_ASSET_INDEX, |(asset, _)| asset.0);
+    bytes.extend_from_slice(&index.to_le_bytes());
+    write_name(
+      &mut bytes,
+      resolved.as_ref().map_or("", |(_, name)| name.as_str()),
+    );
+  }
+  unsafe { write_buffer(buf, bytes, false) };
+  true
+}
+
+/// Writes the indices of the bundles that loading the bundle at index `bundle` loads into `buf`, as
+/// `uint64_t`s in little-endian byte order: `bundle` itself first, then the bundles it references,
+/// transitively, in pre-order. Siblings keep their reference order, which is cascade order for CSS.
+///
+/// Returns false, writing nothing, for invalid handles or indices.
+pub extern "C" fn parcel_bundle_graph_get_referenced_bundles(
+  buf: *mut Buffer,
+  bundle_graph: BundleGraph,
+  bundle: BundleIndex,
+) -> bool {
+  if buf.is_null() || bundle_graph == 0 {
+    return false;
+  }
+  let bundle_graph: &parcel_core::BundleGraph =
+    unsafe { &*(bundle_graph as *const parcel_core::BundleGraph) };
+  if bundle >= bundle_graph.bundles.len() {
+    return false;
+  }
+  let indices = bundle_graph
+    .referenced_bundles(bundle)
+    .flat_map(|index| (index as u64).to_le_bytes())
+    .collect();
+  unsafe { write_buffer(buf, indices, false) };
   true
 }

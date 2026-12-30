@@ -3,10 +3,10 @@
   "input": "entry.jsx",
   "skipNodeModules": true,
   "bundles": [
-    {"assets": ["entry.jsx"], "context": "react-server", "contains": ["createResourcesProxy", "stylesheetResource"]},
-    {"assets": ["index.jsx"], "context": "react-server"},
-    {"assets": ["client.jsx"], "context": "react-client"},
-    {"assets": ["client.css", "server.css"], "type": "css", "context": "react-client"},
+    {"assets": ["entry.jsx"], "context": "node", "contains": ["createResourcesProxy", "stylesheetResource"]},
+    {"assets": ["index.jsx"], "context": "node"},
+    {"assets": ["client.jsx"], "context": "browser"},
+    {"assets": ["client.css", "server.css"], "type": "css", "context": "browser"},
     {"assets": []}
   ]
 }

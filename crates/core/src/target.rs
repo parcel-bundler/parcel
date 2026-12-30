@@ -1,17 +1,18 @@
 use std::{collections::BTreeMap, hash::Hash, num::NonZeroU16, str::FromStr, sync::Arc};
 
-use crate::{AssetType, Diagnostic, PathId, SourceUrl, impl_bitflags_serde};
+use crate::{
+  Conditions, Defines, Diagnostic, ExportsCondition, PathId, SourceUrl, impl_bitflags_serde,
+};
 use bitflags::bitflags;
 use browserslist::Distrib;
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
 pub struct Target {
   pub environment: Environment,
-  /// The server target that originated this React client environment. This allows modules with a
-  /// "use server" directive to restore the exact server target rather than reconstructing one.
-  pub rsc_server_target: Option<Arc<Target>>,
+  /// Targets available for environment switches. Static resources and their dependencies
+  /// are independent of the entry that requested them.
+  pub entry_targets: Option<Arc<EntryTargets>>,
   pub output_format: OutputFormat,
   pub source_type: SourceType,
   pub flags: EnvironmentFlags,
@@ -20,11 +21,15 @@ pub struct Target {
   pub engines: Engines,
   pub dist_dir: PathId,
   pub public_url: String,
+  /// The expressions defined for the target's code.
+  pub defines: Arc<Defines>,
+  /// Conditions to resolve packages' `exports` with, besides those of the environment,
+  /// e.g. `react-server`.
+  pub conditions: Conditions,
   /// The accumulated style loading condition from the `@import` chain that
   /// loads a stylesheet. Each conditional variant of a stylesheet becomes a
   /// separate asset, transformed and bundled independently; the packager wraps
   /// a variant's rules in the corresponding nested at-rules.
-  #[serde(default)]
   pub style_condition: Option<Arc<StyleCondition>>,
 }
 
@@ -33,8 +38,7 @@ pub struct Target {
 /// compare equal. Combination happens by nesting at-rules when packaging, so
 /// no condition algebra is needed: nested `@media` and `@supports` are
 /// conjunctions, and nested `@layer` blocks concatenate layer paths.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
 pub struct StyleCondition {
   /// `layer(...)` values in nesting order, outermost first.
   pub layers: Vec<StyleLayer>,
@@ -44,7 +48,7 @@ pub struct StyleCondition {
   pub supports: Vec<Box<str>>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum StyleLayer {
   /// A named layer path such as `theme.spacing`.
   Named(Box<str>),
@@ -53,28 +57,216 @@ pub enum StyleLayer {
   Anonymous(Box<str>),
 }
 
-impl Hash for Target {
-  fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-    self.environment.hash(state);
-    if let Some(target) = &self.rsc_server_target {
-      target.hash(state);
+/// The configured target of one environment of an entry, which [`Target`]s are built from.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
+pub struct TargetConfig {
+  pub environment: Environment,
+  pub output_format: OutputFormat,
+  pub source_type: SourceType,
+  pub flags: EnvironmentFlags,
+  pub source_map: Option<TargetSourceMapOptions>,
+  pub include_node_modules: IncludeNodeModules,
+  pub engines: Engines,
+  pub dist_dir: PathId,
+  pub public_url: String,
+  pub defines: Arc<Defines>,
+  pub conditions: Conditions,
+}
+
+impl TargetConfig {
+  /// The target of code in `environment` switched to from code with this target, when it isn't
+  /// configured: see [`Target::with_environment`].
+  pub fn derive(&self, environment: Environment) -> TargetConfig {
+    let mut target = self.clone();
+    target.environment = environment;
+    target.source_type = SourceType::Module;
+    // Only the environment it's set for runs on the server too, not e.g. the workers it starts.
+    target.flags.remove(EnvironmentFlags::ISOMORPHIC);
+    // The conditions are those of server code, or of browser code: code switched from one to the
+    // other has none.
+    if environment.is_browser() != self.environment.is_browser() {
+      target.conditions = Conditions::default();
     }
+    if environment.is_browser() {
+      target.output_format = OutputFormat::Esmodule;
+      if !self.environment.is_browser() && !self.flags.contains(EnvironmentFlags::IS_LIBRARY) {
+        target.include_node_modules = IncludeNodeModules::Bool(true);
+      }
+    } else if target.output_format == OutputFormat::Global {
+      target.output_format = OutputFormat::Esmodule;
+    }
+    target
+  }
+
+  /// See [`Target::is_react_server`].
+  pub(crate) fn is_react_server(&self) -> bool {
+    is_react_server(self.environment, &self.conditions)
+  }
+
+  /// Whether `target` is this configuration's target, apart from its group and style condition.
+  fn matches(&self, target: &Target) -> bool {
+    self.environment == target.environment
+      && self.output_format == target.output_format
+      && self.source_type == target.source_type
+      && self.flags == target.flags
+      && self.source_map == target.source_map
+      && self.include_node_modules == target.include_node_modules
+      && self.engines == target.engines
+      && self.dist_dir == target.dist_dir
+      && self.public_url == target.public_url
+      && self.defines == target.defines
+      && self.conditions == target.conditions
+  }
+
+  /// Hashes the same as [`Target::stable_hash`] does its target, without the group.
+  fn stable_hash<H: std::hash::Hasher>(&self, project_root: &PathId, state: &mut H) {
+    self.environment.hash(state);
     self.output_format.hash(state);
     self.source_type.hash(state);
     self.flags.hash(state);
     self.source_map.hash(state);
     self.include_node_modules.hash(state);
-    self.engines.hash(state);
-    self.dist_dir.hash(state);
+    // Only those for its own environment, which are all that change its output: the others are for
+    // code switched to other environments, whose targets hash them.
+    self
+      .engines
+      .clone()
+      .for_context(self.environment)
+      .hash(state);
+    SourceUrl::from_directory_path(&self.dist_dir).stable_hash(project_root, state);
     self.public_url.hash(state);
-    // Only hashed when present so unconditioned targets keep their identity.
-    if let Some(condition) = &self.style_condition {
-      condition.hash(state);
+    self.defines.stable_hash(state);
+    stable_hash_conditions(&self.conditions, state);
+  }
+}
+
+/// The targets an entry resolver configured for an entry: the entry's own first, then any for the
+/// environments its code switches to. Targets for other environments derive from the entry's.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct EntryTargets {
+  targets: smallvec::SmallVec<[TargetConfig; 1]>,
+}
+
+/// An entry with the default target.
+impl Default for EntryTargets {
+  fn default() -> Self {
+    EntryTargets {
+      targets: smallvec::smallvec![TargetConfig::default()],
+    }
+  }
+}
+
+impl EntryTargets {
+  /// The targets of an entry with the target `entry`, and `others` for other environments. Only
+  /// the first configuration for each environment is kept, and they're ordered by environment, so
+  /// entries that configure the same targets in any order have equal ones.
+  pub fn new(entry: TargetConfig, others: impl IntoIterator<Item = TargetConfig>) -> Arc<Self> {
+    let mut targets: smallvec::SmallVec<[TargetConfig; 1]> = smallvec::smallvec![entry];
+    for other in others {
+      if !targets.iter().any(|t| t.environment == other.environment) {
+        targets.push(other);
+      }
+    }
+    targets[1..].sort_by_key(|t| t.environment);
+    Arc::new(EntryTargets { targets })
+  }
+
+  /// The entry's own target's configuration.
+  pub fn entry(&self) -> &TargetConfig {
+    &self.targets[0]
+  }
+
+  /// The configuration for `environment`, if the entry resolver gave one.
+  pub fn get(&self, environment: Environment) -> Option<&TargetConfig> {
+    self.targets.iter().find(|t| t.environment == environment)
+  }
+
+  /// The configuration of the group's server environment, if it has one: the entry's own first.
+  fn server(&self) -> Option<&TargetConfig> {
+    self.targets.iter().find(|t| t.environment.is_server())
+  }
+
+  /// The configuration of the group's React server environment, if it has one.
+  /// TODO(rsc): Remove
+  fn react_server(&self) -> Option<&TargetConfig> {
+    self.targets.iter().find(|t| t.is_react_server())
+  }
+
+  /// The entry's target.
+  pub fn entry_target(self: &Arc<Self>) -> Target {
+    self.build(self.entry())
+  }
+
+  /// The target of code in `environment`: the one configured for it, or else one derived from the
+  /// entry's (see [`Target::with_environment`]).
+  pub fn target(self: &Arc<Self>, environment: Environment) -> Target {
+    match self.get(environment) {
+      Some(config) => self.build(config),
+      None => self.build(&self.entry().derive(environment)),
+    }
+  }
+
+  fn build(self: &Arc<Self>, config: &TargetConfig) -> Target {
+    Target {
+      environment: config.environment,
+      entry_targets: Some(self.clone()),
+      output_format: config.output_format,
+      source_type: config.source_type,
+      flags: config.flags,
+      source_map: config.source_map.clone(),
+      include_node_modules: config.include_node_modules.clone(),
+      engines: config.engines.clone(),
+      dist_dir: config.dist_dir,
+      public_url: config.public_url.clone(),
+      defines: config.defines.clone(),
+      conditions: config.conditions.clone(),
+      style_condition: None,
+    }
+  }
+
+  /// Whether the group is just `target`'s own configuration, so it adds nothing to the target.
+  fn is_only(&self, target: &Target) -> bool {
+    self.targets.len() == 1 && self.entry().matches(target)
+  }
+
+  fn stable_hash<H: std::hash::Hasher>(&self, project_root: &PathId, state: &mut H) {
+    for target in &self.targets {
+      target.stable_hash(project_root, state);
     }
   }
 }
 
 impl Target {
+  /// A standalone target has no configured environments to switch to. Derive them
+  /// from its own settings if a descendant explicitly requests one.
+  pub(crate) fn as_entry_targets(&self) -> Arc<EntryTargets> {
+    EntryTargets::new(
+      TargetConfig {
+        environment: self.environment,
+        output_format: self.output_format,
+        source_type: self.source_type,
+        flags: self.flags,
+        source_map: self.source_map.clone(),
+        include_node_modules: self.include_node_modules.clone(),
+        engines: self.engines.clone(),
+        dist_dir: self.dist_dir,
+        public_url: self.public_url.clone(),
+        defines: self.defines.clone(),
+        conditions: self.conditions.clone(),
+      },
+      [],
+    )
+  }
+
+  /// The public URL, ending with a slash, to append paths in the dist dir to: `/` when it's empty.
+  pub fn base_url(&self) -> String {
+    let mut url = self.public_url.clone();
+    if !url.ends_with('/') {
+      url.push('/');
+    }
+    url
+  }
+
   /// Whether the public URL is relative to the page, e.g. `./`, rather than empty (the root), a
   /// path, or an absolute URL.
   pub fn has_relative_public_url(&self) -> bool {
@@ -87,68 +279,189 @@ impl Target {
     self.flags.contains(EnvironmentFlags::SHOULD_SCOPE_HOIST)
   }
 
-  /// The target of an asset of the given type, imported with the given target.
-  ///
-  /// The output format and environment only apply to JavaScript-based languages, and style
-  /// conditions only apply to stylesheets. Other asset types are normalized to the environment
-  /// of the document that loads them, so that they aren't duplicated, and so that they and their
-  /// dependencies are built for a browser even when imported from server code.
-  pub fn normalize(target: &Arc<Target>, ty: &AssetType) -> Arc<Target> {
-    let normalize_js = *ty != AssetType::Js
-      && (matches!(
-        target.output_format,
-        OutputFormat::Esmodule | OutputFormat::Commonjs
-      ) || target.environment.document_environment() != target.environment);
-    let strip_condition = *ty != AssetType::Css && target.style_condition.is_some();
-    if !normalize_js && !strip_condition {
-      return target.clone();
-    }
-    let mut normalized = (**target).clone();
-    if normalize_js {
-      normalized.environment = target.environment.document_environment();
-      normalized.output_format = OutputFormat::Global;
-      normalized.flags = target
+  /// Documents and static resources use the entry's document environment, regardless of
+  /// the importing script's environment or module format. Keep the entry's other targets
+  /// so scripts in a document can switch environments.
+  pub fn for_document(self: &Arc<Self>) -> Arc<Target> {
+    let mut target = self.with_environment(self.environment.document_environment());
+    if target.output_format == OutputFormat::Global
+      && target.source_type == SourceType::Module
+      && !target
         .flags
-        .difference(EnvironmentFlags::MODULE_TYPE_EXTENSION);
-      // Code in a React client environment remembers the server target it came from, so modules
-      // with a "use server" directive (e.g. in an HTML page's scripts) can restore it. This also
-      // gives assets imported from server components the same target as from client components.
-      if target.environment == Environment::ReactServer {
-        normalized.rsc_server_target = Some(target.clone());
-      }
-      normalized.include_node_modules = target.client_include_node_modules();
+        .contains(EnvironmentFlags::MODULE_TYPE_EXTENSION)
+    {
+      return target;
     }
-    if strip_condition {
-      normalized.style_condition = None;
-    }
-    Arc::new(normalized)
+
+    let document = Arc::make_mut(&mut target);
+    document.output_format = OutputFormat::Global;
+    document.source_type = SourceType::Module;
+    document
+      .flags
+      .remove(EnvironmentFlags::MODULE_TYPE_EXTENSION);
+    target
   }
 
-  /// Which node_modules to bundle for client code loaded from code with this target. Browsers
-  /// cannot load bare specifiers, so apps bundle all of a client's node_modules even when the
-  /// server code that loads it does not. Libraries keep their externals for the consumer's
-  /// bundler to resolve.
-  pub fn client_include_node_modules(&self) -> IncludeNodeModules {
-    if self.environment.is_browser() || self.flags.contains(EnvironmentFlags::IS_LIBRARY) {
-      self.include_node_modules.clone()
-    } else {
-      IncludeNodeModules::Bool(true)
+  /// Static resources use the document's settings without inheriting its entry group.
+  /// Do this before collecting dependencies so the entire stylesheet, including its
+  /// imports and URLs, can be shared by entries such as a library's main and module.
+  pub fn for_static(self: &Arc<Self>) -> Arc<Target> {
+    let mut target = self.for_document();
+    if target.entry_targets.is_some() {
+      let resource = Arc::make_mut(&mut target);
+      resource.entry_targets = None;
+      resource.flags.remove(EnvironmentFlags::ISOMORPHIC);
+      resource.engines = resource.engines.clone().for_context(resource.environment);
+      // Defines only replace expressions in code.
+      resource.defines = Defines::empty();
     }
+    target
+  }
+
+  /// Whether an entry's bundle exports the entry's exports, so code outside the build can import
+  /// them: for libraries, and ES modules that don't run in browsers, such as a server whose platform
+  /// imports its request handler (`export default {fetch}`). Browser bundles that no page Parcel
+  /// built loads export their entry's exports too (see the JS packager).
+  pub fn exports_entry(&self) -> bool {
+    self.flags.contains(EnvironmentFlags::IS_LIBRARY)
+      || (self.output_format == OutputFormat::Esmodule && !self.environment.is_browser())
+  }
+
+  /// The target of code in `environment`, imported from code with this target, e.g. with
+  /// `import x from './x' with {env: 'browser'}` or a "use client" directive.
+  ///
+  /// It's the target the entry resolver configured for the environment, if any. Otherwise it's
+  /// derived from the entry's target, so it's the same whichever environment the code switches
+  /// from: everything is inherited except what code in the new environment can't use. Browsers
+  /// load ES modules and can't resolve bare specifiers, so browser code is ESM with its
+  /// node_modules bundled (except in libraries, whose consumers' bundlers resolve them). Server
+  /// code is never a classic script.
+  ///
+  /// Workers have targets of their own (see the JS transformer), which this doesn't derive.
+  pub fn with_environment(self: &Arc<Self>, environment: Environment) -> Arc<Target> {
+    if self.environment == environment {
+      return self.clone();
+    }
+    let targets = self
+      .entry_targets
+      .clone()
+      .unwrap_or_else(|| self.as_entry_targets());
+    Arc::new(targets.target(environment))
+  }
+
+  /// The target of code in the environment `name` names, e.g. in `with {env: 'react-client'}`.
+  /// Besides environments' own names, `client` is the browser environment, and `server` is the
+  /// entry's server environment, whichever runtime that is. `react-client` and `react-server` are
+  /// the same for an entry with a React server.
+  pub fn with_named_environment(self: &Arc<Self>, name: &str) -> Result<Arc<Target>, Diagnostic> {
+    match name {
+      "react-server" => self.react_server().ok_or_else(|| Diagnostic {
+        hints: vec![
+          "Add the \"react-server\" condition to the entry's target, e.g. `\"conditions\": \
+           [\"react-server\"]` in package.json"
+            .into(),
+        ],
+        ..Diagnostic::from_message("The entry has no React server environment".into())
+      }),
+      "server" => self.server().ok_or_else(|| Diagnostic {
+        hints: vec![
+          "Set the entry's target's \"context\" to a server environment in package.json, or add one \
+           to its \"environments\""
+            .into(),
+        ],
+        ..Diagnostic::from_message("The entry has no server environment".into())
+      }),
+      "client" | "react-client" => Ok(self.with_environment(Environment::Browser)),
+      _ => Ok(self.with_environment(Environment::try_from(name)?)),
+    }
+  }
+
+  /// The target of the entry's server code, if it has any.
+  pub fn server(self: &Arc<Self>) -> Option<Arc<Target>> {
+    if self.environment.is_server() {
+      return Some(self.clone());
+    }
+    let config = self.entry_targets.as_ref()?.server()?;
+    Some(self.with_environment(config.environment))
+  }
+
+  /// The target of the entry's React server code, if it has any.
+  pub fn react_server(self: &Arc<Self>) -> Option<Arc<Target>> {
+    if self.is_react_server() {
+      return Some(self.clone());
+    }
+    let config = self.entry_targets.as_ref()?.react_server()?;
+    Some(self.with_environment(config.environment))
+  }
+
+  /// Whether this is a target for React Server Components: server code, in any runtime, that
+  /// resolves packages with the `react-server` condition.
+  pub fn is_react_server(&self) -> bool {
+    is_react_server(self.environment, &self.conditions)
+  }
+
+  /// Whether this is a target for browser code that the entry's server runs too, to render it: when
+  /// the browser environment is configured as `isomorphic`, which entry resolution also does for an
+  /// entry with a React server. Not for workers and worklets, nor static resources (see
+  /// [`Self::for_static`]), which don't know their entry.
+  pub fn is_isomorphic(&self) -> bool {
+    self.flags.contains(EnvironmentFlags::ISOMORPHIC)
+  }
+
+  /// Whether this is a target for the client code of an app with a React server.
+  pub fn is_react_client(&self) -> bool {
+    self.environment == Environment::Browser
+      && self
+        .entry_targets
+        .as_ref()
+        .is_some_and(|targets| targets.react_server().is_some())
+  }
+
+  /// Whether this is a target for either side of an app that uses React Server Components.
+  pub fn is_react(&self) -> bool {
+    self.is_react_server() || self.is_react_client()
+  }
+
+  /// Whether code built for this target can run in `host`'s runtime, so that code in `host` can
+  /// load and run it directly: if its environment does (see [`Environment::runs_in`]), or it's
+  /// browser code that servers run too (see [`Self::is_isomorphic`]).
+  pub fn runs_in(&self, host: Environment) -> bool {
+    self.environment.runs_in(host) || (Environment::Node.runs_in(host) && self.is_isomorphic())
+  }
+
+  /// Whether code with this target can use `feature`. Only browsers' support is known: elsewhere,
+  /// every feature is assumed to be supported.
+  pub fn supports(&self, feature: EnvironmentFeature) -> bool {
+    !self.environment.is_browser() || self.engines.supports(feature)
   }
 
   pub fn stable_hash<H: std::hash::Hasher>(&self, project_root: &PathId, state: &mut H) {
     self.environment.hash(state);
-    if let Some(target) = &self.rsc_server_target {
-      target.stable_hash(project_root, state);
+    // Not when they're just this target's own, which these fields already hash, so that entries
+    // that don't configure other environments keep their identity.
+    match &self.entry_targets {
+      Some(targets) if !targets.is_only(self) => targets.stable_hash(project_root, state),
+      Some(_) => {}
+      // Distinguish a static resource from a document with a single matching target.
+      // The same SVG can be referenced from both CSS and HTML.
+      None => state.write_u8(0),
     }
     self.output_format.hash(state);
     self.source_type.hash(state);
     self.flags.hash(state);
     self.source_map.hash(state);
     self.include_node_modules.hash(state);
-    self.engines.hash(state);
+    // Only those for its own environment, which are all that change its output: the others are for
+    // code switched to other environments, whose targets hash them.
+    self
+      .engines
+      .clone()
+      .for_context(self.environment)
+      .hash(state);
     SourceUrl::from_directory_path(&self.dist_dir).stable_hash(project_root, state);
     self.public_url.hash(state);
+    self.defines.stable_hash(state);
+    stable_hash_conditions(&self.conditions, state);
     // Only hashed when present so unconditioned targets keep their identity.
     if let Some(condition) = &self.style_condition {
       condition.hash(state);
@@ -578,15 +891,12 @@ impl Engines {
     true
   }
 
+  /// The engines that apply to code in `context`: browsers for browser environments, and the
+  /// Electron or Node version otherwise, as a package.json's `engines` apply to its targets.
   pub fn for_context(self, context: Environment) -> Engines {
     if context.is_browser() {
       Engines {
         browsers: self.browsers,
-        ..Default::default()
-      }
-    } else if context.is_node() {
-      Engines {
-        node: self.node,
         ..Default::default()
       }
     } else if context.is_electron() {
@@ -594,8 +904,13 @@ impl Engines {
         electron: self.electron,
         ..Default::default()
       }
+    } else if context.is_node() {
+      Engines {
+        node: self.node,
+        ..Default::default()
+      }
     } else {
-      Default::default()
+      self
     }
   }
 }
@@ -611,12 +926,17 @@ bitflags! {
     const SHOULD_SCOPE_HOIST = 1 << 2;
     /// Whether to use the .mjs or .cjs extensions.
     const MODULE_TYPE_EXTENSION = 1 << 3;
+    /// Whether browser code also runs on the entry's server, e.g. to render it to HTML (see
+    /// [`Target::is_isomorphic`]).
+    const ISOMORPHIC = 1 << 4;
   }
 }
 
 impl_bitflags_serde!(EnvironmentFlags);
 
-#[derive(PartialEq, Eq, Clone, Copy, Debug, Hash, Default, Serialize, Deserialize)]
+#[derive(
+  PartialEq, Eq, PartialOrd, Ord, Clone, Copy, Debug, Hash, Default, Serialize, Deserialize,
+)]
 #[serde(rename_all = "kebab-case")]
 pub enum Environment {
   #[default]
@@ -627,21 +947,34 @@ pub enum Environment {
   Node,
   ElectronMain,
   ElectronRenderer,
-  ReactClient,
-  ReactServer,
+  Bun,
+  Deno,
+  /// Cloudflare Workers.
+  Workerd,
 }
 
 impl Environment {
+  /// Whether code in this environment runs on Node, or a runtime with Node's built-in modules (and
+  /// globals such as `process`): Bun, Deno, and workerd (with `nodejs_compat`).
   pub fn is_node(&self) -> bool {
     use Environment::*;
-    matches!(self, Node | ElectronMain | ElectronRenderer | ReactServer)
+    matches!(
+      self,
+      Node | ElectronMain | ElectronRenderer | Bun | Deno | Workerd
+    )
+  }
+
+  /// Whether Node's built-in modules must be imported with the `node:` scheme (`node:fs`) rather
+  /// than as bare specifiers (`fs`).
+  pub fn requires_node_scheme(&self) -> bool {
+    matches!(self, Environment::Deno | Environment::Workerd)
   }
 
   pub fn is_browser(&self) -> bool {
     use Environment::*;
     matches!(
       self,
-      Browser | WebWorker | ServiceWorker | Worklet | ElectronRenderer | ReactClient
+      Browser | WebWorker | ServiceWorker | Worklet | ElectronRenderer
     )
   }
 
@@ -657,24 +990,53 @@ impl Environment {
 
   pub fn is_server(&self) -> bool {
     use Environment::*;
-    matches!(self, Node | ReactServer)
+    matches!(self, Node | Bun | Deno | Workerd)
   }
 
   pub fn is_worklet(&self) -> bool {
     matches!(self, Environment::Worklet)
   }
 
+  /// Whether code built for this environment can run in `host`'s runtime, so that code in `host`
+  /// can load and run it directly: server environments run in each other's (they're all Node),
+  /// as do environments for browser windows. See also [`Target::runs_in`].
+  /// Code in other environments runs elsewhere, e.g. browser code imported from a server with
+  /// `with {env: 'browser'}`, or workers, and is only referred to.
+  pub fn runs_in(self, host: Environment) -> bool {
+    use Environment::*;
+    let server = |environment| matches!(environment, Node | ElectronMain | Bun | Deno | Workerd);
+    let window = |environment| matches!(environment, Browser | ElectronRenderer);
+    self == host || (server(self) && server(host)) || (window(self) && window(host))
+  }
+
   /// The environment that a document (e.g. an HTML page) and the scripts it loads run in when
   /// loaded from code in this environment. Pages always render in a browser window: an Electron
-  /// renderer when opened by the main process, and a React client when imported from server
-  /// components. Workers and Node have no windows of their own.
+  /// renderer when opened by the main process. Workers and Node have no windows of their own.
   pub fn document_environment(self) -> Environment {
     use Environment::*;
     match self {
-      ReactServer | ReactClient => ReactClient,
       ElectronMain | ElectronRenderer => ElectronRenderer,
-      Browser | WebWorker | ServiceWorker | Worklet | Node => Browser,
+      Browser | WebWorker | ServiceWorker | Worklet | Node | Bun | Deno | Workerd => Browser,
     }
+  }
+}
+
+/// The name it's configured by, which `Environment::try_from` parses.
+impl std::fmt::Display for Environment {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    use Environment::*;
+    f.write_str(match self {
+      Browser => "browser",
+      WebWorker => "web-worker",
+      ServiceWorker => "service-worker",
+      Worklet => "worklet",
+      Node => "node",
+      ElectronMain => "electron-main",
+      ElectronRenderer => "electron-renderer",
+      Bun => "bun",
+      Deno => "deno",
+      Workerd => "workerd",
+    })
   }
 }
 
@@ -690,8 +1052,9 @@ impl TryFrom<&str> for Environment {
       "node" => Node,
       "electron-main" => ElectronMain,
       "electron-renderer" => ElectronRenderer,
-      "react-client" => ReactClient,
-      "react-server" => ReactServer,
+      "bun" => Bun,
+      "deno" => Deno,
+      "workerd" => Workerd,
       _ => {
         return Err(Diagnostic::from_message(format!(
           "Unsupported environment {}",
@@ -699,6 +1062,37 @@ impl TryFrom<&str> for Environment {
         )));
       }
     })
+  }
+}
+
+/// Parses the environment a target is configured with, and adds the conditions its name implies to
+/// the target's own. `react-server` is shorthand for Node with the `react-server` condition, and
+/// `react-client` for browsers.
+pub fn configured_environment(
+  name: &str,
+  conditions: Option<Conditions>,
+) -> Result<(Environment, Option<Conditions>), Diagnostic> {
+  Ok(match name {
+    "react-server" => {
+      let mut conditions = conditions.unwrap_or_default();
+      conditions.flags |= ExportsCondition::REACT_SERVER;
+      (Environment::Node, Some(conditions))
+    }
+    "react-client" => (Environment::Browser, conditions),
+    _ => (Environment::try_from(name)?, conditions),
+  })
+}
+
+fn is_react_server(environment: Environment, conditions: &Conditions) -> bool {
+  environment.is_server() && conditions.contains(ExportsCondition::REACT_SERVER)
+}
+
+/// Hashes a target's conditions into a stable hash: nothing for none, so that targets that don't
+/// set them keep the ids they had before targets could.
+fn stable_hash_conditions<H: std::hash::Hasher>(conditions: &Conditions, state: &mut H) {
+  if !conditions.is_empty() {
+    conditions.flags.bits().hash(state);
+    conditions.custom().hash(state);
   }
 }
 
@@ -762,5 +1156,232 @@ mod tests {
     let back: Version = serde_json::from_str(&s).unwrap();
     assert_eq!(back.major(), 11);
     assert_eq!(back.minor(), 3);
+  }
+
+  /// An entry's target for `environment`, with `others` configured for other environments.
+  fn entry_target(environment: Environment, others: Vec<TargetConfig>) -> Arc<Target> {
+    let config = TargetConfig {
+      environment,
+      output_format: if environment.is_server() {
+        OutputFormat::Commonjs
+      } else {
+        OutputFormat::Global
+      },
+      include_node_modules: IncludeNodeModules::Bool(false),
+      ..Default::default()
+    };
+    Arc::new(EntryTargets::new(config, others).entry_target())
+  }
+
+  #[test]
+  fn switching_environments_restores_the_entrys_target() {
+    let server = entry_target(Environment::Node, vec![]);
+    let client = server.with_environment(Environment::Browser);
+    assert_eq!(client.output_format, OutputFormat::Esmodule);
+    assert_eq!(client.include_node_modules, IncludeNodeModules::Bool(true));
+    assert!(Arc::ptr_eq(
+      client.entry_targets.as_ref().unwrap(),
+      server.entry_targets.as_ref().unwrap()
+    ));
+    assert_eq!(client.with_environment(Environment::Node), server);
+  }
+
+  #[test]
+  fn switched_targets_derive_from_the_entry() {
+    let server = entry_target(Environment::Node, vec![]);
+    let client = server.with_environment(Environment::Browser);
+    // The same target whether switched to from the server or from client code.
+    let deno = server.with_environment(Environment::Deno);
+    assert_eq!(client.with_environment(Environment::Deno), deno);
+    assert_eq!(deno.output_format, OutputFormat::Commonjs);
+    assert_eq!(deno.include_node_modules, IncludeNodeModules::Bool(false));
+  }
+
+  /// An entry's target for a React server in `environment`.
+  fn react_target(environment: Environment) -> Arc<Target> {
+    let config = TargetConfig {
+      environment,
+      conditions: Conditions::from_names(["react-server"]),
+      output_format: OutputFormat::Esmodule,
+      ..Default::default()
+    };
+    let mut browser = config.derive(Environment::Browser);
+    browser.flags.insert(EnvironmentFlags::ISOMORPHIC);
+    Arc::new(EntryTargets::new(config, vec![browser]).entry_target())
+  }
+
+  #[test]
+  fn react_targets_follow_the_entrys_conditions() {
+    use Environment::*;
+    for environment in [Node, Bun, Deno, Workerd] {
+      let server = react_target(environment);
+      assert!(server.is_react_server() && !server.is_react_client());
+      let client = server.with_named_environment("react-client").unwrap();
+      assert!(client.is_react_client() && !client.is_react_server());
+      assert!(client.is_isomorphic() && !server.is_isomorphic());
+      assert_eq!(client.environment, Browser);
+      assert!(client.conditions.is_empty());
+      // Servers render client code, but not the workers it starts.
+      assert!(client.runs_in(environment) && client.runs_in(Node));
+      assert!(!server.runs_in(Browser));
+      let worker = client.with_environment(WebWorker);
+      assert!(!worker.is_react() && !worker.runs_in(environment));
+      // Client code switches back to the server's own runtime.
+      let back = client.with_named_environment("react-server").unwrap();
+      assert_eq!(back, server);
+      assert_eq!(client.react_server(), Some(server));
+    }
+
+    // Other apps have no React environments, and servers don't run their browser code.
+    let server = entry_target(Node, vec![]);
+    let client = server.with_named_environment("react-client").unwrap();
+    assert!(!server.is_react() && !client.is_react());
+    assert!(!client.runs_in(Node));
+    assert!(server.with_named_environment("react-server").is_err());
+
+    // An entry can configure its React server as another environment.
+    let config = TargetConfig {
+      environment: Node,
+      conditions: Conditions::from_names(["react-server"]),
+      ..Default::default()
+    };
+    let client = entry_target(Browser, vec![config]);
+    assert!(client.is_react_client());
+    assert_eq!(client.react_server().unwrap().environment, Node);
+  }
+
+  #[test]
+  fn isomorphic_browser_code_runs_on_the_server() {
+    use Environment::*;
+    let browser = TargetConfig {
+      environment: Browser,
+      flags: EnvironmentFlags::ISOMORPHIC,
+      ..Default::default()
+    };
+    let server = entry_target(Deno, vec![browser]);
+    let client = server.with_named_environment("client").unwrap();
+    assert!(client.is_isomorphic() && !client.is_react());
+    assert!(client.runs_in(Deno) && client.runs_in(Node));
+    assert_eq!(client.with_named_environment("server").unwrap(), server);
+    // What it starts or loads doesn't.
+    assert!(!client.with_environment(WebWorker).is_isomorphic());
+    assert!(!client.with_environment(ElectronRenderer).is_isomorphic());
+    assert!(!client.for_static().is_isomorphic());
+
+    // The browser environment isn't unless it's configured to be.
+    let client = entry_target(Node, vec![])
+      .with_named_environment("client")
+      .unwrap();
+    assert!(!client.is_isomorphic() && !client.runs_in(Node));
+    let page = entry_target(Browser, vec![]);
+    assert!(page.with_named_environment("server").is_err());
+  }
+
+  #[test]
+  fn configured_targets_replace_derived_ones() {
+    let browser = TargetConfig {
+      environment: Environment::Browser,
+      output_format: OutputFormat::Global,
+      public_url: "/static/".into(),
+      ..Default::default()
+    };
+    let server = entry_target(Environment::Node, vec![browser.clone()]);
+    let client = server.with_environment(Environment::Browser);
+    assert!(browser.matches(&client));
+    assert_eq!(client.with_environment(Environment::Node), server);
+  }
+
+  #[test]
+  fn documents_keep_the_entry_targets() {
+    let server = react_target(Environment::Node);
+    let html = server.for_document();
+    assert!(html.is_react_client());
+    assert_eq!(html.with_environment(Environment::Node), server);
+  }
+
+  #[test]
+  fn static_assets_use_the_configured_document_dist_dir() {
+    let static_dir = PathId::new(std::path::Path::new("/app/static"));
+    let server = entry_target(
+      Environment::Node,
+      vec![TargetConfig {
+        environment: Environment::Browser,
+        dist_dir: static_dir,
+        public_url: "/assets/".into(),
+        ..Default::default()
+      }],
+    );
+    // CSS imported from server code is written with the browser's files.
+    let css = server.for_static();
+    assert_eq!(css.environment, Environment::Browser);
+    assert_eq!(css.dist_dir, static_dir);
+    assert_eq!(css.public_url, "/assets/");
+    assert!(css.entry_targets.is_none());
+    assert_eq!(css.for_static(), css);
+    assert_eq!(
+      server.with_environment(Environment::Browser).for_static(),
+      css
+    );
+    // Without a configured browser target, it stays in the entry's dist dir.
+    let server = entry_target(Environment::Node, vec![]);
+    let css = server.for_static();
+    assert_eq!(css.dist_dir, server.dist_dir);
+  }
+
+  #[test]
+  fn only_documents_keep_the_entry_group() {
+    let root = PathId::new(std::path::Path::new("/"));
+    let hash = |target: &Target| {
+      let mut hasher = std::hash::DefaultHasher::new();
+      target.stable_hash(&root, &mut hasher);
+      std::hash::Hasher::finish(&hasher)
+    };
+    // The document settings agree after dropping the JS output format, but one entry
+    // configures a browser target explicitly and the other derives it.
+    let a = entry_target(Environment::Node, vec![]);
+    let b = entry_target(
+      Environment::Node,
+      vec![TargetConfig {
+        environment: Environment::Browser,
+        defines: Defines::new([("DEBUG".into(), "true".into())]),
+        ..Default::default()
+      }],
+    );
+    assert_ne!(a.for_document(), b.for_document());
+    assert_ne!(hash(&a.for_document()), hash(&b.for_document()));
+    assert_eq!(a.for_static(), b.for_static());
+    assert_eq!(hash(&a.for_static()), hash(&b.for_static()));
+
+    // Even when the group consists only of the document itself, both kinds of SVG
+    // must have distinct ids.
+    let browser = entry_target(Environment::Browser, vec![]);
+    assert_ne!(hash(&browser.for_document()), hash(&browser.for_static()));
+  }
+
+  #[test]
+  fn stable_hash_ignores_entry_targets_of_only_the_target_itself() {
+    let root = PathId::new(std::path::Path::new("/"));
+    let hash = |target: &Target| {
+      let mut hasher = std::hash::DefaultHasher::new();
+      target.stable_hash(&root, &mut hasher);
+      std::hash::Hasher::finish(&hasher)
+    };
+    let entry = entry_target(Environment::Node, vec![]);
+    let mut hasher = std::hash::DefaultHasher::new();
+    entry
+      .entry_targets
+      .as_ref()
+      .unwrap()
+      .entry()
+      .stable_hash(&root, &mut hasher);
+    assert_eq!(hash(&entry), std::hash::Hasher::finish(&hasher));
+    let other = entry_target(
+      Environment::Node,
+      vec![TargetConfig {
+        environment: Environment::Browser,
+        ..Default::default()
+      }],
+    );
+    assert_ne!(hash(&entry), hash(&other));
   }
 }

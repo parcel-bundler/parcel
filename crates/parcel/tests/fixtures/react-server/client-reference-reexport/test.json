@@ -4,8 +4,8 @@
     "input": "index.jsx",
     "skipNodeModules": true,
     "bundles": [
-      {"assets": ["index.jsx"], "context": "react-server", "contains": ["createClientReference", "ReExportedComponent", "StarReExportedComponent"]},
-      {"assets": ["client.jsx", "impl.jsx"], "context": "react-client", "contains": ["re-exported client component", "star re-exported client component"]}
+      {"assets": ["index.jsx"], "context": "node", "contains": ["createClientReference", "ReExportedComponent", "StarReExportedComponent"]},
+      {"assets": ["client.jsx", "impl.jsx"], "context": "browser", "contains": ["re-exported client component", "star re-exported client component"]}
     ]
   },
   {
@@ -14,8 +14,8 @@
     "options": {"minify": true},
     "skipNodeModules": true,
     "bundles": [
-      {"assets": ["index.jsx"], "context": "react-server", "contains": ["createClientReference", "ReExportedComponent", "StarReExportedComponent"]},
-      {"assets": ["client.jsx", "impl.jsx"], "context": "react-client", "contains": ["re-exported client component", "star re-exported client component"]}
+      {"assets": ["index.jsx"], "context": "node", "contains": ["createClientReference", "ReExportedComponent", "StarReExportedComponent"]},
+      {"assets": ["client.jsx", "impl.jsx"], "context": "browser", "contains": ["re-exported client component", "star re-exported client component"]}
     ]
   }
 ]

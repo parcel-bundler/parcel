@@ -1,0 +1,22 @@
+[
+  {
+    "description": "should export the entry's exports from an ES module bundle for `type: 'assets'`, which isn't loaded by a page Parcel built, so whatever loads it with a native `import()` gets them",
+    "input": "server.js",
+    "options": {
+      "contentHash": false
+    },
+    "bundles": [
+      {
+        "assets": ["server.js"],
+        "context": "node"
+      },
+      {
+        "assets": ["client.js"],
+        "context": "browser",
+        "outputFormat": "esmodule",
+        "contains": [" as route", " as default}"]
+      }
+    ],
+    "output": ["/client/client-e705db2b1768a2b7.js"]
+  }
+]

@@ -1,0 +1,65 @@
+[
+  {
+    "description": "import.meta.env.BASE_URL ends with a slash: no public URL",
+    "input": "index.js",
+    "output": [
+      "/",
+      "/logo.png"
+    ]
+  },
+  {
+    "description": "import.meta.env.BASE_URL ends with a slash: public URL /",
+    "input": "index.js",
+    "options": {
+      "publicUrl": "/"
+    },
+    "output": [
+      "/",
+      "/logo.png"
+    ]
+  },
+  {
+    "description": "import.meta.env.BASE_URL ends with a slash: public URL /app",
+    "input": "index.js",
+    "options": {
+      "publicUrl": "/app"
+    },
+    "output": [
+      "/app/",
+      "/app/logo.png"
+    ]
+  },
+  {
+    "description": "import.meta.env.BASE_URL ends with a slash: public URL /app/",
+    "input": "index.js",
+    "options": {
+      "publicUrl": "/app/"
+    },
+    "output": [
+      "/app/",
+      "/app/logo.png"
+    ]
+  },
+  {
+    "description": "import.meta.env.BASE_URL ends with a slash: public URL https://example.com/app",
+    "input": "index.js",
+    "options": {
+      "publicUrl": "https://example.com/app"
+    },
+    "output": [
+      "https://example.com/app/",
+      "https://example.com/app/logo.png"
+    ]
+  },
+  {
+    "description": "import.meta.env.BASE_URL ends with a slash: public URL ./",
+    "input": "index.js",
+    "options": {
+      "publicUrl": "./"
+    },
+    "output": [
+      "./",
+      "./logo.png"
+    ]
+  }
+]

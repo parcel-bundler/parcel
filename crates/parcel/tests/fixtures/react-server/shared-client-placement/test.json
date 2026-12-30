@@ -1,0 +1,21 @@
+{
+  "description": "keep a shared layout and its client reference intact while allowing copies for other routes",
+  "input": "index.js",
+  "skipNodeModules": true,
+  "options": {"mode": "production", "contentHash": true},
+  "bundles": [
+    {"assets": ["index.js"], "context": "node"},
+    {"assets": ["home.js"], "context": "node"},
+    {"assets": ["about.js"], "context": "node"},
+    {"assets": ["other.js"], "context": "node"},
+    {
+      "assets": ["layout.js"],
+      "context": "node",
+      "contains": ["\"Header\",[\"{{bundleName:header.js}}\"]"]
+    },
+    {"assets": ["home-client.js"], "context": "browser"},
+    {"assets": ["about-client.js"], "context": "browser"},
+    {"assets": ["header.js", "title.js"], "context": "browser"},
+    {"assets": ["other-client.js", "title.js"], "context": "browser"}
+  ]
+}

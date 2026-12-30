@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use parcel_core::{Asset, AssetType, DiagnosticList, Target, Transformer};
+use parcel_core::{Asset, AssetType, DiagnosticList, Transformer};
 use serde_json::Value;
 
 use crate::json_urls::JsonUrlContent;
@@ -33,7 +33,7 @@ impl Transformer for JsonLdTransformer {
     let mut pointers = Vec::new();
     collect_urls(&json, String::new(), &mut pointers);
     asset.ty = AssetType::Jsonld;
-    asset.target = Target::normalize(&asset.target, &asset.ty);
+    asset.target = asset.target.for_document();
     let mut content = JsonUrlContent {
       json,
       urls: Vec::new(),

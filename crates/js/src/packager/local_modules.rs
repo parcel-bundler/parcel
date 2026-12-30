@@ -15,7 +15,8 @@ pub struct LocalModules(FxHashMap<AssetIndex, u32>);
 impl LocalModules {
   /// Async modules' imports are required by id through the runtime's async module evaluator, so a
   /// bundle with any keeps every module's global id, as do bundles whose modules other code names
-  /// by id (classic scripts, React Server Components, hot updates).
+  /// by id (classic scripts, hot updates). Modules that generated modules refer to by id keep theirs
+  /// too, e.g. React client components.
   pub fn new(
     bundle_graph: &BundleGraph,
     bundle: &Bundle,
@@ -26,10 +27,6 @@ impl LocalModules {
     if !should_optimize
       || options.hmr.is_some()
       || has_script
-      || matches!(
-        bundle.target.environment,
-        Environment::ReactServer | Environment::ReactClient
-      )
       || bundle
         .assets
         .iter()

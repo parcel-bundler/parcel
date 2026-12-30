@@ -1,0 +1,21 @@
+{
+  "description": "Static resources imported from Node and the browser share the configured browser target",
+  "input": "server.js",
+  "options": {"mode": "production"},
+  "bundles": [
+    {
+      "assets": ["server.js"],
+      "environment": "node",
+      "contains": ["\"/static/\"+(module.bundle.i[\"style-", "\"/static/\"+(module.bundle.i[\"icon-", "\"/static/\"+(module.bundle.i[\"data-"]
+    },
+    {
+      "assets": ["style.css"],
+      "environment": "browser",
+      "distDir": "dist/public",
+      "contains": ["-webkit-user-select: none;", "{{bundleName:icon.png}}"]
+    },
+    {"assets": ["data.txt"], "environment": "browser", "distDir": "dist/public"},
+    {"assets": ["icon.png"], "environment": "browser", "distDir": "dist/public"}
+  ],
+  "output": true
+}

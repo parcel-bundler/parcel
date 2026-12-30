@@ -1,0 +1,9 @@
+{
+  "extends": "@parcel/config-rsc",
+  "bundler": {
+    "plugin": "@parcel/bundler-default",
+    "config": {
+      "maxParallelRequests": 1
+    }
+  }
+}

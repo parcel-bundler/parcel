@@ -1,5 +1,5 @@
 {
-  "description": "references to other bundles keep the URL fragment",
+  "description": "HTML and CSS keep URL fragments when referencing separate builds of the same SVG",
   "input": "index.html",
   "options": {"mode": "development"},
   "bundles": [
@@ -12,10 +12,12 @@
       ]
     },
     {"assets": ["other.html"]},
-    {"assets": ["icon.svg"], "contains": [".svg#gradient\"/>", ".svg#gradient)\""]},
+    {"assets": ["icon.svg"], "contains": ["{{bundleName:external.svg}}#gradient\"/>", "{{bundleName:external.svg}}#gradient)\""]},
+    {"assets": ["icon.svg"], "contains": ["{{bundleName:external.svg}}#gradient\"/>", "{{bundleName:external.svg}}#gradient)\""]},
     {"assets": ["logo.svg"]},
     {"assets": ["external.svg"]},
-    {"assets": ["style.css"], "contains": [".svg#b\")"]},
+    {"assets": ["external.svg"]},
+    {"assets": ["style.css"], "contains": ["{{bundleName:icon.svg}}#b\")"]},
     {"assets": ["app.js"], "contains": ["+ \"#c\""]}
   ]
 }

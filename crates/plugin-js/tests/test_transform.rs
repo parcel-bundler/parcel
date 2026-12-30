@@ -36,7 +36,7 @@ fn run_with_options(
   fs.create_dir_all(root).expect("Error creating dir");
   fs.write(plugin_path, &test_utils::js(code).as_bytes().to_owned())
     .expect("Error writing file");
-  let plugin = JsPlugin::new(plugin_path, "test-plugin", config);
+  let plugin = JsPlugin::new(plugin_path, "test-plugin", "test-plugin", config);
   let dyn_fs: Arc<dyn FileSystem> = fs.clone();
   options.input_fs = fs;
   plugin.transform(asset, &parcel_core::PluginContext::new(&options, &dyn_fs))
@@ -51,7 +51,7 @@ fn run_with_fs(
   let plugin_path = root.join(Path::new(name));
   fs.write(plugin_path, test_utils::js(code).as_bytes())
     .unwrap();
-  let plugin = JsPlugin::new(plugin_path, "test-plugin", None);
+  let plugin = JsPlugin::new(plugin_path, "test-plugin", "test-plugin", None);
   let dyn_fs: Arc<dyn FileSystem> = fs.clone();
   let options = ParcelOptions {
     input_fs: fs,
@@ -105,6 +105,7 @@ fn test_asset() -> Asset {
     symbols: Default::default(),
     target: Arc::new(Default::default()),
     unique_key: None,
+    tags: Default::default(),
   }
 }
 
@@ -371,7 +372,7 @@ fn plugin_fs_reads_are_tracked_by_the_plugin_tracker() {
     serde_json::to_string(&config_path.to_path_buf().to_string_lossy()).unwrap()
   );
   fs.write(path, test_utils::js(&source).as_bytes()).unwrap();
-  let plugin = JsPlugin::new(path, "test-plugin", None);
+  let plugin = JsPlugin::new(path, "test-plugin", "test-plugin", None);
   // The plugin may cache what it reads, so reads go to the build-wide plugin tracker rather than
   // the asset's.
   let plugin_tracker = Arc::new(TrackingFileSystem::new(fs.clone()));
@@ -428,7 +429,7 @@ fn plugin_exists_sync_is_tracked_as_existence() {
     serde_json::to_string(&missing.to_path_buf().to_string_lossy()).unwrap()
   );
   fs.write(path, test_utils::js(&source).as_bytes()).unwrap();
-  let plugin = JsPlugin::new(path, "test-plugin", None);
+  let plugin = JsPlugin::new(path, "test-plugin", "test-plugin", None);
   let plugin_tracker = Arc::new(TrackingFileSystem::new(fs.clone()));
   let options = ParcelOptions {
     input_fs: fs.clone(),
@@ -449,6 +450,82 @@ fn plugin_exists_sync_is_tracked_as_existence() {
   assert!(!recorded.invalidate_on_file_change.contains(&existing));
   assert!(recorded.invalidate_on_file_delete.contains(&existing));
   assert!(recorded.invalidate_on_file_create.contains(&missing));
+}
+
+#[test]
+fn transformer_fs_reads_invalidate_only_the_asset() {
+  use parcel_core::TrackingFileSystem;
+  let fs = Arc::new(OverlayFileSystem::new());
+  let root = PathId::new(Path::new(env!("CARGO_MANIFEST_DIR")));
+  fs.create_dir_all(root).unwrap();
+  let path = root.child("request-fs-plugin.cjs");
+  let input_path = root.child("request-fs-input.json");
+  let source = format!(
+    r#"
+    let saved;
+    module.exports = {{[Symbol.for('parcel.plugin.v3.transformer')]: {{
+      async transform({{asset, fs}}) {{
+        let savedError = null;
+        if (saved) {{
+          try {{ saved.readFileSync({path}, 'utf8'); }} catch (err) {{ savedError = err.message; }}
+        }}
+        saved = fs;
+        const sync = JSON.parse(fs.readFileSync({path}, 'utf8')).value;
+        const promised = JSON.parse(await fs.promises.readFile({path}, 'utf8')).value;
+        const exists = fs.existsSync({path} + '.missing');
+        asset.setCode(JSON.stringify({{sync, promised, exists, savedError}}));
+      }}
+    }}}};
+  "#,
+    path = serde_json::to_string(&input_path.to_path_buf().to_string_lossy()).unwrap()
+  );
+  fs.write(path, test_utils::js(&source).as_bytes()).unwrap();
+  let plugin = JsPlugin::new(path, "test-plugin", "test-plugin", None);
+  let plugin_tracker = Arc::new(TrackingFileSystem::new(fs.clone()));
+  let options = ParcelOptions {
+    input_fs: fs.clone(),
+    plugin_tracker: Some(plugin_tracker.clone()),
+    ..Default::default()
+  };
+  for value in ["first", "second"] {
+    fs.write(
+      input_path,
+      serde_json::json!({"value": value}).to_string().as_bytes(),
+    )
+    .unwrap();
+    plugin_tracker.take();
+    let asset_tracker = Arc::new(TrackingFileSystem::new(fs.clone()));
+    let asset_fs: Arc<dyn FileSystem> = asset_tracker.clone();
+    let result = plugin
+      .transform(
+        test_asset(),
+        &parcel_core::PluginContext::new(&options, &asset_fs),
+      )
+      .unwrap();
+    let output: serde_json::Value =
+      serde_json::from_slice(&result.content.read().unwrap()).unwrap();
+    assert_eq!(output["sync"], value);
+    assert_eq!(output["promised"], value);
+    assert_eq!(output["exists"], false);
+    // The reads invalidate the asset, rather than the whole build.
+    let recorded = asset_tracker.take();
+    assert_eq!(recorded.invalidate_on_file_change, [input_path]);
+    assert_eq!(
+      recorded.invalidate_on_file_create,
+      [root.child("request-fs-input.json.missing")]
+    );
+    assert!(
+      !plugin_tracker
+        .take()
+        .invalidate_on_file_change
+        .contains(&input_path)
+    );
+    // The `fs` of a call that completed can't be used.
+    if value == "second" {
+      let error = output["savedError"].as_str().unwrap_or_default();
+      assert!(error.contains("its plugin call has completed"), "{output}");
+    }
+  }
 }
 
 #[test]
@@ -476,7 +553,7 @@ fn deep_recursion_throws_rather_than_overflowing_the_thread_stack() {
   let output = std::thread::Builder::new()
     .stack_size(2 * 1024 * 1024)
     .spawn(move || {
-      let plugin = JsPlugin::new(path, "test-plugin", None);
+      let plugin = JsPlugin::new(path, "test-plugin", "test-plugin", None);
       let options = ParcelOptions {
         input_fs: fs.clone(),
         ..Default::default()
@@ -826,8 +903,7 @@ impl parcel_core::Resolver for NodeResolver {
         _ => parcel_resolver::SpecifierType::Esm,
       };
       let options = parcel_resolver::ResolveOptions {
-        conditions: dep.conditions,
-        custom_conditions: dep.custom_conditions.to_vec(),
+        conditions: dep.conditions.clone(),
       };
       match resolver.resolve_with_options(specifier, from, specifier_type, &**ctx.fs, options) {
         Ok(parcel_resolver::ResolutionAndQuery {
@@ -848,6 +924,7 @@ impl parcel_core::Resolver for NodeResolver {
       content: Arc::new(BufferContent::new_string(String::new())),
       side_effects: true,
       unique_key: None,
+      tags: Default::default(),
     })))
   }
 }
@@ -920,7 +997,7 @@ fn test_resolve_uses_the_resolver_chain() {
 
   let mut asset = test_asset();
   asset.loc.url = SourceUrl::from_path(&from);
-  let plugin = JsPlugin::new(plugin_path, "test-plugin", None);
+  let plugin = JsPlugin::new(plugin_path, "test-plugin", "test-plugin", None);
   let dyn_fs: Arc<dyn FileSystem> = fs.clone();
   let options = ParcelOptions {
     input_fs: fs,
@@ -984,7 +1061,7 @@ fn test_resolve_runs_javascript_resolvers() {
   )
   .unwrap();
 
-  let plugin = JsPlugin::new(plugin_path, "test-plugin", None);
+  let plugin = JsPlugin::new(plugin_path, "test-plugin", "test-plugin", None);
   let dyn_fs: Arc<dyn FileSystem> = fs.clone();
   let options = ParcelOptions {
     input_fs: fs,
@@ -992,6 +1069,7 @@ fn test_resolve_runs_javascript_resolvers() {
   };
   let resolvers: Vec<Arc<dyn parcel_core::Resolver>> = vec![Arc::new(JsPlugin::new(
     resolver_path,
+    "test-resolver",
     "test-resolver",
     None,
   ))];

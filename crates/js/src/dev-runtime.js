@@ -1,4 +1,4 @@
-/* global parcelRequireName, modules, mainEntry, entries, awaitedBundles, externals, manifest, distDir, publicUrl, bundleUrl, HMR_ENABLED, HMR_HOST, HMR_PORT, $parcel$importMeta, $parcel$path, $parcel$bundleDir */
+/* global parcelRequireName, modules, mainEntry, entries, awaitedBundles, externals, manifest, distDir, publicUrl, bundleUrl, commonjsModule, HMR_ENABLED, HMR_HOST, HMR_PORT, $parcel$importMeta, $parcel$path, $parcel$bundleDir */
 
 // Save the require from previous bundle to this closure if any
 var previousRequire =
@@ -27,9 +27,9 @@ var cache = previousRequire.cache || {};
 
 // Do not use `require` to prevent Webpack from trying to bundle this call
 var nodeRequire =
-  typeof module !== 'undefined' &&
-  typeof module.require === 'function' &&
-  module.require.bind(module);
+  commonjsModule &&
+  typeof commonjsModule.require === 'function' &&
+  commonjsModule.require.bind(commonjsModule);
 
 function parcelRequire(name, jumped) {
   if (!cache[name]) {
@@ -178,6 +178,10 @@ parcelRequire.cache = cache;
 parcelRequire.parent = previousRequire;
 parcelRequire.distDir = distDir;
 parcelRequire.publicUrl = publicUrl;
+// What `new URL('./file.txt', import.meta.url)` resolves against, in server bundles.
+if (typeof bundleUrl !== 'undefined') {
+  parcelRequire.bundleUrl = bundleUrl;
+}
 // The dev server's origin, for `import.meta.devServer`. React's RSC client requests source maps of
 // server code from it.
 parcelRequire.devServer = HMR_ENABLED ? getDevServer() : null;
@@ -218,10 +222,8 @@ function parcelNodeRequire(name) {
 }
 
 function parcelResolve(bundleId) {
-  var name = importMap[bundleId] || bundleId;
-  // In Node, bundles are referenced by their file URLs. Bundle ids are dist-root-relative, and
-  // `distDir` is the path from this bundle's directory back to that root.
-  return bundleUrl ? new URL(distDir + name, bundleUrl).href : publicUrl + name;
+  // Bundle ids are dist-root-relative, and so is the public URL.
+  return publicUrl + (importMap[bundleId] || bundleId);
 }
 
 // Pending and completed stylesheet loads by URL, shared by every bundle on the page so concurrent
@@ -308,8 +310,8 @@ function runEntries() {
     var mainExports = parcelRequire(mainEntry);
 
     // CommonJS
-    if (typeof exports === 'object' && typeof module !== 'undefined') {
-      module.exports = mainExports;
+    if (commonjsModule) {
+      commonjsModule.exports = mainExports;
 
       // RequireJS
     } else if (typeof define === 'function' && define.amd) {

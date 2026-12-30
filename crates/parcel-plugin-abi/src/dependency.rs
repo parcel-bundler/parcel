@@ -3,15 +3,15 @@
 use std::sync::Arc;
 
 use parcel_core::{
-  Asset as CoreAsset, Dependency as CoreDependency, DependencyFlags as CoreDependencyFlags,
-  DependencyResolution, Diagnostic as CoreDiagnostic, ExportsCondition as CoreExportsCondition,
-  ImportType as CoreImportType, Priority as CorePriority, SourceUrl,
-  SpecifierType as CoreSpecifierType,
+  Asset as CoreAsset, Conditions as CoreConditions, Dependency as CoreDependency,
+  DependencyFlags as CoreDependencyFlags, DependencyResolution, Diagnostic as CoreDiagnostic,
+  ExportsCondition as CoreExportsCondition, ImportType as CoreImportType, Priority as CorePriority,
+  SourceUrl, SpecifierType as CoreSpecifierType,
 };
 
 use crate::{
-  Asset, AssetRef, Buffer, BundleBehavior, BundleBehaviorFFI, Dependency, Diagnostics, Options,
-  ResolutionType, ResolveResult, Target,
+  Asset, AssetRef, Buffer, BundleBehavior, BundleBehaviorFFI, Dependency, Diagnostics, Environment,
+  EnvironmentFFI, Options, ResolutionType, ResolveResult, Target,
   extensible::{Extensible, read_extensible, unknown_fields_are_zero, write_extensible},
   options_context, path_arg, plugin_str, write_buffer,
 };
@@ -63,6 +63,15 @@ pub enum ImportType {
   PARCEL_IMPORT_TYPE_TEXT = 3,
   /// The bundle's contents as bytes.
   PARCEL_IMPORT_TYPE_BYTES = 4,
+  /// Nothing: the file is built, as a bundle of its own in its environment, but the importer
+  /// never loads it, and no linker is asked about it. E.g. to include a browser module's server
+  /// functions in the server's build.
+  PARCEL_IMPORT_TYPE_NONE = 5,
+  /// The files that load the module in a page, for a server to render tags for: an object with
+  /// `scripts`, `preloads` and `styles`, each a list of objects with the file's `url`. The
+  /// importer never loads the module. In the importer's own environment, make the dependency
+  /// isolated so the module gets a bundle group of its own.
+  PARCEL_IMPORT_TYPE_ASSETS = 6,
 }
 
 pub type ImportTypeFFI = u8;
@@ -74,6 +83,8 @@ impl_enum_conversion! {
     CoreImportType::Url => ImportType::PARCEL_IMPORT_TYPE_URL,
     CoreImportType::Text => ImportType::PARCEL_IMPORT_TYPE_TEXT,
     CoreImportType::Bytes => ImportType::PARCEL_IMPORT_TYPE_BYTES,
+    CoreImportType::None => ImportType::PARCEL_IMPORT_TYPE_NONE,
+    CoreImportType::Assets => ImportType::PARCEL_IMPORT_TYPE_ASSETS,
   }
 }
 
@@ -125,6 +136,42 @@ pub enum ExportsConditions {
 
 pub type ExportsConditionsFFI = u32;
 
+/// The name of a package `exports` condition without a `PARCEL_EXPORTS_CONDITION_*` flag, e.g. a
+/// runtime's (`workerd`) or a framework's. Not NUL-terminated.
+#[repr(C)]
+pub struct CustomCondition {
+  pub name: *const u8,
+  pub name_len: usize,
+}
+
+/// The conditions in `flags` (`PARCEL_EXPORTS_CONDITION_*` bits) and the `len` at `custom`, which
+/// may be NULL when `len` is 0. `None` for flags this build doesn't know, or names that aren't
+/// UTF-8.
+///
+/// # Safety
+///
+/// `custom` must point to `len` of them, whose names point to as many bytes as their lengths.
+pub(crate) unsafe fn read_conditions(
+  flags: ExportsConditionsFFI,
+  custom: *const CustomCondition,
+  len: usize,
+) -> Option<CoreConditions> {
+  let flags = CoreExportsCondition::from_bits(flags)?;
+  let mut conditions = if len == 0 {
+    CoreConditions::default()
+  } else if custom.is_null() {
+    return None;
+  } else {
+    let names = unsafe { std::slice::from_raw_parts(custom, len) }
+      .iter()
+      .map(|condition| unsafe { plugin_str(condition.name, condition.name_len) })
+      .collect::<Option<Vec<_>>>()?;
+    CoreConditions::from_names(names)
+  };
+  conditions.flags |= flags;
+  Some(conditions)
+}
+
 assert_flag_values! {
   core = CoreDependencyFlags,
   abi = DependencyFlags,
@@ -137,7 +184,7 @@ assert_flag_values! {
     SIDE_EFFECTS => PARCEL_DEP_SIDE_EFFECTS,
     MACRO => PARCEL_DEP_MACRO,
   }
-  ignored = [REACT_LAZY, FORCE_BUNDLE];
+  ignored = [REACT_LAZY, FORCE_BUNDLE, FILE_URL];
 }
 
 assert_flag_values! {
@@ -194,6 +241,16 @@ pub struct DependencyOptions {
   pub conditions: ExportsConditionsFFI,
   /// `PARCEL_IMPORT_TYPE_*`
   pub import_type: ImportTypeFFI,
+  /// Whether `environment` is set. Otherwise the dependency is in the asset's environment.
+  pub has_environment: bool,
+  /// `PARCEL_ENV_*`: the environment the dependency is resolved and built in, as with the
+  /// `with {env: '...'}` import attribute, e.g. to include server code from a browser module.
+  pub environment: EnvironmentFFI,
+  /// Conditions without a `PARCEL_EXPORTS_CONDITION_*` flag to resolve the dependency with, besides
+  /// `conditions`: an array of `custom_conditions_len`. Check
+  /// `PARCEL_HAS_FIELD(dep, custom_conditions_len)` before setting them.
+  pub custom_conditions: *const CustomCondition,
+  pub custom_conditions_len: usize,
 }
 
 impl_extensible!(
@@ -249,6 +306,14 @@ impl DependencyOptions {
       return None;
     }
     let specifier = unsafe { plugin_str(options.specifier, options.specifier_len) }?;
+    let target = if options.has_environment {
+      match Environment::try_from(options.environment).ok()? {
+        Environment::PARCEL_ENV_REACT_SERVER => asset.target.react_server()?,
+        environment => asset.target.with_environment(environment.into()),
+      }
+    } else {
+      asset.target.clone()
+    };
 
     Some(CoreDependency {
       specifier: specifier.into(),
@@ -258,16 +323,22 @@ impl DependencyOptions {
         .ok()?
         .into(),
       import_type: ImportType::try_from(options.import_type).ok()?.into(),
-      flags: CoreDependencyFlags::from_bits_truncate((options.flags & 0xff) as u8),
-      target: asset.target.clone(),
+      flags: CoreDependencyFlags::from_bits_truncate(options.flags & 0xff),
+      target,
       loc: None,
       placeholder: None,
       resolve_from: Some(resolve_from),
       range: None,
-      conditions: CoreExportsCondition::from_bits_truncate(options.conditions),
+      // Unknown flags are dropped, as they always have been.
+      conditions: unsafe {
+        read_conditions(
+          CoreExportsCondition::from_bits_truncate(options.conditions).bits(),
+          options.custom_conditions,
+          options.custom_conditions_len,
+        )
+      }?,
       resolution: DependencyResolution::None,
       concurrent_group: 0,
-      custom_conditions: Default::default(),
     })
   }
 }
@@ -378,6 +449,9 @@ pub extern "C" fn parcel_asset_resolve(
     DependencyResolution::Excluded => {
       resolved.resolution_type = ResolutionType::PARCEL_RESOLUTION_EXCLUDED as u8;
     }
+    DependencyResolution::Generate(_) => {
+      resolved.resolution_type = ResolutionType::PARCEL_RESOLUTION_GENERATED as u8;
+    }
     DependencyResolution::None | DependencyResolution::Asset(_) => {}
   }
   unsafe { write_extensible(result, resolved) }
@@ -436,7 +510,30 @@ pub extern "C" fn parcel_dep_get_conditions(dep: Dependency) -> ExportsCondition
     return 0;
   }
   let dep: &CoreDependency = unsafe { &*(dep as *const CoreDependency) };
-  dep.conditions.bits()
+  dep.conditions.flags.bits()
+}
+
+/// Returns how many conditions without a `PARCEL_EXPORTS_CONDITION_*` flag the dependency is
+/// resolved with, besides those `parcel_dep_get_conditions()` returns.
+pub extern "C" fn parcel_dep_get_custom_condition_count(dep: Dependency) -> usize {
+  if dep == 0 {
+    return 0;
+  }
+  let dep: &CoreDependency = unsafe { &*(dep as *const CoreDependency) };
+  dep.conditions.custom().len()
+}
+
+/// Returns the name of one of the dependency's conditions without a flag into `*buf`, or leaves
+/// `buf->data == NULL` when `index` is out of bounds. Caller must `parcel_buffer_free(buf)` when
+/// `data != NULL`.
+pub extern "C" fn parcel_dep_get_custom_condition(buf: *mut Buffer, dep: Dependency, index: usize) {
+  if buf.is_null() || dep == 0 {
+    return;
+  }
+  let dep: &CoreDependency = unsafe { &*(dep as *const CoreDependency) };
+  if let Some(name) = dep.conditions.custom().get(index) {
+    unsafe { write_buffer(buf, name.as_bytes().to_vec(), true) };
+  }
 }
 
 /// Returns how the importing asset uses the resolved one (`PARCEL_IMPORT_TYPE_*`).

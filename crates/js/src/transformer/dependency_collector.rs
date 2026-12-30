@@ -18,7 +18,7 @@ use swc_core::{
   quote,
 };
 
-use crate::transformer::{Config, fold_member_expr_skip_prop, react_target, utils::*};
+use crate::transformer::{Config, fold_member_expr_skip_prop, utils::*};
 use parcel_core::{
   BundleBehavior, Dependency, DependencyFlags, DependencyResolution, Environment, ExportsCondition,
   ImportType, OutputFormat, Priority, SourceUrl, SpecifierType, Target,
@@ -170,13 +170,12 @@ impl Config {
       import_type: kind.import_type(),
       flags: kind.flags(),
       concurrent_group: 0,
-      custom_conditions: Default::default(),
       target: self.dependency_target(&kind, source_type),
       loc,
       placeholder: None,
       resolve_from: Some(self.url.clone()),
       range: None,
-      conditions: kind.conditions(),
+      conditions: kind.conditions().into(),
       resolution: DependencyResolution::None,
     }
   }
@@ -227,25 +226,26 @@ impl Config {
           OutputFormat::Global
         };
 
-        Arc::new(Target {
-          environment: Environment::WebWorker,
-          source_type,
-          output_format,
-          ..(**target).clone()
-        })
+        let mut target = target.with_environment(Environment::WebWorker);
+        let target_mut = Arc::make_mut(&mut target);
+        target_mut.source_type = source_type;
+        target_mut.output_format = output_format;
+        target
       }
-      DependencyKind::ServiceWorker => Arc::new(Target {
-        environment: Environment::ServiceWorker,
-        source_type,
-        output_format: OutputFormat::Global,
-        ..(**target).clone()
-      }),
-      DependencyKind::Worklet => Arc::new(Target {
-        environment: Environment::Worklet,
-        source_type: SourceType::Module,
-        output_format: OutputFormat::Esmodule,
-        ..(**target).clone()
-      }),
+      DependencyKind::ServiceWorker => {
+        let mut target = target.with_environment(Environment::ServiceWorker);
+        let target_mut = Arc::make_mut(&mut target);
+        target_mut.source_type = source_type;
+        target_mut.output_format = OutputFormat::Global;
+        target
+      }
+      DependencyKind::Worklet => {
+        let mut target = target.with_environment(Environment::Worklet);
+        let target_mut = Arc::make_mut(&mut target);
+        target_mut.source_type = SourceType::Module;
+        target_mut.output_format = OutputFormat::Esmodule;
+        target
+      }
       DependencyKind::DynamicImport if target.source_type != SourceType::Module => {
         Arc::new(Target {
           source_type: SourceType::Module,
@@ -267,13 +267,11 @@ impl Config {
   }
 }
 
-/// The environment the `env` import attribute places the imported module in, e.g.
-/// `import x from './x' with {env: 'react-client'}`.
-fn dependency_environment(attributes: Option<&JsValue>) -> Option<Environment> {
+/// The name of the environment the `env` import attribute places the imported module in, e.g.
+/// `import x from './x' with {env: 'browser'}` (see [`Target::with_named_environment`]).
+fn dependency_environment(attributes: Option<&JsValue>) -> Option<&str> {
   match import_attribute(attributes?, "env")? {
-    JsValue::String(value) if value == "react-server" => Some(Environment::ReactServer),
-    JsValue::String(value) if value == "react-client" => Some(Environment::ReactClient),
-    JsValue::String(value) if value == "worklet" => Some(Environment::Worklet),
+    JsValue::String(value) => Some(value.as_str()),
     _ => None,
   }
 }
@@ -287,6 +285,7 @@ fn dependency_import_type(attributes: Option<&JsValue>) -> Option<ImportType> {
     JsValue::String(value) if value == "text" => Some(ImportType::Text),
     JsValue::String(value) if value == "bytes" => Some(ImportType::Bytes),
     JsValue::String(value) if value == "css" => Some(ImportType::StyleSheet),
+    JsValue::String(value) if value == "assets" => Some(ImportType::Assets),
     _ => None,
   }
 }
@@ -440,21 +439,53 @@ impl<'a> DependencyCollector<'a> {
     match dependency_environment(attributes.as_ref()) {
       // The same target as `CSS.paintWorklet.addModule(new URL(...))`, e.g. for an audio worklet
       // imported with `{type: 'url', env: 'worklet'}`.
-      Some(Environment::Worklet) => {
+      Some("worklet") => {
         dependency.target = self
           .config
           .dependency_target(&DependencyKind::Worklet, SourceType::Module);
       }
-      Some(environment) => dependency.target = react_target(&self.config.target, environment),
+      Some("web-worker") => {
+        dependency.target = self
+          .config
+          .dependency_target(&DependencyKind::WebWorker, SourceType::Module);
+      }
+      Some("service-worker") => {
+        dependency.target = self
+          .config
+          .dependency_target(&DependencyKind::ServiceWorker, SourceType::Module);
+      }
+      Some(name) => match self.config.target.with_named_environment(name) {
+        Ok(target) => dependency.target = target,
+        Err(error) if name == "react-server" => self.diagnostics.push(Diagnostic {
+          hints: error.hints,
+          ..diagnostic(
+            error.message,
+            vec![highlight(&self.source_map, span)],
+            DiagnosticSeverity::Error,
+          )
+        }),
+        // Attributes other tools define are ignored.
+        Err(_) => {}
+      },
       None => {}
     }
     if let Some(import_type) = dependency_import_type(attributes.as_ref()) {
       dependency.import_type = import_type;
-      // A URL import resolves to a separate file; the others inline the bundle's content.
-      dependency.bundle_behavior = if import_type == ImportType::Url {
-        BundleBehavior::Isolated
-      } else {
-        BundleBehavior::Inline
+      dependency.bundle_behavior = match import_type {
+        // A URL import resolves to a separate file.
+        ImportType::Url => BundleBehavior::Isolated,
+        // The module is bundled for a page to load, never by the importer. Code in another
+        // environment already starts a bundle group of its own. Code in this one is isolated in
+        // one, like a URL import's, so its files are all a page needs to load it.
+        ImportType::Assets => {
+          if dependency.target.runs_in(self.config.target.environment) {
+            BundleBehavior::Isolated
+          } else {
+            BundleBehavior::None
+          }
+        }
+        // The others inline the bundle's content.
+        _ => BundleBehavior::Inline,
       };
     }
     self.items.push(dependency);
@@ -473,6 +504,8 @@ impl<'a> DependencyCollector<'a> {
   ) -> ast::Expr {
     // If not a library, replace with a require call pointing to a runtime that will resolve the url dynamically.
     if !self.config.standalone {
+      // Links generated for `__parcel_url_dep__`, e.g. in MDX, are optional.
+      let is_file_url = kind == DependencyKind::Url && !optional;
       let placeholder = self.add_dependency(
         specifier.clone(),
         span,
@@ -482,6 +515,9 @@ impl<'a> DependencyCollector<'a> {
         source_type,
         needs_stable_name,
       );
+      if is_file_url && let Some(dependency) = self.items.last_mut() {
+        dependency.flags |= DependencyFlags::FILE_URL;
+      }
       // Resolution drops the fragment, e.g. `#icon` in `sprite.svg#icon`, and sometimes the
       // query, so append them to the bundle's URL.
       let fragment = self
@@ -2769,7 +2805,7 @@ document.body.appendChild(img);
       DependencyKind::Url,
       "hero.jpg",
       Some(&hash),
-      DependencyFlags::empty(),
+      DependencyFlags::FILE_URL,
     );
   }
 

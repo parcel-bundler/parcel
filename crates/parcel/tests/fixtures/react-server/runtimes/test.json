@@ -1,0 +1,79 @@
+{
+  "description": "client code and server functions switch between browsers and the entry's own server runtime",
+  "input": "index.jsx",
+  "skipNodeModules": true,
+  "bundles": [
+    {
+      "assets": [
+        "actions.js",
+        "index.jsx"
+      ],
+      "context": "bun",
+      "outputFormat": "commonjs",
+      "distDir": "dist/bun",
+      "contains": [
+        "createClientReference(",
+        "registerServerActions("
+      ]
+    },
+    {
+      "assets": [
+        "Form.jsx"
+      ],
+      "context": "browser",
+      "outputFormat": "esmodule",
+      "distDir": "dist/bun",
+      "contains": [
+        "createServerReference("
+      ]
+    },
+    {
+      "assets": [
+        "actions.js",
+        "index.jsx"
+      ],
+      "context": "deno",
+      "outputFormat": "esmodule",
+      "distDir": "dist/deno",
+      "contains": [
+        "createClientReference(",
+        "registerServerActions("
+      ]
+    },
+    {
+      "assets": [
+        "Form.jsx"
+      ],
+      "context": "browser",
+      "outputFormat": "esmodule",
+      "distDir": "dist/deno",
+      "contains": [
+        "createServerReference("
+      ]
+    },
+    {
+      "assets": [
+        "actions.js",
+        "index.jsx"
+      ],
+      "context": "workerd",
+      "outputFormat": "esmodule",
+      "distDir": "dist/workerd",
+      "contains": [
+        "createClientReference(",
+        "registerServerActions("
+      ]
+    },
+    {
+      "assets": [
+        "Form.jsx"
+      ],
+      "context": "browser",
+      "outputFormat": "esmodule",
+      "distDir": "dist/workerd",
+      "contains": [
+        "createServerReference("
+      ]
+    }
+  ]
+}

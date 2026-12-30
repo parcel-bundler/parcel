@@ -225,6 +225,7 @@ fn deferred_asset(
     content: Arc::new(BufferContent::new_string(code)),
     side_effects: true,
     unique_key: None,
+    tags: Default::default(),
   }))
 }
 

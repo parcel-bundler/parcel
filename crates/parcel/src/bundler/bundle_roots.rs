@@ -89,7 +89,20 @@ impl BundleRoots {
 
       for dep_index in 0..asset.dependencies.len() {
         let dep = &asset_graph.asset(asset_index).dependencies[dep_index];
-        if dep.bundle_behavior != BundleBehavior::None || dep.priority != Priority::Sync {
+        // Code the importer doesn't load (e.g. browser code imported from a server with
+        // `with {env: 'browser'}`, or an `ImportType::None` dependency) is started by something
+        // else, e.g. a script tag in a page the server renders. So it's a root that executes on
+        // load, like an entry.
+        let crosses_runtime = !dep.is_loaded_by(
+          asset_graph.asset(asset_index).target.environment,
+          asset_graph
+            .resolved_asset(dep)
+            .map(|(_, resolved)| &*resolved.target),
+        );
+        if dep.bundle_behavior != BundleBehavior::None
+          || dep.priority != Priority::Sync
+          || crosses_runtime
+        {
           if let Some((resolved_asset_index, _)) = asset_graph.resolved_asset(dep) {
             let bundle_behavior = dep.bundle_behavior;
             if bundle_behavior == BundleBehavior::Inline {
@@ -272,7 +285,8 @@ impl BundleRoots {
   }
 
   pub fn root_index(&self, asset: AssetIndex) -> Option<usize> {
-    let root = self.root_indices[asset.index()];
+    // Synthetic parts appended after root discovery are never loading boundaries.
+    let &root = self.root_indices.get(asset.index())?;
     (root != u32::MAX).then_some(root as usize)
   }
 
@@ -283,7 +297,7 @@ impl BundleRoots {
   }
 
   pub fn is_original_root(&self, id: AssetIndex) -> bool {
-    self.root_indices[id.index()] != u32::MAX
+    self.root_index(id).is_some()
   }
 
   pub fn is_entry(&self, id: AssetIndex) -> bool {

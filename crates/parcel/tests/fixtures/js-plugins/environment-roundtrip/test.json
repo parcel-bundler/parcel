@@ -1,0 +1,30 @@
+{
+  "description": "code imported from the browser back into the server's environment gets the server's own target, so it's the same module as the server's, even when its output format is one browsers can't use",
+  "options": {
+    "config": ".parcelrc"
+  },
+  "input": "index.js",
+  "bundles": [
+    {
+      "assets": [
+        "index.js"
+      ],
+      "context": "node",
+      "outputFormat": "commonjs"
+    },
+    {
+      "assets": [
+        "shared.js"
+      ],
+      "context": "node",
+      "outputFormat": "commonjs"
+    },
+    {
+      "assets": [
+        "client.js"
+      ],
+      "context": "browser",
+      "outputFormat": "esmodule"
+    }
+  ]
+}

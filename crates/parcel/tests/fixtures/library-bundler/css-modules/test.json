@@ -1,11 +1,11 @@
 {
-  "description": "should work with CSS modules",
+  "description": "CommonJS and ES module library entries should share a CSS module",
   "input": ".",
   "options": {"mode": "production"},
   "bundles": [
-    {"assets": ["index.js"]},
+    {"name": "main.js", "assets": ["index.js"], "contains": ["require(\"./{{bundleName:foo.module.css}}\")"]},
     {"type": "css", "assets": ["foo.module.css"]},
-    {"assets": ["index.js"]}
+    {"name": "module.mjs", "assets": ["index.js"], "contains": ["import \"./{{bundleName:foo.module.css}}\""]}
   ],
   "output": {
     "test": "VgRdyW_bar"

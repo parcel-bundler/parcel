@@ -1,0 +1,25 @@
+{
+  "description": "React servers inline only NODE_ENV",
+  "input": "index.js",
+  "skipNodeModules": true,
+  "options": {
+    "env": {
+      "B_1": "def"
+    }
+  },
+  "bundles": [
+    {
+      "assets": [
+        "index.js",
+        "index.js"
+      ],
+      "contains": [
+        "process.env.B_1",
+        "\"def\""
+      ],
+      "notContains": [
+        "process.env.NODE_ENV"
+      ]
+    }
+  ]
+}

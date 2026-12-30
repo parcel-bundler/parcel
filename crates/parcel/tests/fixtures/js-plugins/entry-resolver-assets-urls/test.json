@@ -1,0 +1,10 @@
+{
+  "description": "the files that load client code written into its own dist directory have URLs from that directory's root",
+  "options": {"config": ".parcelrc"},
+  "input": ".",
+  "bundles": [
+    {"assets": ["server.js"], "context": "node", "name": "app.js", "distDir": "dist"},
+    {"assets": ["client.js"], "context": "browser", "name": "client-fb06d01e6e72afe0.js", "distDir": "dist/public"}
+  ],
+  "output": ["/client-fb06d01e6e72afe0.js"]
+}

@@ -8,15 +8,15 @@
 //! (`Search::assess`): hosts only receive payloads their consumers already load
 //! and parents are only redirected to hosts their consumers already load, so
 //! the only closure change a move can make is removing the source from some
-//! roots. The full state is rebuilt from the layout after each accepted move,
-//! and candidates wait in a lazily re-verified priority queue rather than
-//! being re-enumerated every round.
+//! roots. Moving a leaf often changes only its own reachability column.
+//! Candidates wait in a lazily re-verified priority queue rather than being
+//! re-enumerated every round.
 
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
 use super::*;
-use parcel_core::{AssetFlags, LogLevel};
+use parcel_core::{AssetFlags, ImportType, LogLevel};
 
 #[cfg(test)]
 #[path = "optimizer_tests.rs"]
@@ -119,7 +119,7 @@ impl Layout {
   }
 }
 
-/// Everything derived from a layout. Rebuilt in full after each accepted move.
+/// Everything derived from a layout, updated after each accepted move.
 #[derive(Clone)]
 struct State {
   /// Root indices whose eager loading closure includes each bundle.
@@ -130,9 +130,9 @@ struct State {
   ref_parents: Vec<Vec<usize>>,
   /// Live bundles whose assets eagerly load each bundle.
   load_parents: Vec<Vec<usize>>,
-  /// Number of non-inline bundles loaded by each root.
+  /// Number of network requests in each root's eager closure.
   requests: Vec<usize>,
-  /// Estimated JS bytes loaded by each root, excluding inline bundles. Only
+  /// Estimated JS bytes requested over the network by each root. Only
   /// maintained by full rebuilds; the search does not need it.
   bytes: Vec<usize>,
   /// Estimated JS payload size of each bundle; non-JS assets contribute zero.
@@ -211,8 +211,8 @@ impl State {
     self.rates[b] = rate;
   }
 
-  /// Evaluate a layout, reusing this state's storage. Runs once per accepted
-  /// move and, from scratch, is the test oracle for `Search::assess`.
+  /// Evaluate a layout, reusing this state's storage. The from-scratch
+  /// calculation is also the test oracle for `Search::assess`.
   ///
   /// After a move, `changed` names its source and hosts: only the hosts'
   /// contents changed, and only the source's consumer set changed (see
@@ -322,7 +322,7 @@ impl State {
           self.roots_row.insert(context);
         }
       }
-      if model.bundles[source].bundle_behavior != BundleBehavior::Inline {
+      if counts_as_request(&model.bundles[source]) {
         for context in self.consumers[source].difference(self.roots_row.bits()) {
           self.requests[context] -= 1;
         }
@@ -335,7 +335,7 @@ impl State {
       for (context, &root) in model.roots.iter().enumerate() {
         for b in self.reach[root].ones() {
           self.consumers[b].insert(context);
-          if model.bundles[b].bundle_behavior != BundleBehavior::Inline {
+          if counts_as_request(&model.bundles[b]) {
             self.requests[context] += 1;
             self.bytes[context] += self.sizes[b];
           }
@@ -371,6 +371,40 @@ impl State {
   }
 }
 
+// Server roots still determine the client bundles loaded together, but loading
+// the server files themselves from disk doesn't spend the browser's budget.
+fn counts_as_request(bundle: &Bundle) -> bool {
+  bundle.bundle_behavior != BundleBehavior::Inline && !bundle.target.environment.is_server()
+}
+
+/// Probability of downloading a file at least once, indexed by how many
+/// activation roots load it. Sample distinct roots uniformly without replacement.
+/// After the second activation, continuing with probability 3/4 gives sessions
+/// that go beyond the first root a mean length of five before truncation.
+fn session_probabilities(roots: usize, first_page_load_priority: f64) -> Vec<f64> {
+  const CONTINUE: f64 = 0.75;
+  const MAX_VISITS: usize = 20;
+  let mut probabilities = vec![0.0; roots + 1];
+  for (consumers, probability) in probabilities.iter_mut().enumerate().skip(1) {
+    // Until the first hit, all consuming roots remain in the sample pool.
+    let mut uncached = 1.0;
+    for visited in 0..roots.min(MAX_VISITS) {
+      let hit = uncached * consumers as f64 / (roots - visited) as f64;
+      *probability += hit;
+      if roots - visited == consumers {
+        break;
+      }
+      let continuation = if visited == 0 {
+        1.0 - first_page_load_priority
+      } else {
+        CONTINUE
+      };
+      uncached = (uncached - hit) * continuation;
+    }
+  }
+  probabilities
+}
+
 struct Model<'a> {
   /// Check every candidate against full recomputation; disabled for timing tests.
   #[cfg(test)]
@@ -381,6 +415,8 @@ struct Model<'a> {
   bundles: &'a [Bundle],
   /// Loading-boundary bundle indices; positions in this vector are root indices.
   roots: Vec<usize>,
+  /// Precomputed once so scoring a bundle takes constant time.
+  session_probabilities: Vec<f64>,
   /// Bundles whose payload must stay intact and live. They may still receive
   /// assets as hosts, and may donate copies to relieve request pressure.
   protected: FixedBitSet,
@@ -410,9 +446,10 @@ pub(super) fn optimize(
   resolutions: &mut HashMap<DependencyId, BundleGraphDependencyResolution>,
   options: &ParcelOptions,
 ) -> Result<(), DiagnosticList> {
-  if config.min_bundle_size == 0
+  if (config.min_bundle_size == 0
     && config.max_parallel_requests == 0
-    && config.compression == Compression::None
+    && config.compression == Compression::None)
+    || bundles.iter().all(|b| b.target.environment.is_server())
   {
     return Ok(());
   }
@@ -432,13 +469,17 @@ pub(super) fn optimize(
       // eagerly requested in the importing activation.
       protected.insert(target);
       let dep = &graph.asset(id.asset).dependencies[id.dependency];
+      // The importer never loads an `ImportType::None` target, so it's like a lazy one.
+      let unloaded = dep.import_type == ImportType::None;
       if dep.priority != Priority::Lazy
+        && !unloaded
         && (dep.priority == Priority::Parallel || dep.specifier_type != SpecifierType::Url)
         && dep.bundle_behavior != BundleBehavior::Isolated
         && bundles[target].bundle_behavior != BundleBehavior::Isolated
       {
         asset_requests[id.asset.index()].push(target);
       } else if dep.priority == Priority::Lazy
+        || unloaded
         || (dep.specifier_type == SpecifierType::Url && bundles[target].ty == AssetType::Js)
       {
         independent.insert(target);
@@ -472,9 +513,10 @@ pub(super) fn optimize(
   let mut hosts = FixedBitSet::with_capacity(bundles.len());
   let mut packagers = Vec::with_capacity(bundles.len());
   // Protected bundles cannot donate their payload, but may still receive assets
-  // as hosts. Manual groups and non-JS/inline/isolated bundles do neither.
+  // as hosts. Server, manual and non-JS/inline/isolated bundles do neither.
   for (index, bundle) in bundles.iter().enumerate() {
     let can_host = bundle.ty == AssetType::Js
+      && !bundle.target.environment.is_server()
       && bundle.bundle_behavior == BundleBehavior::None
       && !bundle
         .assets
@@ -510,6 +552,9 @@ pub(super) fn optimize(
   let mut rates = vec![0.0; graph.assets.len()];
   let mut seen = FixedBitSet::with_capacity(graph.assets.len());
   for bundle in bundles.iter() {
+    if bundle.target.environment.is_server() {
+      continue;
+    }
     for &a in &bundle.assets {
       if seen.contains(a.index()) {
         continue;
@@ -534,6 +579,7 @@ pub(super) fn optimize(
     check_deltas: true,
     config,
     bundles,
+    session_probabilities: session_probabilities(roots.len(), config.first_page_load_priority),
     roots,
     protected,
     hosts,
@@ -554,7 +600,9 @@ pub(super) fn optimize(
   let initial_state = model.state(&initial);
   let initial_requests: usize = initial_state.requests.iter().sum();
 
-  let (mut chosen, result) = model.run(initial, initial_state);
+  let mut search = Search::new(&model, initial, initial_state);
+  search.track_client_imports(graph);
+  let (mut chosen, result) = search.run();
   if !result.within_limits() {
     options.reporters.log(LogLevel::Warn, &format!(
       "Bundle consolidation left {} excess requests and {} undersized shared-bundle occurrences; no further safe merge was found.",
@@ -631,23 +679,13 @@ impl Model<'_> {
     if consumers == 0 {
       return 0.0;
     }
-    let n = self.roots.len();
-    // Assume a uniformly chosen first root and optionally a different second
-    // root. `second` counts a cache miss only on that second visit; invalidation
-    // adds the expected download after one edit, weighted by asset change rates.
-    let probability = consumers as f64 / n as f64;
-    let second = if n > 1 {
-      ((n - consumers) * consumers) as f64 / (n * (n - 1)) as f64
-    } else {
-      0.0
-    };
+    // Keep the expected reload after one edit independent of session length.
     let invalidation = if self.total_rate > 0.0 {
-      probability * rate / self.total_rate
+      consumers as f64 / self.roots.len() as f64 * rate / self.total_rate
     } else {
       0.0
     };
-    self.wire.size(size)
-      * (probability + (1.0 - self.config.first_page_load_priority) * second + invalidation)
+    self.wire.size(size) * (self.session_probabilities[consumers] + invalidation)
   }
 
   fn request_excess(&self, requests: usize) -> usize {
@@ -656,12 +694,6 @@ impl Model<'_> {
     } else {
       requests.saturating_sub(self.config.max_parallel_requests)
     }
-  }
-
-  fn run(&self, layout: Layout, state: State) -> (Layout, State) {
-    let mut search = Search::new(self, layout, state);
-    search.run();
-    (search.layout, search.state)
   }
 }
 
@@ -771,8 +803,8 @@ struct Search<'m, 'a> {
   state: State,
   /// Root index of each root bundle; `usize::MAX` otherwise.
   root_of: Vec<usize>,
-  /// Bundles that never count as requests.
-  inline: FixedBitSet,
+  /// Client bundle -> shared server bundles that need a common copy of its payload.
+  client_parents: HashMap<usize, Vec<usize>>,
   concave: bool,
   // Derived from the state after each move.
   /// Roots over the request limit.
@@ -810,16 +842,12 @@ impl<'m, 'a> Search<'m, 'a> {
     for (r, &b) in model.roots.iter().enumerate() {
       root_of[b] = r;
     }
-    let mut inline = FixedBitSet::with_capacity(bundles);
-    for (b, bundle) in model.bundles.iter().enumerate() {
-      inline.set(b, bundle.bundle_behavior == BundleBehavior::Inline);
-    }
     Search {
       model,
       layout,
       state,
       root_of,
-      inline,
+      client_parents: HashMap::new(),
       concave: !model.wire.is_linear(),
       pressured: FixedBitSet::with_capacity(roots),
       max_sizes: [0; 2],
@@ -841,11 +869,70 @@ impl<'m, 'a> Search<'m, 'a> {
     }
   }
 
+  /// Server code that imports client code may contain one list of the files it
+  /// needs, e.g. for a React client reference. All routes loading that server
+  /// code need a common copy of each synchronous client dependency.
+  /// Walk all client imports in a server bundle together, reusing its consumer
+  /// row throughout the search since server placements never change.
+  fn track_client_imports(&mut self, graph: &AssetGraph) {
+    use parcel_js::bundling::client_dependencies;
+
+    let mut stack = Vec::new();
+    let mut seen = FixedBitSet::new();
+    for (server, bundle) in self.model.bundles.iter().enumerate() {
+      if !bundle.target.environment.is_server()
+        || bundle.ty != AssetType::Js
+        || self.state.consumers[server].count_ones() < 2
+      {
+        continue;
+      }
+      for &index in &bundle.assets {
+        let asset = graph.asset(index);
+        for (i, target) in graph.resolved_dependencies_with_indices(asset) {
+          let dep = &asset.dependencies[i];
+          if dep.priority == Priority::Sync
+            && dep.specifier_type != SpecifierType::Url
+            && dep.bundle_behavior == BundleBehavior::None
+            && !graph.asset(target).target.environment.is_server()
+          {
+            stack.push(target);
+          }
+        }
+      }
+      if stack.is_empty() {
+        continue;
+      }
+      seen.grow(graph.assets.len());
+      seen.clear();
+      while let Some(index) = stack.pop() {
+        if seen.put(index.index()) {
+          continue;
+        }
+        stack.extend(client_dependencies(graph, graph.asset(index)));
+        let Some(placements) = self.layout.placements.get(index.index()) else {
+          continue;
+        };
+        for &client in placements {
+          // Availability may have removed this dependency from some routes.
+          // Preserve only common placements that actually exist.
+          if self.model.hosts.contains(client)
+            && self.state.consumers[server].is_subset(&self.state.consumers[client])
+          {
+            let parents = self.client_parents.entry(client).or_default();
+            if parents.last() != Some(&server) {
+              parents.push(server);
+            }
+          }
+        }
+      }
+    }
+  }
+
   /// Lazy greedy search: every popped candidate is re-scored against the
   /// current state and applied only while it still beats the next entry.
   /// Moves regenerate candidates for the bundles they touched; a final
   /// full sweep confirms that no acceptable move remains.
-  fn run(&mut self) {
+  fn run(mut self) -> (Layout, State) {
     self.refresh();
     self.sweep();
     loop {
@@ -881,6 +968,7 @@ impl<'m, 'a> Search<'m, 'a> {
     }
     // Refresh the totals a partial rebuild leaves stale.
     self.state.rebuild(self.model, &self.layout, None);
+    (self.layout, self.state)
   }
 
   fn sweep(&mut self) {
@@ -897,8 +985,25 @@ impl<'m, 'a> Search<'m, 'a> {
   }
 
   fn commit(&mut self, source: usize, hosts: &[usize], assessment: &Assessment) {
+    // A later merge of the receiving bundle must preserve the same placement.
+    if let Some(parents) = self.client_parents.remove(&source) {
+      for server in parents {
+        let target = self.client_destination(server, source, hosts).unwrap();
+        let parents = self.client_parents.entry(target).or_default();
+        if !parents.contains(&server) {
+          parents.push(server);
+        }
+      }
+    }
     let old_consumers = self.state.consumers[source].to_owned();
     let old_references = self.layout.references[source].clone();
+    // A leaf adds no outgoing edges to its hosts. When the redirects
+    // introduce no new edges either, only paths ending at source can change.
+    let only_removals = old_references.is_empty()
+      && self.state.loads[source].is_empty()
+      && assessment.redirects.iter().all(|&(parent, target)| {
+        parent == target || self.layout.references[parent].contains(&target)
+      });
     apply(
       &mut self.layout,
       &mut self.members,
@@ -907,12 +1012,19 @@ impl<'m, 'a> Search<'m, 'a> {
       &assessment.redirects,
       assessment.alive,
     );
-    self
-      .state
-      .rebuild(self.model, &self.layout, Some((source, hosts)));
+    if only_removals {
+      self.update_leaf(source, hosts, assessment.accepted.as_ref().unwrap());
+    } else {
+      self
+        .state
+        .rebuild(self.model, &self.layout, Some((source, hosts)));
+    }
     #[cfg(debug_assertions)]
     {
       let fresh = self.model.state(&self.layout);
+      debug_assert_eq!(self.state.reach, fresh.reach);
+      debug_assert_eq!(self.state.ref_parents, fresh.ref_parents);
+      debug_assert_eq!(self.state.load_parents, fresh.load_parents);
       debug_assert_eq!(self.state.consumers, fresh.consumers);
       debug_assert_eq!(self.state.requests, fresh.requests);
       debug_assert_eq!(self.state.sizes, fresh.sizes);
@@ -951,6 +1063,48 @@ impl<'m, 'a> Search<'m, 'a> {
         self.regenerate(b);
       }
     }
+  }
+
+  /// Refresh the leaf's column by walking its remaining parents backwards.
+  /// A parent whose direct edge was removed may still reach it transitively.
+  fn update_leaf(&mut self, source: usize, hosts: &[usize], verdict: &Verdict) {
+    let state = &mut self.state;
+    state.ref_parents[source].retain(|&p| self.layout.references[p].contains(&source));
+    state.row.clear();
+    state.pending.clear();
+    if self.layout.live.contains(source) {
+      state.row.insert(source);
+      state.pending.push(source);
+    }
+    while let Some(b) = state.pending.pop() {
+      for &p in state.ref_parents[b].iter().chain(&state.load_parents[b]) {
+        if !state.row.put(p) {
+          state.pending.push(p);
+        }
+      }
+    }
+    for b in 0..state.reach.rows() {
+      state.reach.set(b, source, state.row.contains(b));
+    }
+
+    // assess just computed the exact set of roots losing this request.
+    state.consumers[source].difference_with(self.dropped.bits());
+    for r in self.dropped.ones() {
+      state.requests[r] -= 1;
+    }
+    for &host in hosts {
+      state.measure(self.model, &self.layout, host);
+    }
+    for b in std::iter::once(source).chain(hosts.iter().copied()) {
+      state.costs[b] = self.model.bundle_cost(
+        state.sizes[b],
+        state.rates[b],
+        state.consumers[b].count_ones(),
+      );
+    }
+    state.small = verdict.small;
+    state.excess = verdict.excess;
+    state.cost = state.costs.iter().sum();
   }
 
   fn refresh(&mut self) {
@@ -1078,6 +1232,19 @@ impl<'m, 'a> Search<'m, 'a> {
     target
   }
 
+  /// If any consumer of this reference loses the source, one replacement
+  /// must cover them all. Copies for unrelated routes are unrestricted.
+  fn client_destination(&self, server: usize, source: usize, hosts: &[usize]) -> Option<usize> {
+    let consumers = &self.state.consumers;
+    if consumers[server].is_disjoint(self.dropped.bits()) {
+      return Some(source);
+    }
+    hosts
+      .iter()
+      .copied()
+      .find(|&h| consumers[server].is_subset(&consumers[h]))
+  }
+
   /// Score moving the source's payload into `hosts`, in closed form. Returns
   /// `None` when a precondition no longer holds; otherwise the assessment
   /// says whether the move is acceptable and what it changes.
@@ -1117,6 +1284,11 @@ impl<'m, 'a> Search<'m, 'a> {
       }
     }
     self.covered = covered;
+    if let Some(parents) = self.client_parents.get(&source) {
+      for &server in parents {
+        self.client_destination(server, source, hosts)?;
+      }
+    }
     let redirects: Vec<(usize, usize)> = self
       .redirect_touched
       .iter()
@@ -1148,7 +1320,7 @@ impl<'m, 'a> Search<'m, 'a> {
     let state = &self.state;
     let model = self.model;
     // Every accepted move must free a request somewhere.
-    if self.inline.contains(source) || self.dropped.is_clear() {
+    if !counts_as_request(&model.bundles[source]) || self.dropped.is_clear() {
       return None;
     }
     // A copy is an extra download for any root that still loads the source,
@@ -1188,8 +1360,9 @@ impl<'m, 'a> Search<'m, 'a> {
     }
     let dropped = self.dropped.count_ones(..);
     let excess = state.excess - self.dropped.intersection_count(&self.pressured);
+    let source_undersized = model.undersized(source, size);
     let mut small = state.small;
-    if model.undersized(source, size) {
+    if source_undersized {
       small -= dropped;
     }
     let mut change = 0.0;
@@ -1204,8 +1377,11 @@ impl<'m, 'a> Search<'m, 'a> {
     }
     let k = state.consumers[source].count_ones();
     change += model.bundle_cost(size, state.rates[source], k - dropped) - state.costs[source];
-    // Accept a move only when it strictly reduces the remaining violations or
-    // strictly reduces cost; either alone qualifies, and neither can worsen.
+    // Growing a small host alone doesn't justify paying to copy a shared
+    // payload that already meets the minimum.
+    if change > COST_EPSILON && excess == state.excess && !source_undersized {
+      return None;
+    }
     let relief = (state.small + state.excess) - (small + excess);
     if relief == 0 && change >= -COST_EPSILON {
       return None;

@@ -1,0 +1,10 @@
+{
+  "description": "a stylesheet shared by two server entries goes under client when either entry uses its dist directory",
+  "input": "server.js",
+  "options": {"contentHash": false},
+  "bundles": [
+    {"distDir": "dist/one", "assets": ["server.js"], "contains": ["resolve(\"client/style-"]},
+    {"distDir": "dist/two", "assets": ["server.js"], "contains": ["client/style-"]},
+    {"distDir": "dist/two", "assets": ["style.css"], "environment": "browser"}
+  ]
+}

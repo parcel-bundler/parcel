@@ -1,0 +1,15 @@
+{
+  "private": true,
+  "type": "module",
+  "targets": {
+    "default": {
+      "context": "node",
+      "outputFormat": "esmodule",
+      "environments": {
+        "browser": {
+          "isomorphic": true
+        }
+      }
+    }
+  }
+}

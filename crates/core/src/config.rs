@@ -5,16 +5,20 @@ use serde::Deserialize;
 use std::{borrow::Cow, collections::HashSet, ffi::OsStr, path::Path, slice, sync::Arc};
 
 use crate::{
-  Diagnostic, DiagnosticList, FileSystem, ImportType, PathId, SourceUrl, bundler::Bundler,
-  namer::Namer, optimizer::Optimizer, reporter::Reporter, resolver::Resolver,
-  transformer::Transformer,
+  Diagnostic, DiagnosticList, EntryResolver, FileSystem, ImportType, PathId, SourceUrl,
+  bundler::Bundler, linker::Linker, namer::Namer, optimizer::Optimizer, reporter::Reporter,
+  resolver::Resolver, transformer::Transformer,
 };
 
 pub struct ParcelConfig {
+  /// Resolve the entries the build is given. With none, Parcel's own resolves them (see
+  /// `DefaultEntryResolver`).
+  pub entry_resolvers: Vec<Arc<dyn EntryResolver>>,
   pub resolvers: Vec<Arc<dyn Resolver>>,
   pub transformers: PipelineMap<dyn Transformer>,
   pub bundler: Arc<dyn Bundler>,
   pub namers: Vec<Arc<dyn Namer>>,
+  pub linkers: Vec<Arc<dyn Linker>>,
   pub optimizers: PipelineMap<dyn Optimizer>,
   pub compressors: PipelineMap<()>,
   pub reporters: Vec<Arc<dyn Reporter>>,
@@ -483,10 +487,13 @@ impl PresetWithConfig {
 #[derive(Deserialize)]
 struct RawParcelConfig {
   extends: Option<ParcelConfigExtends>,
+  #[serde(rename = "entryResolvers")]
+  entry_resolvers: Option<RawPipeline>,
   resolvers: Option<RawPipeline>,
   transformers: Option<RawPipelineMap>,
   bundler: Option<PluginWithConfig>,
   namers: Option<RawPipeline>,
+  linkers: Option<RawPipeline>,
   optimizers: Option<RawPipelineMap>,
   reporters: Option<RawPipeline>,
 }
@@ -517,6 +524,14 @@ pub trait PluginFactory {
     from: PathId,
     options: Option<&serde_json::Value>,
   ) -> Result<ParcelConfig, DiagnosticList>;
+  fn entry_resolver(
+    &self,
+    name: &str,
+    _config: Option<serde_json::Value>,
+    _from: PathId,
+  ) -> Result<Arc<dyn EntryResolver>, DiagnosticList> {
+    Err(Diagnostic::from_message(format!("Could not find entry resolver {}", name)).into())
+  }
   fn resolver(
     &self,
     name: &str,
@@ -541,6 +556,14 @@ pub trait PluginFactory {
     config: Option<serde_json::Value>,
     from: PathId,
   ) -> Result<Arc<dyn Namer>, DiagnosticList>;
+  fn linker(
+    &self,
+    name: &str,
+    _config: Option<serde_json::Value>,
+    _from: PathId,
+  ) -> Result<Arc<dyn Linker>, DiagnosticList> {
+    Err(Diagnostic::from_message(format!("Could not find linker {}", name)).into())
+  }
   fn optimizer(
     &self,
     name: &str,
@@ -597,18 +620,27 @@ impl RawParcelConfig {
     }
     .ok_or_else(|| Diagnostic::from_message("Config does not have a bundler".into()))?;
 
+    let mut extended_entry_resolvers = Vec::new();
     let mut extended_resolvers = Vec::new();
     let mut extended_namers = Vec::new();
     let mut extended_reporters = Vec::new();
+    let mut extended_linkers = Vec::new();
     for config in extends {
+      extended_entry_resolvers.extend(config.entry_resolvers);
       extended_resolvers.extend(config.resolvers);
       extended_namers.extend(config.namers);
+      extended_linkers.extend(config.linkers);
       extended_reporters.extend(config.reporters);
       transformers.0.extend(config.transformers.0);
       optimizers.0.extend(config.optimizers.0);
     }
 
     Ok(ParcelConfig {
+      entry_resolvers: self.entry_resolvers.unwrap_or_default().resolve_extended(
+        &ctx,
+        &|name, config| factory.entry_resolver(name, config, from),
+        extended_entry_resolvers.into_iter(),
+      )?,
       resolvers: self.resolvers.unwrap_or_default().resolve_extended(
         &ctx,
         &|name, config| factory.resolver(name, config, from),
@@ -620,6 +652,11 @@ impl RawParcelConfig {
         &ctx,
         &|name, config| factory.namer(name, config, from),
         extended_namers.into_iter(),
+      )?,
+      linkers: self.linkers.unwrap_or_default().resolve_extended(
+        &ctx,
+        &|name, config| factory.linker(name, config, from),
+        extended_linkers.into_iter(),
       )?,
       optimizers,
       compressors: Default::default(),

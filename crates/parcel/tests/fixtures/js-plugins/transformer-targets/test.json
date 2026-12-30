@@ -1,0 +1,11 @@
+{
+  "description": "a transformer compiling text to JS can switch to each entry's configured browser target",
+  "options": {"config": ".parcelrc"},
+  "input": ".",
+  "bundles": [
+    {"assets": ["one.js", "shared.txt"], "environment": "node"},
+    {"assets": ["two.js", "shared.txt"], "environment": "node"},
+    {"assets": ["client.js"], "environment": "browser", "distDir": "dist/one"},
+    {"assets": ["client.js"], "environment": "browser", "distDir": "dist/two"}
+  ]
+}

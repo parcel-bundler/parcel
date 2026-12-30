@@ -8,11 +8,13 @@ mod chunked_text;
 mod config;
 mod content;
 mod context;
+mod defines;
 mod dependency;
 mod diagnostic;
 mod entry;
 mod fs;
 mod invalidations;
+mod linker;
 mod location;
 mod namer;
 mod optimizer;
@@ -47,11 +49,16 @@ pub use chunked_text::{ChunkedText, ChunkedTextContent};
 pub use config::*;
 pub use content::*;
 pub use context::PluginContext;
+pub use defines::Defines;
 pub use dependency::*;
 pub use diagnostic::*;
 pub use entry::*;
 pub use fs::*;
 pub use invalidations::*;
+pub use linker::{
+  CodePart, GenerateDependency, GeneratedCode, GeneratedFor, GeneratedModule, LinkDependency,
+  LinkKey, LinkTable, Linker,
+};
 pub use location::*;
 pub use namer::*;
 pub use optimizer::Optimizer;
@@ -61,7 +68,7 @@ use packaging::{Packaged, PrevBundle, bundle_content};
 pub use parcel_sourcemap::SourceMap as InputSourceMap;
 pub use path::{PathId, SubPath};
 pub use reporter::*;
-pub use resolver::Resolver;
+pub use resolver::{LoadContent, ModuleGenerator, Resolver};
 pub use source_map::{bundle_source_root, compose_source_map, input_source_map};
 pub use target::*;
 pub use transformer::Transformer;
@@ -89,6 +96,12 @@ pub struct Parcel {
   /// As `prev_bundles`, for inline bundles (which have no dist path), keyed by bundle id.
   /// A dirty inline bundle re-packages every bundle its content is embedded in.
   prev_inline_bundles: HashMap<u64, Vec<AssetIndex>>,
+  /// The files entry resolvers generated in the previous build, with hashes of their contents, so
+  /// unchanged files aren't written again and files no longer generated are deleted.
+  prev_outputs: HashMap<PathId, u64>,
+  /// The entries each entry resolver resolved, which it generates outputs for from each finished
+  /// build.
+  entry_resolutions: Vec<ResolvedEntries>,
   /// Original constructor inputs, retained so the build can be recreated from scratch when a
   /// configuration file changes.
   entries: Vec<String>,
@@ -98,6 +111,11 @@ pub struct Parcel {
   /// runtimes since. A change to any of them requires a full rebuild rather than an incremental
   /// one.
   config_invalidations: InvalidationMap,
+  /// Files read by namers, linkers and optimizers through `options.bundle_fs()`. A change to any
+  /// of them names, links and packages every bundle again, without transforming any asset again.
+  bundle_invalidations: InvalidationMap,
+  /// Whether the next build packages every bundle again, because of `bundle_invalidations`.
+  repackage: bool,
 }
 
 #[derive(Debug)]
@@ -106,6 +124,9 @@ pub struct BuildResult<'a> {
   pub changed_assets: Vec<AssetIndex>,
   /// True when the set of bundle output paths changed compared with the previous build.
   pub output_paths_changed: bool,
+  /// True when every bundle was packaged again because a file read by a namer, linker or optimizer
+  /// changed. Which assets that affects isn't known, so there is no incremental update.
+  pub repackaged: bool,
 }
 
 impl<'a> BuildResult<'a> {
@@ -126,12 +147,15 @@ pub struct InvalidateResult {
   /// True if a configuration file changed and the `Parcel` was rebuilt from scratch. In that case
   /// `affected` is empty and the next `build()` performs a full build.
   pub config_changed: bool,
+  /// True if a file read by a namer, linker or optimizer changed, so the next `build()` names, links
+  /// and packages every bundle again.
+  pub repackage: bool,
 }
 
 impl InvalidateResult {
   /// Whether the next `build()` will produce different output (and is therefore worth running).
   pub fn needs_rebuild(&self) -> bool {
-    self.config_changed || !self.affected.is_empty()
+    self.config_changed || self.repackage || !self.affected.is_empty()
   }
 }
 
@@ -155,9 +179,10 @@ impl Parcel {
     let mut options = options;
     options.input_fs = tracker.clone();
 
-    let (resolved_entries, project_root) = resolve_entries(entries, &options)?;
+    let expanded_entries = expand_entries(entries, &options)?;
+    let project_root = find_project_root(&*options.input_fs, &expanded_entries, options.cwd);
 
-    let mut env = options.env;
+    let mut env = options.env.clone();
     load_dotenv(project_root, &*options.input_fs, &mut env)?;
 
     let content_hash = options
@@ -170,6 +195,7 @@ impl Parcel {
     // fails. Files plugins read go through the tracker, so a change to one rebuilds the `Parcel`
     // and initializes them again.
     let config_reporters = Reporters::new(options.reporters.clone(), options.log_level.clone());
+    let default_target_options = DefaultTargetOptions::new(&options);
     let config_options = Arc::new(ParcelOptions {
       env: env.clone(),
       mode: options.mode.clone(),
@@ -182,6 +208,8 @@ impl Parcel {
       reporters: config_reporters.clone(),
       content_hash,
       plugin_tracker: None,
+      bundle_tracker: None,
+      default_target_options: default_target_options.clone(),
     });
     config_reporters.attach(Arc::downgrade(&config_options));
     let factory = make_factory(config_options.clone());
@@ -189,7 +217,8 @@ impl Parcel {
 
     let config_file = options
       .config
-      .map(|c| options.cwd.join(Path::new(&c)))
+      .as_ref()
+      .map(|c| options.cwd.join(Path::new(c)))
       .unwrap_or_else(|| project_root.child(".parcelrc"));
     let config = Arc::new(
       if options
@@ -203,26 +232,22 @@ impl Parcel {
       },
     );
 
-    // The tracker accumulated the files read while loading configuration. Fold them into a map
-    // keyed by a single sentinel index. Entry source files are stat'd while resolving entries, but
-    // editing one should trigger an incremental rebuild, not a full one — so drop them.
-    let mut config_invalidations = InvalidationMap::default();
-    config_invalidations.add(AssetNodeIndex(0), tracker.take());
-    for entry in &resolved_entries {
-      if let Ok(url) = entry.url.to_file_path() {
-        config_invalidations.on_file_change.remove(&url);
-        config_invalidations.on_file_create_path.remove(&url);
-        // Deleting an entry is a config-level change, not an incremental one: glob entries
-        // must be re-globbed so the entry disappears from the build, and deleting a file
-        // entry fails the recreate with a clear "entry not found" error while the last good
-        // build stays usable.
-        config_invalidations
-          .on_file_delete
-          .entry(url)
-          .or_default()
-          .push(AssetNodeIndex(0));
+    // Files entry resolvers read are tracked like configuration: changing one, e.g. creating a
+    // file a framework generates a default for, resolves the entries again.
+    let (resolved_entries, entry_resolutions) =
+      resolve_entries_with_resolvers(&expanded_entries, &config.entry_resolvers, &config_options)?;
+
+    // The default resolver's glob and kind checks only track deletion of existing entries.
+    // Keep any explicit reads by plugins, even when the file they read is itself an entry.
+    let mut invalidations = tracker.take();
+    for entry in resolved_entries.iter().filter(|entry| entry.is_file()) {
+      if let Ok(path) = entry.url.to_file_path() {
+        // A resolver may return a file without probing it. Deleting it still changes the entries.
+        invalidations.invalidate_on_file_delete(path);
       }
     }
+    let mut config_invalidations = InvalidationMap::default();
+    config_invalidations.add(AssetNodeIndex(0), invalidations);
 
     let mut reporters = config.reporters.clone();
     reporters.extend(options.reporters.into_iter());
@@ -239,6 +264,8 @@ impl Parcel {
       reporters: reporters.clone(),
       content_hash,
       plugin_tracker: Some(Arc::new(TrackingFileSystem::new(cached_fs.clone()))),
+      bundle_tracker: Some(Arc::new(TrackingFileSystem::new(cached_fs.clone()))),
+      default_target_options,
     });
 
     // Weak, so the options may own the reporters without the two keeping each
@@ -260,10 +287,14 @@ impl Parcel {
       cached_fs,
       prev_bundles: HashMap::new(),
       prev_inline_bundles: HashMap::new(),
+      prev_outputs: HashMap::new(),
+      entry_resolutions,
       entries: entries.clone(),
       build_options,
       make_factory,
       config_invalidations,
+      bundle_invalidations: InvalidationMap::default(),
+      repackage: false,
     })
   }
 
@@ -304,7 +335,26 @@ impl Parcel {
       return Ok(InvalidateResult {
         affected: HashSet::new(),
         config_changed: true,
+        repackage: false,
       });
+    }
+
+    // Unlike configuration, these reads don't rebuild from scratch. Once they match, the map starts
+    // over: namers and linkers run on every build, and the next build packages, so optimizes, every
+    // bundle, so they read all they depend on again.
+    if let Some(tracker) = &self.options.bundle_tracker {
+      self
+        .bundle_invalidations
+        .add(AssetNodeIndex(0), tracker.take());
+      self.bundle_invalidations.dedup();
+    }
+    if !self
+      .bundle_invalidations
+      .invalidate(changed, created, deleted)
+      .is_empty()
+    {
+      self.repackage = true;
+      self.bundle_invalidations = InvalidationMap::default();
     }
 
     let paths: Vec<PathId> = changed
@@ -321,6 +371,7 @@ impl Parcel {
     Ok(InvalidateResult {
       affected: affected.into_iter().collect(),
       config_changed: false,
+      repackage: self.repackage,
     })
   }
 
@@ -337,6 +388,7 @@ impl Parcel {
     // bundles no longer exist.
     parcel.prev_bundles = std::mem::take(&mut self.prev_bundles);
     parcel.prev_inline_bundles = std::mem::take(&mut self.prev_inline_bundles);
+    parcel.prev_outputs = std::mem::take(&mut self.prev_outputs);
     *self = parcel;
     Ok(())
   }
@@ -385,20 +437,31 @@ impl Parcel {
   fn build_uninstrumented(&mut self) -> Result<BuildResult<'_>, DiagnosticList> {
     let result = self.asset_graph_builder.build_with_changes()?;
     let changed_assets = result.changed_assets;
+    let repackaged = self.repackage;
     let (bundle_graph, output_paths_changed) = bundle_and_package(
       result.asset_graph,
       &self.config,
       &self.options,
       &changed_assets,
       &result.changed_requests,
+      repackaged,
       &mut self.prev_bundles,
       &mut self.prev_inline_bundles,
     )?;
+    write_generated_outputs(
+      &bundle_graph,
+      &self.entry_resolutions,
+      &self.options,
+      &mut self.prev_outputs,
+    )?;
+    // Cleared once packaging succeeds, so the build after a failed one still packages every bundle.
+    self.repackage = false;
 
     Ok(BuildResult {
       bundle_graph,
       changed_assets,
       output_paths_changed,
+      repackaged,
     })
   }
 
@@ -413,6 +476,8 @@ impl Parcel {
       options,
       mut prev_bundles,
       mut prev_inline_bundles,
+      mut prev_outputs,
+      entry_resolutions,
       ..
     } = self;
 
@@ -430,9 +495,14 @@ impl Parcel {
       &options,
       &result.changed_assets,
       &result.changed_requests,
+      false,
       &mut prev_bundles,
       &mut prev_inline_bundles,
-    ) {
+    )
+    .and_then(|result| {
+      write_generated_outputs(&result.0, &entry_resolutions, &options, &mut prev_outputs)?;
+      Ok(result)
+    }) {
       Ok(bundle_graph) => bundle_graph,
       Err(error) => {
         reporters.build_failure(&error);
@@ -456,11 +526,16 @@ fn bundle_and_package<'a>(
   options: &ParcelOptions,
   changed_assets: &[AssetIndex],
   changed_requests: &[AssetIndex],
+  repackage: bool,
   prev_bundles: &mut HashMap<PathId, PrevBundle>,
   prev_inline_bundles: &mut HashMap<u64, Vec<AssetIndex>>,
 ) -> Result<(BundleGraph<'a>, bool), DiagnosticList> {
   // Group assets into bundles.
-  let bundle_graph = bundle(asset_graph, config, options)?;
+  let source_count = asset_graph.assets.len();
+  let mut bundle_graph = bundle(asset_graph, config, options)?;
+  // Decide what importers see for dependencies that need generated modules.
+  let links = linker::link(&bundle_graph, &config.linkers, options)?;
+  bundle_graph.set_links(links);
   let bundles = &bundle_graph.bundles;
 
   // Diff the new bundle graph against the previous build's metadata to find dirty bundles.
@@ -481,21 +556,46 @@ fn bundle_and_package<'a>(
   let mut sorted_assets = Vec::with_capacity(bundles.len());
 
   for (bundle_index, bundle) in bundles.iter().enumerate() {
+    // Synthetic indices and retargeted imports are local to this bundling pass. Until
+    // we track their identities across builds, don't reuse these bundles in either
+    // direction (including the rebuild that rejoins a previously split module).
+    if bundle_graph.asset_graph.assets.len() > source_count
+      && (bundle.assets.iter().any(|&i| {
+        i.index() >= source_count
+          || bundle_graph
+            .asset_graph
+            .asset(i)
+            .flags
+            .contains(AssetFlags::HAS_SPLIT_IMPORTS)
+      }) || (bundle_graph.linked_modules(bundle)).any(|module| {
+        module
+          .referenced_assets()
+          .any(|i| i.index() >= source_count)
+      }))
+    {
+      dirty[bundle_index] = true;
+      sorted_assets.push((None, 0));
+      continue;
+    }
     let mut assets = bundle.assets.clone();
     assets.sort_unstable();
 
-    let prev_assets = if bundle.bundle_behavior == BundleBehavior::Inline {
-      prev_inline_bundles.get(&bundle.id)
+    let links = bundle_graph.links().hash_bundle(bundle.id, &assets);
+    // TODO: track links of inline bundles too. Nothing links dependencies of assets in them yet.
+    let (prev_assets, prev_links) = if bundle.bundle_behavior == BundleBehavior::Inline {
+      (prev_inline_bundles.get(&bundle.id), links)
     } else {
-      prev_bundles
-        .get(&bundle.dist_path.unwrap())
-        .map(|prev| &prev.assets)
+      match prev_bundles.get(&bundle.dist_path.unwrap()) {
+        Some(prev) => (prev.assets.as_ref(), prev.links),
+        None => (None, links),
+      }
     };
 
     dirty[bundle_index] = match prev_assets {
       None => true,
       Some(prev_assets) => {
         *prev_assets != assets
+          || prev_links != links
           || bundle.assets.iter().any(|i| changed.contains(i.index()))
           || (!changed.is_clear()
             && bundle_content(&bundle_graph, bundle).is_some_and(|content| {
@@ -510,7 +610,7 @@ fn bundle_and_package<'a>(
     if bundle.bundle_behavior == BundleBehavior::Inline {
       new_prev_inline.insert(bundle.id, assets.clone());
     }
-    sorted_assets.push(assets);
+    sorted_assets.push((Some(assets), links));
   }
 
   // An inline bundle's content is embedded in the bundles referencing it rather than written
@@ -560,7 +660,7 @@ fn bundle_and_package<'a>(
     || prev_bundles
       .keys()
       .any(|template| !template_paths.contains(template));
-  if output_paths_changed {
+  if output_paths_changed || repackage {
     dirty.fill(true);
   }
 
@@ -673,19 +773,99 @@ fn bundle_and_package<'a>(
     .zip(sorted_assets)
     .zip(content_hashes)
     .filter(|((bundle, _), _)| bundle.bundle_behavior != BundleBehavior::Inline)
-    .map(|((bundle, assets), content_hash)| {
+    .map(|((bundle, (assets, links)), content_hash)| {
       (
         bundle.dist_path.unwrap(),
         PrevBundle {
           assets,
           final_path: bundle.dist_path(),
           content_hash,
+          links,
         },
       )
     })
     .collect();
 
   Ok((bundle_graph, output_paths_changed))
+}
+
+/// Writes the files entry resolvers generate from the finished build, skipping those whose
+/// contents didn't change, and deletes those the previous build generated but this one doesn't.
+fn write_generated_outputs(
+  bundle_graph: &BundleGraph,
+  entry_resolutions: &[ResolvedEntries],
+  options: &ParcelOptions,
+  prev_outputs: &mut HashMap<PathId, u64>,
+) -> Result<(), DiagnosticList> {
+  let bundle_paths: HashSet<PathId> = bundle_graph
+    .bundles
+    .iter()
+    .filter(|bundle| bundle.bundle_behavior != BundleBehavior::Inline)
+    .map(|bundle| bundle.dist_path())
+    .collect();
+
+  let mut outputs: HashMap<PathId, u64> = HashMap::new();
+  for resolved in entry_resolutions {
+    let entries = resolved.built(bundle_graph);
+    for output in resolved
+      .resolver
+      .generate_outputs(&entries, bundle_graph, options)?
+    {
+      if bundle_paths.contains(&output.path) {
+        return Err(
+          Diagnostic::from_message(format!(
+            "An entry resolver generated {:?}, which is also a bundle's output",
+            output.path
+          ))
+          .into(),
+        );
+      }
+      let hash = xxhash_rust::xxh3::xxh3_64(&output.contents);
+      if outputs.insert(output.path, hash).is_some() {
+        return Err(
+          Diagnostic::from_message(format!("{:?} was generated more than once", output.path))
+            .into(),
+        );
+      }
+      // A file that was deleted since it was written is written again.
+      if prev_outputs.get(&output.path) == Some(&hash)
+        && options
+          .output_fs
+          .kind(output.path)
+          .contains(FileKind::IS_FILE)
+      {
+        continue;
+      }
+      let write = || -> std::io::Result<()> {
+        if let Some(parent) = output.path.parent() {
+          options.output_fs.create_dir_all(parent)?;
+        }
+        options.output_fs.write(output.path, &output.contents)
+      };
+      write().map_err(|e| {
+        Diagnostic::from_message(format!("Failed to write {:?}: {}", output.path, e))
+      })?;
+    }
+  }
+
+  for &stale in prev_outputs.keys() {
+    // A file a bundle writes now is no longer stale.
+    if outputs.contains_key(&stale) || bundle_paths.contains(&stale) {
+      continue;
+    }
+    match options.output_fs.remove_file(stale) {
+      Ok(()) => {}
+      Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+      Err(e) => {
+        return Err(
+          Diagnostic::from_message(format!("Failed to remove stale {:?}: {}", stale, e)).into(),
+        );
+      }
+    }
+  }
+
+  *prev_outputs = outputs;
+  Ok(())
 }
 
 pub fn build(

@@ -1,0 +1,14 @@
+[
+  {
+    "description": "a linker can replace symbols of async, CommonJS, re-exported and lazy modules",
+    "input": "index.js",
+    "options": {"config": ".parcelrc"},
+    "output": [{"linked": "awaited"}, {"linked": {"dynamic": 1}}, {"a": {"linked": "a"}, "b": {"linked": "b"}, "other": "other"}, {"linked": "lazy"}, 1]
+  },
+  {
+    "description": "a linker can replace symbols of async, CommonJS, re-exported and lazy modules in optimized builds",
+    "input": "index.js",
+    "options": {"mode": "production", "minify": true, "config": ".parcelrc"},
+    "output": [{"linked": "awaited"}, {"linked": {"dynamic": 1}}, {"a": {"linked": "a"}, "b": {"linked": "b"}, "other": "other"}, {"linked": "lazy"}, 1]
+  }
+]

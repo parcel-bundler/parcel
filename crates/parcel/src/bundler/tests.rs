@@ -579,6 +579,7 @@ fn asset_graph(
       bundle_behavior: BundleBehavior::None,
       flags: AssetFlags::SIDE_EFFECTS,
       unique_key: None,
+      tags: Default::default(),
       dependencies: Vec::new(),
       symbols: AssetSymbols::default(),
     })
@@ -600,7 +601,6 @@ fn asset_graph(
       conditions: Default::default(),
       resolution: DependencyResolution::Asset(AssetNodeIndex::from_index(target)),
       concurrent_group: 0,
-      custom_conditions: Default::default(),
     });
   }
   AssetGraph {
@@ -618,6 +618,7 @@ fn asset_graph(
           url: assets[asset].loc.url.clone(),
           target: assets[asset].target.clone(),
           dist_entry: None,
+          content: None,
           asset: Some(AssetNodeIndex::from_index(asset)),
           loc: None,
         })
@@ -1336,6 +1337,56 @@ fn synchronous_reachability_handles_deep_graphs_and_already_visited_roots() {
     roots.len()
   );
   assert_eq!(reachability.class_count(), roots.len() + 1);
+}
+
+#[test]
+fn server_files_do_not_spend_the_client_request_budget() {
+  // Each route has two server files (entry + layout) and two client files
+  // (widget + shared dependency). Only the latter pair can consolidate.
+  for (limit, client_files) in [(2, 3), (1, 2)] {
+    let mut graph = asset_graph(
+      6,
+      &[0, 1],
+      &[
+        (0, 2, Priority::Sync),
+        (1, 2, Priority::Sync),
+        (0, 3, Priority::Sync),
+        (1, 4, Priority::Sync),
+        (3, 5, Priority::Sync),
+        (4, 5, Priority::Sync),
+      ],
+    );
+    for (i, asset) in graph.assets.to_mut().iter_mut().enumerate() {
+      std::sync::Arc::make_mut(&mut asset.target).environment = if i < 3 {
+        Environment::Node
+      } else {
+        Environment::Browser
+      };
+    }
+    let graph = DefaultBundler {
+      min_bundle_size: 0,
+      max_parallel_requests: limit,
+      compression: Compression::None,
+      ..Default::default()
+    }
+    .bundle(
+      graph,
+      &ParcelOptions {
+        mode: BuildMode::Production,
+        ..Default::default()
+      },
+    )
+    .unwrap();
+    let count = |env| {
+      graph
+        .bundles
+        .iter()
+        .filter(|b| b.target.environment == env)
+        .count()
+    };
+    assert_eq!(count(Environment::Node), 3);
+    assert_eq!(count(Environment::Browser), client_files);
+  }
 }
 
 #[test]

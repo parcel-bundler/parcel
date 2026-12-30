@@ -112,7 +112,7 @@ impl Transformer for CssTransformer {
     mut asset: Asset,
     ctx: &parcel_core::PluginContext,
   ) -> Result<Asset, DiagnosticList> {
-    asset.target = Target::normalize(&asset.target, &asset.ty);
+    asset.target = asset.target.for_static();
     let options = ctx.options;
     let code = asset.content.read()?;
     let code = std::str::from_utf8(&code)?;
@@ -257,10 +257,9 @@ impl Transformer for CssTransformer {
                 placeholder: None,
                 resolve_from: Some(asset.loc.url.clone()),
                 range: None,
-                conditions: ExportsCondition::STYLE,
+                conditions: (ExportsCondition::STYLE).into(),
                 resolution: DependencyResolution::None,
                 concurrent_group: 0,
-                custom_conditions: Default::default(),
               });
 
               // Only this class uses the composed class, so it is only needed if this class is.
@@ -306,10 +305,9 @@ impl Transformer for CssTransformer {
                 placeholder: None,
                 resolve_from: Some(asset.loc.url.clone()),
                 range: None,
-                conditions: ExportsCondition::STYLE,
+                conditions: (ExportsCondition::STYLE).into(),
                 resolution: DependencyResolution::None,
                 concurrent_group: 0,
-                custom_conditions: Default::default(),
               });
 
               let index = asset.symbols.imports.len();
@@ -364,7 +362,7 @@ impl Transformer for CssTransformer {
 
 /// The importing asset's target without any style condition, for dependencies
 /// on other asset types: conditions only apply along the stylesheet `@import`
-/// chain, and `Target::normalize` strips them from other types as a backstop.
+/// chain.
 fn unconditional(target: &Arc<Target>) -> Arc<Target> {
   if target.style_condition.is_some() {
     Arc::new(Target {
@@ -518,10 +516,9 @@ impl<'i, 'a> lightningcss::visitor::Visitor<'i> for DependencyCollector<'a> {
         placeholder: None,
         resolve_from: Some(self.url.clone()),
         range: None,
-        conditions: ExportsCondition::STYLE,
+        conditions: (ExportsCondition::STYLE).into(),
         resolution: DependencyResolution::None,
         concurrent_group: 0,
-        custom_conditions: Default::default(),
       });
 
       Ok(())
@@ -604,10 +601,9 @@ impl<'i, 'a> lightningcss::visitor::Visitor<'i> for DependencyCollector<'a> {
       placeholder: None,
       resolve_from: Some(self.url.clone()),
       range: None,
-      conditions: ExportsCondition::empty(),
+      conditions: Default::default(),
       resolution: DependencyResolution::None,
       concurrent_group: 0,
-      custom_conditions: Default::default(),
     };
 
     // Whether the url() is an image or references an element (e.g. a mask or filter) depends on
@@ -635,7 +631,7 @@ impl Transformer for StyleAttrTransformer {
     mut asset: Asset,
     ctx: &parcel_core::PluginContext,
   ) -> Result<Asset, DiagnosticList> {
-    asset.target = Target::normalize(&asset.target, &asset.ty);
+    asset.target = asset.target.for_static();
     let options = ctx.options;
     let code = asset.content.read()?;
     let code = std::str::from_utf8(&code)?;

@@ -1,0 +1,7 @@
+{
+  "name": "react-server-shared-client-placement-test",
+  "private": true,
+  "dependencies": {
+    "react": "^19"
+  }
+}

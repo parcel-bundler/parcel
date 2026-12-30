@@ -5,10 +5,21 @@ use parcel_core::*;
 use parcel_css::{css_module_export_sources, resolve_css_module_export};
 
 use super::{
-  LocalModules, ModuleId, Resolution, rsc,
+  LocalModules, ModuleId, Resolution,
+  assets::{assets_bundle, assets_bundle_dependencies},
   synthetic::{BundleShim, InlineType, SyntheticAsset},
 };
 use crate::{JsContent, packager::tree_shake::ResolvedSymbol, runtime_modules::EsmHelpers};
+
+/// The specifier a bundle imports an external module by: with the `node:` scheme for a Node
+/// built-in when the target's environment requires it (Deno and workerd).
+pub(super) fn external_specifier<'a>(specifier: &'a str, target: &Target) -> Cow<'a, str> {
+  if target.environment.requires_node_scheme() && parcel_resolver::is_bare_builtin(specifier) {
+    Cow::Owned(format!("node:{specifier}"))
+  } else {
+    Cow::Borrowed(specifier)
+  }
+}
 
 pub(super) fn is_inline_bundle_dependency(dependency: &Dependency, bundle: &Bundle) -> bool {
   dependency.bundle_behavior == BundleBehavior::Inline
@@ -40,26 +51,26 @@ pub(crate) fn bundle_dependencies(bundle_graph: &BundleGraph, bundle: &Bundle) -
   // Statically imported bundles are imported by relative path.
   dependencies.extend(static_imports(bundle_graph, bundle));
 
-  let is_rsc = matches!(
-    bundle.target.environment,
-    Environment::ReactServer | Environment::ReactClient
-  );
-  if is_rsc {
-    // RSC modules may embed names from this bundle's group.
-    for &referenced in &bundle.referenced_bundles {
-      dependencies.extend(bundle_graph.referenced_bundles(referenced));
-      dependencies.extend(rsc::client_bundle_import_map_dependencies(
-        bundle_graph,
-        referenced as u32,
-      ));
-    }
-    // Client references embed the names of the bundles they load.
-    dependencies.extend(rsc::client_reference_dependencies(bundle_graph, bundle));
+  // Linked modules embed the names of the bundles they refer to.
+  for module in bundle_graph.links().for_bundle(bundle.id) {
+    dependencies.extend(module.bundle_refs());
+    dependencies.extend(node_required_bundles(bundle_graph, bundle, module));
   }
-
   for &asset_index in &bundle.assets {
+    for (_, module) in bundle_graph.links().for_asset(asset_index) {
+      dependencies.extend(module.bundle_refs());
+      dependencies.extend(node_required_bundles(bundle_graph, bundle, module));
+    }
+
     let asset = bundle_graph.asset_graph.asset(asset_index);
     for (dep_index, dep) in asset.dependencies.iter().enumerate() {
+      // Assets imports embed the URLs of the files they list.
+      if dep.import_type == ImportType::Assets {
+        if let Some(bundle_index) = assets_bundle(bundle_graph, asset_index, dep_index) {
+          dependencies.extend(assets_bundle_dependencies(bundle_graph, bundle_index));
+        }
+        continue;
+      }
       let BundleGraphDependencyResolution::Bundle { bundle_index, .. } =
         bundle_graph.dependency_resolution(asset_index, dep_index)
       else {
@@ -70,13 +81,6 @@ pub(crate) fn bundle_dependencies(bundle_graph: &BundleGraph, bundle: &Bundle) -
 
       if is_inline_bundle_dependency(dep, resolved_bundle) {
         dependencies.push(bundle_index);
-      } else if is_rsc {
-        // RSC boundaries embed URLs of the target's bundle group and may load it by path.
-        dependencies.extend(bundle_graph.referenced_bundles(bundle_index));
-        dependencies.extend(rsc::client_bundle_import_map_dependencies(
-          bundle_graph,
-          bundle_index as u32,
-        ));
       } else if is_async_bundle_dependency(dep, resolved_bundle) {
         // CommonJS bundles are loaded by relative path; others by stable key.
         dependencies.extend(
@@ -152,23 +156,56 @@ fn holds_manifest(bundle_graph: &BundleGraph, bundle: &Bundle) -> bool {
 /// JS bundles `bundle` imports so they're loaded before it runs. Roots that nothing else loads
 /// the closure for import all of them. Parcel's loader, pages and RSC load a bundle's static closure
 /// within its environment, so other bundles only import the bundles they reference in other
-/// environments (e.g. server code importing modules `with {env: 'react-client'}`). Bundles also
-/// import the bundle groups their synchronous RSC boundaries require modules from, which are
-/// outside their static closure.
+/// environments whose code runs in theirs (e.g. server code importing modules
+/// `with {env: 'react-client'}`, see `Target::runs_in`). Code in other environments, e.g.
+/// browser code imported from a server, runs elsewhere, and is never imported. Bundles also
+/// import the bundles their linked modules require modules from synchronously, which are outside
+/// their static closure (see `GeneratedModule::requires_bundles`), except in CommonJS output (see
+/// `node_required_bundles`).
 pub(super) fn static_imports(bundle_graph: &BundleGraph, bundle: &Bundle) -> Vec<usize> {
   let is_root = holds_manifest(bundle_graph, bundle);
   let mut imports: Vec<usize> = js_closure(bundle_graph, bundle)
     .into_iter()
     .filter(|&index| {
-      is_root || bundle_graph.bundles[index].target.environment != bundle.target.environment
+      let target = &bundle_graph.bundles[index].target;
+      target.runs_in(bundle.target.environment)
+        && (is_root || target.environment != bundle.target.environment)
     })
     .collect();
-  for index in rsc::sync_boundary_bundles(bundle_graph, bundle) {
-    if !imports.contains(&index) {
-      imports.push(index);
+  let links = bundle_graph.links();
+  let modules = links.for_bundle(bundle.id).iter().chain(
+    bundle
+      .assets
+      .iter()
+      .flat_map(|&asset| links.for_asset(asset).iter().map(|(_, module)| module)),
+  );
+  for module in modules {
+    for &index in &module.requires_bundles {
+      // A module may require assets from the bundle it's packaged in, which needn't import itself.
+      let required = &bundle_graph.bundles[index];
+      if required.target.output_format != OutputFormat::Commonjs
+        && required.id != bundle.id
+        && !imports.contains(&index)
+      {
+        imports.push(index);
+      }
     }
   }
   imports
+}
+
+/// The CommonJS bundles a generated module in `bundle` loads itself when it runs, with Node's
+/// require. Unlike ES modules, they can't be loaded before `bundle`: loading one runs its entry,
+/// which may require modules `bundle` hasn't defined yet.
+pub(super) fn node_required_bundles<'a>(
+  bundle_graph: &'a BundleGraph,
+  bundle: &'a Bundle,
+  module: &'a GeneratedModule,
+) -> impl Iterator<Item = usize> + 'a {
+  module.requires_bundles.iter().copied().filter(|&index| {
+    let required = &bundle_graph.bundles[index];
+    required.target.output_format == OutputFormat::Commonjs && required.id != bundle.id
+  })
 }
 
 /// JS bundles a root loads before running its entries (see `runtime.js`). A page runs an isolated
@@ -202,8 +239,9 @@ fn js_closure(bundle_graph: &BundleGraph, bundle: &Bundle) -> Vec<usize> {
   closure
 }
 
-/// The manifest a context root's runtime starts with: the final names of content hashed bundles
-/// its context loads by stable key. Sorted by key, so the output is deterministic.
+/// The manifest a context root's runtime starts with: the names its context loads by stable key,
+/// both relative to each bundle's own dist directory.
+/// Sorted by key, so the output is deterministic.
 pub(super) fn manifest_entries(
   bundle_graph: &BundleGraph,
   bundle: &Bundle,
@@ -214,13 +252,22 @@ pub(super) fn manifest_entries(
   let mut entries: Vec<(String, String)> = bundle_graph
     .context_closure(bundle)
     .iter()
-    .map(|&index| &bundle_graph.bundles[index])
-    .filter(|target| target.has_final_path())
-    .map(|target| (target.stable_key(), target.name()))
+    .filter_map(|&index| {
+      let referenced = &bundle_graph.bundles[index];
+      referenced
+        .has_final_path()
+        .then(|| (referenced.stable_key(), referenced.name()))
+    })
     .filter(|(stable_key, name)| stable_key != name)
     .collect();
   entries.sort_unstable();
   entries
+}
+
+/// Whether code with this target runs from files next to those it refers to with
+/// `new URL('./file.txt', import.meta.url)`: on servers, and in Electron's main process.
+pub(super) fn has_file_urls(target: &Target) -> bool {
+  target.environment.is_server() || target.environment == Environment::ElectronMain
 }
 
 /// Whether the async loader references `bundle` by relative path rather than by stable key.
@@ -273,6 +320,29 @@ pub fn asset_dependencies<'a>(
 
   for (dep_index, dep) in asset.dependencies.iter().enumerate() {
     let placeholder = dep.placeholder.as_ref().unwrap_or(&dep.specifier);
+    // The importer doesn't load it, so it evaluates to nothing.
+    if dep.import_type == ImportType::None {
+      dependencies.insert((&**placeholder).into(), Resolution::Excluded);
+      continue;
+    }
+    // The files that load it in a page, which a library's consumer's bundler names.
+    if dep.import_type == ImportType::Assets {
+      if asset.target.flags.contains(EnvironmentFlags::IS_LIBRARY) {
+        return Err(assets_in_library_diagnostic(asset, dep));
+      }
+      if let Some(bundle_index) = assets_bundle(bundle_graph, asset_index, dep_index) {
+        let shim = BundleShim::Assets;
+        dependencies.insert(
+          (&**placeholder).into(),
+          Resolution::Asset(shim.id(bundle_index as u32, bundle_graph).into()),
+        );
+        additional_assets.insert(SyntheticAsset::Bundle {
+          bundle: bundle_index as u32,
+          kind: shim,
+        });
+        continue;
+      }
+    }
     let graph_resolution = bundle_graph.dependency_resolution(asset_index, dep_index);
     let resolved = match graph_resolution {
       BundleGraphDependencyResolution::Asset(asset_index) => Some((asset_index, None)),
@@ -291,25 +361,31 @@ pub fn asset_dependencies<'a>(
       return Err(require_async_module_diagnostic(asset, dep));
     }
 
-    if let Some((resolved_asset, bundle_index)) = resolved
-      && let Some(module) = rsc::resolve_dependency(
-        asset_index,
-        dep_index,
-        asset,
-        dep,
-        resolved_asset,
-        bundle_index,
-        bundle_graph,
-      )?
+    // A linked dependency has no target, only the module generated for it.
+    if (resolved.is_some() || graph_resolution == BundleGraphDependencyResolution::Generated)
+      && let Some(module) = bundle_graph.links().get(asset_index, dep_index)
     {
+      let id = module.id.as_str().into();
+      let defines_exports = !module.exports.is_empty()
+        && !(module.exports.iter()).any(|(name, _)| *name == SymbolName::Namespace);
       dependencies.insert(
         (&**placeholder).into(),
-        Resolution::Asset(module.id(bundle_graph).into()),
+        if defines_exports && skips_interop {
+          Resolution::EsmAsset(id)
+        } else {
+          Resolution::Asset(id)
+        },
       );
-      if module.needs_async_evaluator(bundle_graph) {
+      if module.evaluates_async() {
         additional_assets.insert(SyntheticAsset::AsyncEvaluator);
       }
-      additional_assets.insert(SyntheticAsset::Rsc(module));
+      additional_assets.insert(SyntheticAsset::Link {
+        key: LinkKey::Dependency {
+          importer: asset_index,
+          dependency: dep_index as u32,
+        },
+        interop_flag: defines_exports && reads_interop_flag(asset, dep_index, skips_interop),
+      });
       continue;
     }
 
@@ -347,6 +423,16 @@ pub fn asset_dependencies<'a>(
                   asset_index, name, ..
                 } => {
                   let sym = match name {
+                    name
+                      if bundle_graph
+                        .asset_graph
+                        .asset(*asset_index)
+                        .flags
+                        .contains(AssetFlags::SPLIT_PART)
+                        && !bundle_graph.is_async_asset(*asset_index) =>
+                    {
+                      ResolvedSymbol::Split(name.as_str())
+                    }
                     SymbolName::Default if flagged(*asset_index) => ResolvedSymbol::EsmDefault,
                     name => ResolvedSymbol::Symbol(name.as_str()),
                   };
@@ -420,7 +506,8 @@ pub fn asset_dependencies<'a>(
           dependencies.insert((&**placeholder).into(), res);
         }
       }
-      BundleGraphDependencyResolution::None => {}
+      // The link phase fails the build when the resolver doesn't generate it.
+      BundleGraphDependencyResolution::None | BundleGraphDependencyResolution::Generated => {}
       BundleGraphDependencyResolution::Deferred => {
         dependencies.insert((&**placeholder).into(), Resolution::Excluded);
       }
@@ -433,7 +520,7 @@ pub fn asset_dependencies<'a>(
         } else {
           dependencies.insert(
             (&**placeholder).into(),
-            Resolution::External(Cow::Borrowed(&dep.specifier)),
+            Resolution::External(external_specifier(&dep.specifier, &asset.target)),
           );
         }
       }
@@ -556,11 +643,19 @@ pub fn asset_dependencies<'a>(
             });
             Resolution::Asset(BundleShim::Sync.id(bundle_index, bundle_graph).into())
           } else {
+            // `new URL('./file.txt', import.meta.url)` is how a server refers to a file it reads or
+            // runs itself. Others, e.g. `url:` imports and links in MDX, are for browsers to load.
+            let shim =
+              if dep.flags.contains(DependencyFlags::FILE_URL) && has_file_urls(&asset.target) {
+                BundleShim::FileUrl
+              } else {
+                BundleShim::Url
+              };
             additional_assets.insert(SyntheticAsset::Bundle {
               bundle: bundle_index,
-              kind: BundleShim::Url,
+              kind: shim,
             });
-            Resolution::Asset(BundleShim::Url.id(bundle_index, bundle_graph).into())
+            Resolution::Asset(shim.id(bundle_index, bundle_graph).into())
           };
           dependencies.insert((&**placeholder).into(), resolution);
         }
@@ -593,6 +688,29 @@ pub fn asset_dependencies<'a>(
   }
 
   Ok(dependencies)
+}
+
+/// Whether `importer` may read the `__esModule` flag of what a dependency resolves to: through interop
+/// helpers, which its default and namespace imports use, or because it has the exports object.
+fn reads_interop_flag(importer: &Asset, dep_index: usize, skips_interop: bool) -> bool {
+  if !importer.flags.contains(AssetFlags::IS_ESM)
+    || !importer.dependencies[dep_index].is_static_import()
+  {
+    return true;
+  }
+  let symbols = &importer.symbols;
+  let imports = (symbols.imports.iter()).map(|import| (import.dep_index, &import.symbol));
+  let reexports = (symbols.indirect.iter()).map(|export| (export.dep_index, &export.imported));
+  let stars = (symbols.star.iter()).map(|star| (star.dep_index, &SymbolName::Namespace));
+  imports
+    .chain(reexports)
+    .chain(stars)
+    .any(|(index, name)| match name {
+      _ if index as usize != dep_index => false,
+      SymbolName::Namespace => true,
+      SymbolName::Default => !skips_interop,
+      _ => false,
+    })
 }
 
 /// Whether a module's exports have the `__esModule` flag, which modules converted from ESM define,
@@ -644,6 +762,28 @@ pub(super) fn static_import_ids(
     }
   }
   ids
+}
+
+fn assets_in_library_diagnostic(asset: &Asset, dep: &Dependency) -> DiagnosticList {
+  let mut diagnostic = Diagnostic::from_message(format!(
+    "Cannot import the assets of '{}' in a library: the bundler that builds the library's \
+     consumer names its files.",
+    dep.specifier
+  ));
+  diagnostic.origin = Some("@parcel/packager-js".into());
+  if let Some(loc) = &dep.loc {
+    diagnostic.code_frames.push(CodeFrame {
+      url: Some(loc.url.clone()),
+      code: None,
+      language: Some(asset.ty.clone()),
+      code_highlights: vec![CodeHighlight {
+        message: None,
+        start: loc.start.clone(),
+        end: loc.end.clone(),
+      }],
+    });
+  }
+  diagnostic.into()
 }
 
 fn require_async_module_diagnostic(asset: &Asset, dep: &Dependency) -> DiagnosticList {

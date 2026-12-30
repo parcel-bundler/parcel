@@ -5,7 +5,7 @@ use rayon::prelude::*;
 use crate::{
   Asset, AssetFlags, AssetNodeIndex, AssetRequest, AssetSymbols, AssetType, Dependency,
   DependencyFlags, DependencyResolution, Diagnostic, DiagnosticList, FileContent, FileSystem,
-  Invalidations, ParcelOptions, PathId, Pipeline, PluginContext, SourceUrl, Target,
+  Invalidations, LoadContent, ParcelOptions, PathId, Pipeline, PluginContext, SourceUrl,
   TrackingFileSystem, config::ParcelConfig,
 };
 use path_slash::PathBufExt;
@@ -102,6 +102,7 @@ impl TransformRequest {
       unique_key: req.unique_key.clone(),
       dependencies: Vec::new(),
       symbols: AssetSymbols::default(),
+      tags: req.tags.clone(),
     };
 
     // Per-request tracker: files read by transformer plugins *and resolvers* through `fs` become
@@ -116,8 +117,13 @@ impl TransformRequest {
     let result = (|| {
       let ctx = PluginContext::new(&self.options, &fs)
         .with_resolvers(&self.config.resolvers, &self.config.transformers);
+      // A virtual module's resolver generates its content first, tracked like the transformers'
+      // reads, so they invalidate only this asset.
+      let asset = match req.content.downcast_ref::<LoadContent>() {
+        Some(content) => content.load(asset, &ctx)?,
+        None => asset,
+      };
       let mut asset = transform(asset, transformer_pipeline, &ctx)?;
-      asset.target = Target::normalize(&asset.target, &asset.ty);
 
       let resolve = |dep: &mut Dependency| -> Result<(), DiagnosticList> {
         if dep.resolution == DependencyResolution::None {
@@ -168,7 +174,9 @@ fn transform(
   let requested_pipeline = asset.pipeline.clone();
   let mut input = asset;
 
+  let mut transformed = false;
   while let Some(plugin) = pipeline.next() {
+    transformed = true;
     let ty: AssetType = input.ty.clone();
     let url = input.loc.url.clone();
     // Errors that don't say which file they're in (e.g. from `?` on a parser error) are
@@ -182,6 +190,11 @@ fn transform(
     }
 
     input = result;
+  }
+
+  // Files with no transformers are copied as static resources.
+  if !transformed {
+    input.target = input.target.for_static();
   }
 
   // A type change falls back to the default pipeline when the named one has no transformers for

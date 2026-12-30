@@ -1,0 +1,4 @@
+{
+  "extends": "@parcel/config-rsc",
+  "linkers": ["...", "./linker.mjs"]
+}

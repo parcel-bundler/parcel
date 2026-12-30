@@ -1,0 +1,28 @@
+{
+  "description": "splits modules whose default export is an expression",
+  "input": "index.js",
+  "options": {"mode": "production", "config": ".parcelrc"},
+  "bundles": [
+    {"assets": ["index.js"]},
+    {
+      "assets": ["arrow.js", "identifier.js", "impure.js", "load.js", "name.js"],
+      "contains": ["identifier load", "arrow load", "name load", "impure load"],
+      "notContains": ["identifier page", "arrow page", "name page", "impure page"]
+    },
+    {
+      "assets": ["arrow.js", "identifier.js", "memo.js", "name.js", "page.js"],
+      "contains": ["identifier page", "arrow page", "name page"],
+      "notContains": ["identifier load", "arrow load", "name load", "impure load"]
+    },
+    {
+      "assets": ["identifier.js", "impure.js", "memo.js", "reassigned.js"],
+      "contains": ["impure page", "reassigned load"],
+      "notContains": ["identifier load", "identifier page"]
+    }
+  ],
+  "output": [
+    ["identifier load", "arrow load", "name load", "impure load", "reassigned load"],
+    ["identifier page", "arrow page", "name page", "impure page", "first", "second"],
+    ["effect"]
+  ]
+}

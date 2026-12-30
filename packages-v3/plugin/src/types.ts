@@ -142,6 +142,17 @@ export interface PluginOptions {
   readonly logLevel: LogLevel;
   readonly hmrOptions: HMROptions | undefined;
   readonly projectRoot: FilePath;
+  /** What the build was given for targets, which an entry resolver's targets default to. */
+  readonly defaultTargetOptions: DefaultTargetOptions;
+}
+
+/** What the build was given for targets: `--dist-dir`, `--public-url` and so on. */
+export interface DefaultTargetOptions {
+  /** The build's dist dir, if it was given one. Otherwise targets default to `dist` in the project root. */
+  readonly distDir: FilePath | null;
+  readonly publicUrl: string;
+  readonly sourceMap: TargetSourceMapOptions | null;
+  readonly shouldOptimize: boolean;
 }
 
 /**
@@ -172,6 +183,19 @@ export type EnvironmentContext =
   | 'node'
   | 'electron-main'
   | 'electron-renderer'
+  | 'bun'
+  | 'deno'
+  /** Cloudflare Workers. */
+  | 'workerd';
+
+/**
+ * How an environment is named in options. `react-server` is shorthand for `node` with the
+ * `react-server` condition, or when switching to it from other code, the entry's React server
+ * environment, in any runtime. `react-client` is the same as `browser`. Targets have neither as
+ * their <code>environment</code>.
+ */
+export type EnvironmentName =
+  | EnvironmentContext
   | 'react-client'
   | 'react-server';
 
@@ -201,6 +225,8 @@ export interface Target {
   readonly environment: EnvironmentContext;
   readonly outputFormat: OutputFormat;
   readonly sourceType: SourceType;
+  /** Conditions packages' `exports` resolve with, besides the environment's. */
+  readonly conditions: ReadonlyArray<string>;
 
   /** Whether this is a library build (e.g. less loaders) */
   readonly isLibrary: boolean;
@@ -217,7 +243,7 @@ export interface Target {
   /** Whether <code>environment</code> specifies an electron context. */
   isElectron(): boolean;
 
-  /** Whether <code>environment</code> specifies a server context (node or react-server). */
+  /** Whether <code>environment</code> specifies a server context (node, bun, deno, or workerd). */
   isServer(): boolean;
 
   /** Whether <code>environment</code> specifies a worker context. */
@@ -232,14 +258,51 @@ export type SpecifierType = 'commonjs' | 'esm' | 'url' | 'custom';
 export type BundleBehavior = 'inline' | 'isolated';
 
 /**
+ * What an import with `type: 'assets'` evaluates to, e.g.
+ * `import assets from './client' with {type: 'assets', env: 'browser'}`: the files that load the
+ * imported module in a page, for a server to render tags for.
+ */
+export interface Assets {
+  /** The module's bundle, to load with a `<script>`. */
+  readonly scripts: ReadonlyArray<{
+    readonly url: string;
+    readonly type?: 'module';
+  }>;
+  /**
+   * The other files it loads, to preload: the scripts its bundle needs, and the images and fonts its
+   * stylesheets use. ES module scripts have `type: 'module'`, for `<link rel="modulepreload">`.
+   */
+  readonly preloads: ReadonlyArray<{
+    readonly url: string;
+    readonly as: 'script' | 'image' | 'font';
+    readonly type?: 'module';
+  }>;
+  /** Its stylesheets, in cascade order. */
+  readonly styles: ReadonlyArray<{readonly url: string}>;
+}
+
+/**
  * How the resolved asset is used by the importing asset.
  *   - javascript: Imported as a JavaScript module.
  *   - stylesheet: Imported as a CSS stylesheet.
  *   - url: Referenced by URL.
  *   - text: Imported as a string.
  *   - bytes: Imported as binary data.
+ *   - none: Not imported: the file is built, as a bundle of its own in its environment, but the
+ *       importer never loads it, and no linker is asked about it. E.g. to include a browser
+ *       module's server functions in the server's build, with `env`.
+ *   - assets: The files that load the module in a page, for a server to render tags for (see
+ *       `Assets`). The importer never loads the module. In the importer's own environment, make
+ *       the dependency isolated so the module gets a bundle group of its own.
  */
-export type ImportType = 'javascript' | 'stylesheet' | 'url' | 'text' | 'bytes';
+export type ImportType =
+  | 'javascript'
+  | 'stylesheet'
+  | 'url'
+  | 'text'
+  | 'bytes'
+  | 'none'
+  | 'assets';
 
 /** The package.json "exports" and "imports" conditions supported by Parcel. */
 export type PackageCondition =
@@ -346,6 +409,12 @@ export type DependencyOptions = {
    * e.g. from an asset or dependency. Defaults to the asset's target.
    */
   readonly target?: Target | null;
+
+  /**
+   * The environment to resolve and build the dependency in, rather than the target's, as with the
+   * `with {env: '...'}` import attribute.
+   */
+  readonly env?: EnvironmentName | null;
 
   /** A list of package.json "exports" and "imports" conditions to use when resolving the dependency. */
   readonly packageConditions?: Array<PackageConditionName> | null;
@@ -523,6 +592,17 @@ export interface Asset {
 
   /** Returns a snapshot of the asset's dependencies. */
   getDependencies(): Array<Dependency>;
+
+  /**
+   * Whether the asset has the tag `name`. Tags are markers plugins put on assets for plugins to
+   * find them by later, e.g. a transformer marking a module for a linker to find (see
+   * `BundleGraph.getAssetsWithTag`).
+   *
+   * Tags are namespaced by the package of the plugin that adds them, so plugins' tags never
+   * collide. `owner` defaults to this plugin's own package: the `name` in the nearest
+   * package.json. Pass another package's name to check for its tags.
+   */
+  hasTag(name: string, owner?: string): boolean;
 }
 
 /**
@@ -561,6 +641,12 @@ export interface MutableAsset extends Asset {
   /** The pipeline defined in .parcelrc that the asset should be processed with. */
   get pipeline(): string | undefined;
   set pipeline(value: string | null | undefined);
+
+  /** Tags the asset with `name`, in this plugin's package's namespace. See `hasTag`. */
+  addTag(name: string): void;
+
+  /** Removes this plugin's tag `name` from the asset. */
+  removeTag(name: string): void;
 
   /**
    * Adds a dependency to the asset. Returns the dependency's placeholder, which can be
@@ -666,6 +752,12 @@ export interface BundleGraph {
   /** Returns a list of bundles in the bundle graph. */
   getBundles(): Array<Bundle>;
 
+  /**
+   * Returns bundled assets with the tag `name`, e.g. those a transformer marked for a linker. `owner`
+   * defaults to this plugin's own package. See `Asset.hasTag`.
+   */
+  getAssetsWithTag(name: string, owner?: string): Array<Asset>;
+
   /** Returns a list of entry bundles. */
   getEntryBundles(): Array<Bundle>;
 
@@ -690,11 +782,31 @@ export interface BundleGraph {
    */
   getBundleDependencies(bundle: Bundle): Array<Bundle>;
 
-  /** Returns the asset that the dependency resolved to, if any. */
+  /**
+   * Returns the symbols that the dependency requests, and the asset each comes from: those the
+   * importer uses, or re-exports for something that does. There are none if the module is only
+   * imported for its side effects.
+   *
+   * If the importer needs the whole module, e.g. for `import()` or `import * as ns`, these are all of
+   * its used exports, or a single `*` symbol if its exports aren't known, as for CommonJS modules.
+   */
+  getDependencySymbols(dependency: Dependency): Array<DependencySymbol>;
+
+  /**
+   * Returns the asset for the file that the dependency's specifier resolved to, if any. The symbols
+   * the dependency requests may come from other assets, which the file re-exports, or which Parcel
+   * split it into. Use `getDependencySymbols` to find those.
+   */
   getResolvedAsset(dependency: Dependency): Asset | undefined;
 
   /** Returns the bundle that the dependency references, if it resolved to another bundle. */
   getReferencedBundle(dependency: Dependency): Bundle | undefined;
+
+  /** Returns the names of the asset's exports, including those it re-exports. */
+  getExports(asset: Asset): Array<string>;
+
+  /** Returns the names of the asset's exports that something in the graph uses. */
+  getUsedExports(asset: Asset): Array<string>;
 }
 
 /**
@@ -739,16 +851,26 @@ export type ResolvedFile =
       readonly sideEffects: boolean;
       readonly isExternal?: undefined;
       readonly isExcluded?: undefined;
+      readonly generate?: undefined;
     }
   | {
       readonly isExternal: true;
       readonly filePath?: undefined;
       readonly isExcluded?: undefined;
+      readonly generate?: undefined;
     }
   | {
       readonly isExcluded: true;
       readonly filePath?: undefined;
       readonly isExternal?: undefined;
+      readonly generate?: undefined;
+    }
+  | {
+      /** Application targets only. For libraries, return a file path or mark the import as external. */
+      readonly generate: true;
+      readonly filePath?: undefined;
+      readonly isExternal?: undefined;
+      readonly isExcluded?: undefined;
     };
 
 /**
@@ -765,6 +887,52 @@ export type ResolveFn = (
 ) => Promise<ResolvedFile | null>;
 
 /**
+ * The read methods of Node's `fs` module (and `fs.promises`), reading through the file system of a
+ * plugin call. Every plugin method that returns a result gets one as `fs`, for reading the files
+ * that result depends on.
+ *
+ * Parcel tracks what a plugin reads through the `fs` module like configuration: a change to any of
+ * those files rebuilds everything from scratch, since the plugin (or a package it uses) may keep
+ * state derived from what it read, e.g. a cache. A change to a file read through this one only
+ * runs again what the call's result is part of:
+ *
+ * - transformers and resolvers: the asset, which is transformed again, and its dependencies
+ *   resolved again (a resolver's reads count for the asset with the dependency).
+ * - namers, linkers and optimizers: the bundles, which are named, linked and packaged again,
+ *   without transforming any asset again. A server under `parcel run` reloads.
+ * - entry resolvers: the entries, which are resolved again. That rebuilds from scratch, as reads
+ *   through the `fs` module do.
+ *
+ * So the result must depend only on what the call reads through it: don't keep anything derived
+ * from a file between calls (e.g. in a module-level cache) without reading the file through `fs`
+ * again, or a later call can use it without depending on the file. Checking whether a file exists
+ * with `existsSync` depends only on that, not on its contents. It can only be used during the call.
+ */
+export type PluginFileSystem = Pick<
+  typeof import('fs'),
+  | 'existsSync'
+  | 'readFileSync'
+  | 'readFile'
+  | 'statSync'
+  | 'lstatSync'
+  | 'stat'
+  | 'lstat'
+  | 'realpathSync'
+  | 'realpath'
+  | 'readlinkSync'
+  | 'readlink'
+  | 'readdirSync'
+  | 'readdir'
+  | 'globSync'
+  | 'glob'
+> & {
+  promises: Pick<
+    typeof import('fs').promises,
+    'readFile' | 'stat' | 'lstat' | 'realpath' | 'readlink' | 'readdir' | 'glob'
+  >;
+};
+
+/**
  * The methods for a transformer plugin.
  *
  * `config` is the configuration given for the plugin in .parcelrc, if any.
@@ -777,6 +945,11 @@ export type Transformer<ConfigType> = {
     config: ConfigType;
     resolve: ResolveFn;
     options: PluginOptions;
+    /**
+     * For reading other files the asset is built from. A change to one transforms the asset again.
+     * See `PluginFileSystem`.
+     */
+    fs: PluginFileSystem;
   }): Async<void>;
 };
 
@@ -802,11 +975,34 @@ export type ResolveResult = {
   /** Whether the dependency should be left out of the bundle, to be loaded at runtime. */
   readonly isExternal?: boolean | null;
 
+  /**
+   * Whether this resolver generates the module once the bundle graph is complete, with its
+   * `generate` method, e.g. one listing assets a framework found in it. There's no file.
+   */
+  readonly generate?: boolean | null;
+
   /** Corresponds to Asset's <code>sideEffects</code>. */
   readonly sideEffects?: boolean | null;
 
-  /** The code of the resolved asset. If provided, this is used rather than reading the file from disk. */
+  /**
+   * The code of the resolved asset. If provided, this is used rather than reading the file from disk.
+   * It's generated for every dependency that resolves to the asset, and what it reads invalidates
+   * the assets with those dependencies, so for a module the resolver generates, prefer `load`.
+   */
   readonly code?: string | null;
+
+  /**
+   * Whether this resolver's `load` generates the asset's code when the asset is transformed, rather
+   * than reading `filePath`, which need not exist: a virtual module. It's loaded once however many
+   * dependencies resolve to it, and what `load` reads through its `fs` invalidates only the asset.
+   */
+  readonly load?: boolean | null;
+
+  /**
+   * Tags for the resolved asset, in this plugin's package's namespace, e.g. to mark a module the
+   * resolver generates for a linker to find. See `Asset.hasTag`.
+   */
+  readonly tags?: ReadonlyArray<string> | null;
 };
 
 /**
@@ -824,7 +1020,191 @@ export type Resolver<ConfigType> = {
     pipeline: string | undefined;
     config: ConfigType;
     options: PluginOptions;
+    /**
+     * For reading the files the resolution depends on, including checking whether files exist. A
+     * change to one transforms the asset with the dependency again, and resolves its dependencies
+     * again. See `PluginFileSystem`.
+     */
+    fs: PluginFileSystem;
   }): Async<ResolveResult | null | undefined>;
+
+  /**
+   * Generate the code of an asset this resolver resolved with `load: true`, before it's transformed.
+   * Return the code, or `{code, map}`.
+   */
+  load?(args: {
+    /** The asset to load: its `filePath`, `query`, `env` and tags are those it was resolved with. */
+    asset: Asset;
+    config: ConfigType;
+    options: PluginOptions;
+    /**
+     * For reading the files the code is generated from. A change to one loads and transforms the
+     * asset again, without resolving the dependencies on it again. See `PluginFileSystem`.
+     */
+    fs: PluginFileSystem;
+  }): Async<string | {code: string; map?: SourceMapInput | null}>;
+
+  /**
+   * Returns the module `importer` sees for `dependency`, which this resolver resolved with
+   * `generate: true`, generated from the complete bundle graph. Called after bundling, before
+   * packaging, once for each dependency resolved that way.
+   */
+  generate?(args: {
+    dependency: Dependency;
+    importer: Asset;
+    bundleGraph: BundleGraph;
+    config: ConfigType;
+    options: PluginOptions;
+    /**
+     * For reading the files the result depends on. A change to one names, links and packages every
+     * bundle again. See `PluginFileSystem`.
+     */
+    fs: PluginFileSystem;
+  }): GeneratedModule;
+};
+
+/**
+ * The target of an entry an entry resolver returns. Whatever it leaves out is filled in as for any
+ * entry: the output format from the entry's extension and its package.json `type`, the engines from
+ * the package.json, and the rest from the build's options (see `PluginOptions.defaultTargetOptions`).
+ * @section entry-resolver
+ */
+export type TargetDescriptor = {
+  /** Defaults to `browser`. */
+  readonly environment?: EnvironmentName;
+  readonly outputFormat?: OutputFormat;
+  readonly sourceType?: SourceType;
+  /**
+   * The engines to support, as in a package.json, e.g. `{browsers: 'last 2 versions', node: '>= 18'}`.
+   * `{}` for none.
+   */
+  readonly engines?: {
+    readonly browsers?: string | ReadonlyArray<string>;
+    readonly electron?: string;
+    readonly node?: string;
+    readonly parcel?: string;
+  };
+  /** An absolute path. */
+  readonly distDir?: FilePath;
+  readonly publicUrl?: string;
+  readonly includeNodeModules?:
+    | boolean
+    | ReadonlyArray<PackageName>
+    | Readonly<Record<PackageName, boolean>>;
+  readonly shouldOptimize?: boolean;
+  /**
+   * Global names and member paths the target's code has replaced by JavaScript expressions, given
+   * as source code: `{__DEV__: 'false', 'import.meta.env.VERSION': '"1.2.3"'}`. Paths are rooted
+   * in a global or `import.meta`. Replaced in every module, including those in node_modules.
+   * Targets of other environments derived from this one have them too, unless they set their own.
+   */
+  readonly defines?: {readonly [name: string]: string};
+  /**
+   * Conditions to resolve packages' `exports` with, besides the environment's, e.g.
+   * `['react-server']`. Targets of other environments of the same kind (server or browser) derived
+   * from this one have them too, unless they set their own.
+   */
+  readonly conditions?: ReadonlyArray<string>;
+  readonly isLibrary?: boolean;
+  /**
+   * The targets of other environments the entry's code switches to, keyed by environment, e.g.
+   * `{browser: {publicUrl: '/static/'}}` for a server entry's client components. What they leave
+   * out is that of the target derived from this one, as for code switched to an environment that
+   * isn't configured, not filled in as for an entry.
+   */
+  readonly environments?: {
+    readonly [E in EnvironmentName]?: EnvironmentTargetDescriptor;
+  };
+};
+
+/**
+ * The target of another environment in a `TargetDescriptor`'s `environments`.
+ * @section entry-resolver
+ */
+export type EnvironmentTargetDescriptor = Omit<
+  TargetDescriptor,
+  'environment' | 'isLibrary' | 'environments'
+>;
+
+/**
+ * An entry for the build, which an entry resolver resolves an entry the build was given to.
+ * @section entry-resolver
+ */
+export type EntryResult = {
+  /** The absolute path of the entry's file. */
+  readonly filePath: FilePath;
+  readonly target?: TargetDescriptor;
+  /**
+   * The entry's code, for an entry the resolver generates, e.g. a framework's default when the
+   * project doesn't have its own. `filePath` then only names it: its type comes from the extension,
+   * and imports in it resolve from its directory, but the file need not exist.
+   */
+  readonly code?: string;
+  /** The absolute path to write the entry's bundle to, in place of a name a namer chooses. */
+  readonly distEntry?: FilePath;
+};
+
+/**
+ * Entry resolvers resolve the entries the build was given, e.g. a framework resolving the project
+ * directory to its server and browser entries.
+ *
+ * `config` is the configuration given for the plugin in .parcelrc, if any.
+ * @section entry-resolver
+ */
+export type EntryResolver<ConfigType> = {
+  /**
+   * Resolves the entry at `path`, a file or directory, to the entries to build, or returns nullish
+   * to leave it to the next entry resolver.
+   */
+  resolve(args: {
+    path: FilePath;
+    config: ConfigType;
+    options: PluginOptions;
+    /**
+     * For reading the files the entries depend on. A change to one resolves the entries again,
+     * which rebuilds from scratch, as a change to a file read through the `fs` module does. See
+     * `PluginFileSystem`.
+     */
+    fs: PluginFileSystem;
+  }): Async<ReadonlyArray<EntryResult> | null | undefined>;
+
+  /**
+   * Generate files from the finished build, e.g. a deployment platform's configuration naming the
+   * server's modules and the browser's assets. It runs once per build, after every bundle is
+   * written, so bundle names are final. Parcel writes the files, skipping those whose contents
+   * didn't change, and deletes those a later build no longer generates. A thrown error fails the
+   * build.
+   */
+  generateOutputs?(args: {
+    /**
+     * Every entry this plugin resolved, in the order `resolve` returned them. If the build was given
+     * several paths, those of the first path come first, and so on.
+     */
+    entries: ReadonlyArray<BuiltEntry>;
+    bundleGraph: BundleGraph;
+    config: ConfigType;
+    options: PluginOptions;
+    /**
+     * For reading the files the outputs are generated from, e.g. the project's own platform
+     * configuration. A change to one generates the outputs again. See `PluginFileSystem`.
+     */
+    fs: PluginFileSystem;
+  }): Async<ReadonlyArray<OutputFile> | null | undefined>;
+};
+
+/** An entry an entry resolver resolved, once it's built. */
+export type BuiltEntry = {
+  /** The path the build was given, which `resolve` resolved to the entry. */
+  readonly path: FilePath;
+  /** The entry's bundle. Its `target.distDir` is where it was written. */
+  readonly bundle: Bundle;
+};
+
+/** A file an entry resolver generates from the finished build. */
+export type OutputFile = {
+  /** The absolute path to write the file to. */
+  filePath: FilePath;
+  contents: string | Uint8Array;
 };
 
 /**
@@ -842,7 +1222,94 @@ export type Namer<ConfigType> = {
     bundleGraph: BundleGraph;
     config: ConfigType;
     options: PluginOptions;
+    /**
+     * For reading the files the result depends on. A change to one names, links and packages every
+     * bundle again. See `PluginFileSystem`.
+     */
+    fs: PluginFileSystem;
   }): Async<FilePath | null | undefined>;
+};
+
+/**
+ * A symbol that a dependency requests. See `BundleGraph.getDependencySymbols`.
+ * @section linker
+ */
+export type DependencySymbol = {
+  /** The name the importer requests, or `*` for the whole module. */
+  readonly name: string;
+  /** The asset that provides the symbol, or undefined if nothing in the graph does. */
+  readonly asset: Asset | undefined;
+  /** The symbol's name in `asset`'s exports, which differs from `name` if it was renamed. */
+  readonly exportName: string | undefined;
+};
+
+/**
+ * A module a linker, or a resolver's `generate` method, generates from the bundle graph.
+ * @section linker
+ */
+export type GeneratedModule = {
+  /**
+   * The module's code, created with the `code` tag. It runs before `exports` are evaluated, e.g. to
+   * define something they share, or may assign its own `exports`.
+   */
+  readonly code?: import('./link').GeneratedCode;
+  /**
+   * An expression for each of the module's exports, created with the `code` tag. An export named `*`
+   * is the whole exports object. These should include every symbol the dependency requests: use
+   * `importSymbol` alone to pass one through. For `import()`, the importer gets a promise for them.
+   *
+   * An expression that uses `importSymbol` is evaluated when the export is first read.
+   */
+  readonly exports?: Readonly<Record<string, import('./link').GeneratedCode>>;
+  /**
+   * The module's id in the output. It must be unique and stable between builds. Defaults to one
+   * derived from the plugin, and the dependency or bundle it was generated for.
+   */
+  readonly id?: string;
+};
+
+/**
+ * Linkers run only for application targets, after bundling and before packaging. They can replace
+ * what an importer sees for a dependency with a generated module, and run a generated module
+ * before a bundle's entries.
+ *
+ * `config` is the configuration given for the plugin in .parcelrc, if any.
+ * @section linker
+ */
+export type Linker<ConfigType> = {
+  /**
+   * Returns the module `importer` sees for `dependency` instead of what it resolved to, or nullish to
+   * leave it to the next linker. The module replaces all of the symbols the dependency requests (see
+   * `BundleGraph.getDependencySymbols`). Called for every dependency of every bundled asset that
+   * resolves to an asset, so it should return quickly when it doesn't apply.
+   */
+  link?(args: {
+    dependency: Dependency;
+    importer: Asset;
+    /** The bundle the dependency loads, if it resolves to another bundle. */
+    bundle: Bundle | null;
+    bundleGraph: BundleGraph;
+    config: ConfigType;
+    options: PluginOptions;
+    /**
+     * For reading the files the result depends on. A change to one names, links and packages every
+     * bundle again. See `PluginFileSystem`.
+     */
+    fs: PluginFileSystem;
+  }): GeneratedModule | null | undefined;
+
+  /** Returns a module that runs when `bundle` starts, before its entries, or nullish. */
+  linkEntry?(args: {
+    bundle: Bundle;
+    bundleGraph: BundleGraph;
+    config: ConfigType;
+    options: PluginOptions;
+    /**
+     * For reading the files the result depends on. A change to one names, links and packages every
+     * bundle again. See `PluginFileSystem`.
+     */
+    fs: PluginFileSystem;
+  }): GeneratedModule | null | undefined;
 };
 
 /**
@@ -867,6 +1334,11 @@ export type Optimizer<ConfigType> = {
     map: SourceMapJSON | null;
     config: ConfigType;
     options: PluginOptions;
+    /**
+     * For reading the files the result depends on. A change to one names, links and packages every
+     * bundle again. See `PluginFileSystem`.
+     */
+    fs: PluginFileSystem;
   }): Async<OptimizerResult>;
 };
 

@@ -1,0 +1,4 @@
+.button {
+  user-select: none;
+  background: url('./icon.png');
+}

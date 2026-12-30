@@ -1,0 +1,18 @@
+[
+  {
+    "description": "named and star re-exports across runtimes read the linked module",
+    "options": {"config": ".parcelrc"},
+    "input": "index.js",
+    "output": ["client reference", "star", "local"]
+  },
+  {
+    "description": "optimized builds keep the cross-runtime re-export and skip the same-environment barrel",
+    "options": {"config": ".parcelrc", "minify": true},
+    "input": "index.js",
+    "bundles": [
+      {"assets": ["index.js", "barrel.js", "local.js"], "context": "node"},
+      {"assets": ["client.js"], "context": "browser"}
+    ],
+    "output": ["client reference", "star", "local"]
+  }
+]

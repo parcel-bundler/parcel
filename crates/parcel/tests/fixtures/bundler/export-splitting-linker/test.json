@@ -1,0 +1,6 @@
+{
+  "description": "a linker can wrap the exports of a module that is split between pages",
+  "input": "index.js",
+  "options": {"mode": "production", "config": ".parcelrc"},
+  "output": ["linked add 3", "linked sub 4"]
+}

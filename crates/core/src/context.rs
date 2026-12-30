@@ -20,6 +20,8 @@ pub struct PluginContext<'a> {
   /// The resolvers still available to this plugin. A resolver only sees those after itself, so
   /// that resolving from inside a resolver cannot recurse back into it.
   resolvers: &'a [Arc<dyn Resolver>],
+  /// The resolver this context was made for, if any (see [`for_resolver`](Self::for_resolver)).
+  resolver: Option<&'a Arc<dyn Resolver>>,
   /// Named pipelines are recognized in specifiers (e.g. `url:./foo.png`) only when some
   /// transformer declares them.
   transformers: Option<&'a PipelineMap<dyn Transformer>>,
@@ -33,6 +35,7 @@ impl<'a> PluginContext<'a> {
       options,
       fs,
       resolvers: &[],
+      resolver: None,
       transformers: None,
     }
   }
@@ -60,6 +63,11 @@ impl<'a> PluginContext<'a> {
     self.resolvers
   }
 
+  /// The resolver this context was made for, while it resolves a dependency.
+  pub(crate) fn resolver(&self) -> Option<&'a Arc<dyn Resolver>> {
+    self.resolver
+  }
+
   pub(crate) fn transformers(&self) -> Option<&'a PipelineMap<dyn Transformer>> {
     self.transformers
   }
@@ -71,6 +79,7 @@ impl<'a> PluginContext<'a> {
       options: self.options,
       fs: self.fs,
       resolvers: &self.resolvers[index + 1..],
+      resolver: Some(&self.resolvers[index]),
       transformers: self.transformers,
     }
   }

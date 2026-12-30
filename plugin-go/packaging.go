@@ -8,6 +8,7 @@ import "C"
 
 import (
 	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"reflect"
@@ -26,6 +27,10 @@ type BundleIndex uintptr
 
 // InvalidAssetIndex is returned by the C ABI when an asset index is absent.
 const InvalidAssetIndex AssetIndex = ^AssetIndex(0)
+
+// InvalidBundleIndex is the bundle index of a dependency that resolved to no
+// other bundle.
+const InvalidBundleIndex BundleIndex = ^BundleIndex(0)
 
 // Content is either UTF-8 string content or arbitrary byte content. The
 // unexported method seals the interface to the variants defined by this SDK.
@@ -259,9 +264,9 @@ func (a *Asset) CustomContent() (AssetContent, bool) {
 	return customContent(a.ptr)
 }
 
-// BundleGraph is a read-only view of the bundle graph during packaging or
-// naming. It and all values obtained from it are valid only for the duration of
-// the Package or Name call.
+// BundleGraph is a read-only view of the bundle graph. It and all values obtained
+// from it are valid only for the duration of the call that received it, such as
+// Package, Name or Link.
 type BundleGraph struct {
 	ptr     C.BundleGraph
 	options C.Options
@@ -307,7 +312,8 @@ func (g *BundleGraph) Bundle(index BundleIndex) (*Bundle, bool) {
 	return &Bundle{ptr: raw, options: g.options}, true
 }
 
-// Bundles returns all bundles in graph order.
+// Bundles returns all bundles in graph order, so each one's position in the slice
+// is its BundleIndex.
 func (g *BundleGraph) Bundles() []*Bundle {
 	count := g.BundleCount()
 	bundles := make([]*Bundle, 0, count)
@@ -317,6 +323,99 @@ func (g *BundleGraph) Bundles() []*Bundle {
 		}
 	}
 	return bundles
+}
+
+// ReferencedBundles returns the bundles that loading bundle loads: bundle itself
+// first, then the bundles it references, transitively, in pre-order. Siblings
+// keep their reference order, which is cascade order for CSS. Empty for an index
+// out of range, and on a Parcel too old to provide it.
+func (g *BundleGraph) ReferencedBundles(bundle BundleIndex) []BundleIndex {
+	var buf C.Buffer
+	if !C.parcel_bundle_graph_get_referenced_bundles(&buf, g.ptr, C.BundleIndex(bundle)) {
+		return nil
+	}
+	indices := bufferBytes(&buf)
+	bundles := make([]BundleIndex, 0, len(indices)/8)
+	for ; len(indices) >= 8; indices = indices[8:] {
+		bundles = append(bundles, BundleIndex(binary.LittleEndian.Uint64(indices)))
+	}
+	return bundles
+}
+
+// UsedExports returns the names of asset's exports that something in the graph
+// uses, including those it re-exports. Empty for an index out of range, and on a
+// Parcel too old to provide it.
+func (g *BundleGraph) UsedExports(asset AssetIndex) []string {
+	var buf C.Buffer
+	if !C.parcel_bundle_graph_get_used_exports(&buf, g.ptr, C.AssetIndex(asset)) {
+		return nil
+	}
+	var exports []string
+	for names := bufferBytes(&buf); len(names) > 0; {
+		name, rest, ok := cutText(names)
+		if !ok {
+			break
+		}
+		exports = append(exports, name)
+		names = rest
+	}
+	return exports
+}
+
+// cutText returns the text at the start of data, which follows its length, and
+// what's after it.
+func cutText(data []byte) (text string, rest []byte, ok bool) {
+	if len(data) < 4 {
+		return "", nil, false
+	}
+	length := uint64(binary.LittleEndian.Uint32(data))
+	data = data[4:]
+	if length > uint64(len(data)) {
+		return "", nil, false
+	}
+	return string(data[:length]), data[length:], true
+}
+
+// DependencySymbol is a symbol that a dependency requests. See
+// [BundleGraph.DependencySymbols].
+type DependencySymbol struct {
+	// Name is the name the importer requests, or "*" for the whole module.
+	Name string
+	// Asset is the asset that provides the symbol, or [InvalidAssetIndex] if
+	// nothing in the graph does.
+	Asset AssetIndex
+	// ExportName is the symbol's name in Asset's exports, which differs from Name
+	// if it was renamed.
+	ExportName string
+}
+
+// DependencySymbols returns the symbols that a dependency of asset requests, and
+// the asset each comes from: those asset uses, or re-exports for something that
+// does. There are none if the dependency is only imported for its side effects, for
+// an index out of range, and on a Parcel too old to provide them.
+//
+// Symbols come from the asset that declares them, which may be one the dependency's
+// own target re-exports. If asset needs the whole module, e.g. for import() or
+// import * as ns, these are all of its used exports, or a single "*" symbol if its
+// exports aren't known, as for CommonJS modules.
+func (g *BundleGraph) DependencySymbols(asset AssetIndex, dependencyIndex int) []DependencySymbol {
+	var buf C.Buffer
+	if !C.parcel_bundle_graph_get_dependency_symbols(&buf, g.ptr, C.AssetIndex(asset), C.uintptr_t(dependencyIndex)) {
+		return nil
+	}
+	var symbols []DependencySymbol
+	for data := bufferBytes(&buf); len(data) > 0; {
+		name, rest, ok := cutText(data)
+		if !ok || len(rest) < 4 {
+			break
+		}
+		symbol := DependencySymbol{Name: name, Asset: AssetIndex(binary.LittleEndian.Uint32(rest))}
+		if symbol.ExportName, data, ok = cutText(rest[4:]); !ok {
+			break
+		}
+		symbols = append(symbols, symbol)
+	}
+	return symbols
 }
 
 // BundleGraphResolutionType describes a dependency's bundle-graph resolution.
@@ -331,6 +430,9 @@ const (
 	BundleGraphResolutionAsset
 	BundleGraphResolutionBundle
 	BundleGraphResolutionInternalized
+	// BundleGraphResolutionGenerated is a module its resolver generates, with
+	// [ModuleGenerator]. There's no asset.
+	BundleGraphResolutionGenerated
 )
 
 // BundleGraphDependencyResolution is the resolved graph target of a dependency.
@@ -364,7 +466,8 @@ func (g *BundleGraph) DependencyResolution(asset AssetIndex, dependencyIndex int
 		BundleGraphResolutionExcluded,
 		BundleGraphResolutionAsset,
 		BundleGraphResolutionBundle,
-		BundleGraphResolutionInternalized:
+		BundleGraphResolutionInternalized,
+		BundleGraphResolutionGenerated:
 		return BundleGraphDependencyResolution{
 			Type:   ty,
 			Asset:  AssetIndex(resolution.asset),
@@ -541,7 +644,7 @@ func (a *AssetRef) Dependencies() []*Dependency {
 	return dependencies
 }
 
-// Bundle is a read-only view of a bundle during packaging or naming.
+// Bundle is a read-only view of a bundle in a BundleGraph.
 type Bundle struct {
 	ptr     C.Bundle
 	options C.Options

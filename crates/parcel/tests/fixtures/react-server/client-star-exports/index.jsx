@@ -1,5 +1,5 @@
-import {Client} from './client';
+import {Client, Extra, Extra2} from './client';
 function Server() {
-  return <Client />;
+  return <><Client /><Extra /><Extra2 /></>;
 }
 output = {Server};

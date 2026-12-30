@@ -1,6 +1,7 @@
 pub mod async_module;
 mod collect;
 mod comments;
+mod define_replacer;
 mod dependency_collector;
 mod env_replacer;
 mod fs;
@@ -26,7 +27,9 @@ use std::{
   sync::Arc,
 };
 
-use collect::{Collect, import_namespace};
+pub use collect::DeclarationGraph;
+use collect::{Collect, declare_default_export, import_namespace};
+use define_replacer::DefineReplacer;
 pub use dependency_collector::{DependencyKind, dependency_collector};
 use env_replacer::*;
 use fs::inline_fs;
@@ -37,8 +40,8 @@ use modules::esm2cjs;
 use node_replacer::NodeReplacer;
 use parcel_core::{
   AssetFlags, AssetSymbols, AssetType, Dependency, DependencyResolution, Environment,
-  EnvironmentFeature, EnvironmentFlags, FileSystem, IncludeNodeModules, OutputFormat, PathId,
-  SourceUrl, SpecifierType, Target,
+  EnvironmentFeature, EnvironmentFlags, FileSystem, OutputFormat, PathId, SourceUrl, SpecifierType,
+  Target,
 };
 use parcel_macros::{MacroCallback, MacroError, Macros};
 use rustc_hash::FxHashSet;
@@ -98,6 +101,8 @@ pub struct Config {
   pub target: Arc<Target>,
   pub asset_type: AssetType,
   pub env: HashMap<JsWord, JsWord>,
+  /// The variables to replace in `process.env` in server code, which reads the others at runtime.
+  pub inlined_server_env: Option<HashMap<JsWord, JsWord>>,
   pub inline_fs: bool,
   pub jsx_pragma: Option<String>,
   pub jsx_pragma_frag: Option<String>,
@@ -155,10 +160,7 @@ impl Config {
   }
 
   fn supports_module_workers(&self) -> bool {
-    self
-      .target
-      .engines
-      .supports(EnvironmentFeature::WorkerModule)
+    self.target.supports(EnvironmentFeature::WorkerModule)
   }
 
   /// The engine versions to compile syntax down to, or None to leave syntax as is.
@@ -214,7 +216,7 @@ impl Config {
   }
 
   fn replace_env(&self) -> bool {
-    !self.is_node() || self.environment() == Environment::ReactServer
+    !self.is_node()
   }
 
   fn is_jsx(&self) -> bool {
@@ -244,58 +246,16 @@ fn directive_target(target: &Arc<Target>, directives: &[JsWord]) -> Option<Arc<T
   }
 
   let has_directive = |directive: &str| directives.iter().any(|d| d == directive);
-  match target.environment {
-    Environment::ReactServer
-      if has_directive("use client") || has_directive("use client-entry") =>
-    {
-      Some(react_target(target, Environment::ReactClient))
-    }
-    Environment::ReactClient if has_directive("use server") => {
-      Some(react_target(target, Environment::ReactServer))
-    }
-    _ => None,
-  }
-}
-
-/// The target for code in a React environment, imported from code with the given target.
-pub(crate) fn react_target(target: &Arc<Target>, environment: Environment) -> Arc<Target> {
-  if target.environment == environment {
-    return target.clone();
-  }
-
-  if environment == Environment::ReactServer
-    && let Some(server_target) = &target.rsc_server_target
+  if target.environment.is_server() {
+    (has_directive("use client") || has_directive("use client-entry"))
+      .then(|| target.with_environment(Environment::Browser))
+      .filter(|target| target.is_isomorphic())
+  } else if target.environment.is_browser() && target.is_isomorphic() && has_directive("use server")
   {
-    return server_target.clone();
-  }
-
-  let rsc_server_target = if environment == Environment::ReactClient {
-    match target.environment {
-      Environment::ReactServer => Some(target.clone()),
-      _ => target.rsc_server_target.clone(),
-    }
+    target.server()
   } else {
     None
-  };
-
-  Arc::new(Target {
-    environment,
-    rsc_server_target,
-    source_type: SourceType::Module,
-    // Server code runs in the same environment as the code that imports it, and client code in
-    // browsers.
-    output_format: match environment {
-      Environment::ReactServer => target.output_format,
-      Environment::ReactClient => OutputFormat::Esmodule,
-      _ => unreachable!(),
-    },
-    include_node_modules: match environment {
-      // Packages must be bundled to resolve with the `react-server` condition.
-      Environment::ReactServer => IncludeNodeModules::Bool(true),
-      _ => target.client_include_node_modules(),
-    },
-    ..(**target).clone()
-  })
+  }
 }
 
 /// A module's program and comments. Cloning it copies the comments rather than sharing them:
@@ -340,6 +300,7 @@ pub struct TransformAstResult {
   pub dependencies: Vec<Dependency>,
   /// The symbols the module imports and exports, referring to `dependencies` by index.
   pub symbols: AssetSymbols,
+  pub(crate) declaration_graph: Option<Box<DeclarationGraph>>,
   /// How the module exports its symbols, if they could be statically analyzed.
   pub flags: AssetFlags,
   /// The index of the dependency on the React Server Components runtime, if any.
@@ -722,7 +683,14 @@ pub fn transform_to_ast(
             }
           }
 
+          // What the target defines, such as `__DEV__`, is replaced in every module,
+          // before dead branches are removed.
+          let (define_replacer, errors) =
+            DefineReplacer::new(&config.target.defines, &source_map, unresolved_mark);
+          diagnostics.extend(errors);
+          let has_define_replacer = !define_replacer.is_empty();
           module.visit_mut_with(&mut (
+            Optional::new(define_replacer, has_define_replacer),
             Optional::new(
               TypeofReplacer::new(unresolved_mark, config.is_node()),
               config.source_type() != SourceType::Script,
@@ -731,6 +699,17 @@ pub fn transform_to_ast(
             Optional::new(
               EnvReplacer {
                 replace_env: config.replace_env(),
+                inlined_env: config.inlined_server_env.as_ref(),
+                import_meta_env: Some(ImportMetaEnv {
+                  mode: if config.is_development {
+                    "development"
+                  } else {
+                    "production"
+                  },
+                  dev: config.is_development,
+                  ssr: !config.is_browser(),
+                  base_url: config.target.base_url(),
+                }),
                 env: &config.env,
                 is_browser: config.is_browser(),
                 used_env: &mut used_env,
@@ -803,7 +782,7 @@ pub fn transform_to_ast(
 
           // Collect dependencies
           let ignore_mark = Mark::fresh(Mark::root());
-          let module = dependency_collector(
+          let mut module = dependency_collector(
             module,
             source_map.clone(),
             &mut result.dependencies,
@@ -830,20 +809,11 @@ pub fn transform_to_ast(
             is_module,
           );
           // Imports only unrequested exports use aren't needed, since tree shaking removes those
-          // exports' functions. Libraries keep every function. Directives only matter in React
-          // environments, where they become client and server references whose exports are looked
-          // up by name at runtime.
-          collect.find_import_owners = config.minify()
-            && !config.is_library()
-            && !(matches!(
-              config.environment(),
-              Environment::ReactServer | Environment::ReactClient
-            ) && result.directives.iter().any(|directive| {
-              matches!(
-                directive.as_str(),
-                "use client" | "use server" | "use client-entry" | "use server-entry"
-              )
-            }));
+          // exports' functions. Libraries keep every function.
+          if config.minify() && !config.is_library() {
+            let default_export = declare_default_export(&mut module);
+            collect.find_owned(&module, default_export, &comments);
+          }
           module.visit_with(&mut collect);
           if let Some(bailouts) = &collect.bailouts {
             result.bailouts.extend(
@@ -853,16 +823,12 @@ pub fn transform_to_ast(
             );
           }
 
-          if matches!(
-            config.environment(),
-            Environment::ReactClient | Environment::ReactServer
-          ) {
+          if config.target.is_react() {
             module.visit_with(&mut ReactLazy::new(&collect, &mut result.dependencies));
           }
 
           let mut used_esm_helpers = EsmHelpers::empty();
           let mut converted_esm = false;
-          let mut module = module;
           if !config.is_library() || !config.is_esm_output() {
             let (helpers, prologue_len, is_esm) = esm2cjs(&mut module, unresolved_mark, versions);
             used_esm_helpers = helpers;
@@ -918,10 +884,12 @@ pub fn transform_to_ast(
 
           result.used_esm_helpers = used_esm_helpers;
 
-          let rsc_runtime = match config.environment() {
-            Environment::ReactServer => Some("@parcel/rsc/runtime/server"),
-            Environment::ReactClient => Some("@parcel/rsc/runtime/client"),
-            _ => None,
+          let rsc_runtime = if config.target.is_react_server() {
+            Some("@parcel/rsc/runtime/server")
+          } else if config.target.is_react_client() {
+            Some("@parcel/rsc/runtime/client")
+          } else {
+            None
           };
           if let Some(specifier) = rsc_runtime
             && !result
@@ -936,8 +904,12 @@ pub fn transform_to_ast(
             result.dependencies.push(dependency);
           }
 
-          (result.symbols, result.flags) =
-            asset_symbols(collect, &result.dependencies, &runtime_dependencies);
+          (result.symbols, result.flags, result.declaration_graph) = asset_symbols(
+            collect,
+            &result.dependencies,
+            &runtime_dependencies,
+            &module.body[result.esm_prologue_len..],
+          );
 
           result.ast.program = module;
           result.ast.comments = comments;
@@ -986,8 +958,9 @@ fn asset_symbols(
   collect: Collect,
   dependencies: &[Dependency],
   runtime_dependencies: &[u32],
-) -> (AssetSymbols, AssetFlags) {
-  let (mut symbols, flags) = if collect.is_static() {
+  body: &[ModuleItem],
+) -> (AssetSymbols, AssetFlags, Option<Box<DeclarationGraph>>) {
+  let (mut symbols, flags, graph) = if collect.is_static() {
     let flags = collect.asset_flags();
     let indices: HashMap<&str, u32> = dependencies
       .iter()
@@ -997,10 +970,8 @@ fn asset_symbols(
         (key, index as u32)
       })
       .collect();
-    (
-      collect.into_symbols(|source| indices[source.as_str()]),
-      flags,
-    )
+    let (symbols, graph) = collect.into_symbols_and_graph(|source| indices[source.as_str()], body);
+    (symbols, flags, graph)
   } else {
     // Could not statically analyze symbols. Assume everything is imported.
     let mut symbols = AssetSymbols::default();
@@ -1012,7 +983,7 @@ fn asset_symbols(
         import_namespace(&mut symbols, index as u32);
       }
     }
-    (symbols, AssetFlags::empty())
+    (symbols, AssetFlags::empty(), None)
   };
 
   for &dep_index in runtime_dependencies {
@@ -1021,7 +992,7 @@ fn asset_symbols(
   symbols.imports.sort_by_key(|symbol| symbol.dep_index);
   symbols.indirect.sort_by_key(|symbol| symbol.dep_index);
   symbols.star.sort_by_key(|symbol| symbol.dep_index);
-  (symbols, flags)
+  (symbols, flags, graph)
 }
 
 pub type ParseResult<T> = Result<T, Vec<Error>>;
@@ -1374,35 +1345,6 @@ mod tests {
       visit::{Visit, VisitWith},
     },
   };
-
-  #[test]
-  fn directives_retarget_react_environments_only() {
-    let target = |environment| {
-      Arc::new(Target {
-        environment,
-        ..Default::default()
-      })
-    };
-    let use_client = ["use client".into()];
-    let use_server = ["use server".into()];
-
-    let client = directive_target(&target(Environment::ReactServer), &use_client).unwrap();
-    assert_eq!(client.environment, Environment::ReactClient);
-    assert_eq!(client.output_format, OutputFormat::Esmodule);
-    let server = directive_target(&target(Environment::ReactClient), &use_server).unwrap();
-    assert_eq!(server.environment, Environment::ReactServer);
-
-    // Outside React environments the directives keep the module where it is, so it is compiled
-    // for the target it is bundled with.
-    assert!(directive_target(&target(Environment::Node), &use_client).is_none());
-    assert!(directive_target(&target(Environment::Browser), &use_server).is_none());
-    let library = Arc::new(Target {
-      environment: Environment::ReactServer,
-      flags: EnvironmentFlags::IS_LIBRARY,
-      ..Default::default()
-    });
-    assert!(directive_target(&library, &use_client).is_none());
-  }
 
   #[test]
   fn printing_leaves_the_comments() {

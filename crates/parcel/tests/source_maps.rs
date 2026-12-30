@@ -38,6 +38,43 @@ fn prod_source_map_mappings_point_to_original_code() {
   assert_bundle_source_maps(BuildMode::Production, Some(true));
 }
 
+#[test]
+fn split_declarations_map_to_the_original_module() {
+  let route = r#"const state = {name: "shared-token"};
+export function first() { return [state, "first-token"]; }
+export function second() { return [state, "second-token"]; }
+"#;
+  let bundles = build_outputs(
+    "split-declarations",
+    &[
+      ("package.json", r#"{"sideEffects": false}"#),
+      ("index.html", INDEX_HTML),
+      (
+        "index.mjs",
+        r#"import {first} from "./route.mjs";
+globalThis.output = [first(), import("./page.mjs")];"#,
+      ),
+      (
+        "page.mjs",
+        r#"import {second} from "./route.mjs"; export default second();"#,
+      ),
+      ("route.mjs", route),
+    ],
+    "index.html",
+    AssetType::Js,
+    BuildMode::Production,
+    Some(true),
+  );
+  for token in ["shared-token", "first-token", "second-token"] {
+    assert_generated_token_maps_to_original(&bundles, token, "route.mjs", route);
+  }
+  assert!(
+    bundles
+      .iter()
+      .all(|(code, _)| !code.contains("first-token") || !code.contains("second-token"))
+  );
+}
+
 fn assert_bundle_source_maps(mode: BuildMode, minify: Option<bool>) {
   let (input_fs, project_root) = fixture_fs();
   let input_fs = Arc::new(input_fs);

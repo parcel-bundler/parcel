@@ -1,0 +1,1 @@
+output = import('./lazy.js');

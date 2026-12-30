@@ -12,8 +12,8 @@ use std::{
 
 use parcel_core::{
   AssetIndex, AssetType, BuildOptions, BundleBehavior, BundleFlags, BundleGraph, CodeFrame,
-  CodeHighlight, Diagnostic, DiagnosticList, DiagnosticSeverity, Environment, EnvironmentFlags,
-  FileSystem, MemoryFileSystem, OsFileSystem, OutputFormat, OverlayFileSystem, PathId, SourceType,
+  CodeHighlight, Diagnostic, DiagnosticList, DiagnosticSeverity, Environment, FileSystem,
+  MemoryFileSystem, OsFileSystem, OutputFormat, OverlayFileSystem, PathId, SourceType,
   SymbolResolution,
 };
 use parcel_plugin_js::{create_runtime, require_module};
@@ -313,7 +313,7 @@ fn run_test_with_options(fixture_dir: &Path, entries: Vec<String>, test: TestJso
       if !found.contains.is_empty() {
         let contents = output_fs.read_to_string(bundle.dist_path()).unwrap();
         for substring in &found.contains {
-          let substring = expand_bundle_urls(substring, &bundle_graph);
+          let substring = expand_bundle_urls(substring, &bundle_graph, bundle);
           assert!(
             contents.contains(&substring),
             "Bundle {:?} did not contain expected substring {:?}\n\nBundle contents: {}",
@@ -348,7 +348,7 @@ fn run_test_with_options(fixture_dir: &Path, entries: Vec<String>, test: TestJso
         continue;
       }
 
-      let is_library = bundle.target.flags.contains(EnvironmentFlags::IS_LIBRARY);
+      let is_library = bundle.target.exports_entry();
       let path = bundle.dist_path();
       match &bundle.ty {
         AssetType::Js => {
@@ -615,7 +615,7 @@ fn page_scripts(html: &str) -> Vec<PageScript<'_>> {
 /// Resolve {{bundle:asset-name}} to the emitted public URL, and {{bundleName:asset-name}} to the
 /// bundle's name relative to its dist dir (as client references list them), so fixtures can assert
 /// references without hard-coding generated bundle names.
-fn expand_bundle_urls(pattern: &str, graph: &BundleGraph) -> String {
+fn expand_bundle_urls(pattern: &str, graph: &BundleGraph, from: &parcel_core::Bundle) -> String {
   let mut result = String::new();
   let mut remaining = pattern;
   while let Some(start) = remaining.find("{{bundle") {
@@ -627,7 +627,7 @@ fn expand_bundle_urls(pattern: &str, graph: &BundleGraph) -> String {
     let (kind, name) = reference[..end]
       .split_once(':')
       .expect("Expected {{bundle:asset-name}} or {{bundleName:asset-name}}");
-    let matches: Vec<_> = graph
+    let mut matches: Vec<_> = graph
       .bundles
       .iter()
       .filter(|bundle| {
@@ -642,6 +642,15 @@ fn expand_bundle_urls(pattern: &str, graph: &BundleGraph) -> String {
         })
       })
       .collect();
+    // Multiple targets can produce bundles for the same source. Select the one
+    // referenced by the bundle whose contents we're checking.
+    if matches.len() > 1 {
+      matches.retain(|candidate| {
+        graph
+          .bundle_dependency_targets(from)
+          .any(|i| graph.bundles[i].id == candidate.id)
+      });
+    }
     assert_eq!(
       matches.len(),
       1,
@@ -1106,7 +1115,7 @@ fn get_exports_star_dedupe() {
   // with the local export winning over `export *`.
   let exports = bundle_graph
     .asset_graph
-    .get_exports(client_index, Environment::ReactServer);
+    .get_exports(client_index, Environment::Node);
   for name in ["Client", "Extra", "Both", "Extra2"] {
     assert_eq!(
       exports.iter().filter(|(n, _)| n.as_str() == name).count(),
@@ -1129,7 +1138,7 @@ fn get_exports_star_dedupe() {
   // two different star sources is ambiguous.
   let exports = bundle_graph
     .asset_graph
-    .get_exports(client_index, Environment::ReactClient);
+    .get_exports(client_index, Environment::Browser);
   let client = &exports
     .iter()
     .find(|(n, _)| n.as_str() == "Client")
@@ -1209,6 +1218,100 @@ fn asset_path(graph: &BundleGraph, file_name: &str) -> Option<PathBuf> {
       .ok()?
       .to_path_buf(),
   )
+}
+
+#[test]
+fn targets_resolve_with_their_environment_and_conditions() {
+  let mut files = vec![
+    (
+      "/project/package.json",
+      r#"{"private": true, "targets": {
+        "worker": {"context": "workerd", "conditions": ["custom"], "includeNodeModules": true, "distDir": "dist/worker"},
+        "deno": {"context": "deno", "includeNodeModules": true, "distDir": "dist/deno"},
+        "node": {"context": "node", "includeNodeModules": true, "distDir": "dist/node"}
+      }}"#,
+    ),
+    (
+      "/project/index.js",
+      "import pkg from 'pkg';\nimport b from 'bpkg';\nimport {readFileSync} from 'fs';\nconsole.log(pkg, b, readFileSync);\n",
+    ),
+    (
+      "/project/node_modules/pkg/package.json",
+      r#"{"name": "pkg", "exports": {"custom": "./custom.js", "workerd": "./workerd.js", "deno": "./deno.js", "node": "./node.js", "default": "./default.js"}}"#,
+    ),
+    (
+      "/project/node_modules/bpkg/package.json",
+      r#"{"name": "bpkg", "main": "main.js", "browser": "browser.js"}"#,
+    ),
+  ];
+  for file in [
+    "pkg/custom.js",
+    "pkg/workerd.js",
+    "pkg/deno.js",
+    "pkg/node.js",
+    "pkg/default.js",
+    "bpkg/main.js",
+    "bpkg/browser.js",
+  ] {
+    files.push((
+      Box::leak(format!("/project/node_modules/{file}").into_boxed_str()),
+      "export default 1;",
+    ));
+  }
+  let output_fs = Arc::new(MemoryFileSystem::new());
+  let graph = parcel::build(
+    &vec!["index.js".into()],
+    BuildOptions {
+      output_fs: output_fs.clone(),
+      ..memory_build_options(memory_fs(&files), "/project")
+    },
+  )
+  .unwrap();
+
+  let bundle = |dir: &str| {
+    let bundle = graph
+      .bundles
+      .iter()
+      .find(|bundle| bundle.target.dist_dir.to_path_buf().ends_with(dir))
+      .unwrap();
+    let mut assets: Vec<_> = bundle
+      .assets
+      .iter()
+      .filter_map(|&index| {
+        let path = graph.asset_graph.asset(index).loc.url.to_file_path().ok()?;
+        let path = path.to_path_buf().to_string_lossy().replace('\\', "/");
+        Some(path.split("node_modules/").nth(1)?.to_string())
+      })
+      .collect();
+    assets.sort();
+    let code = String::from_utf8(output_fs.read(bundle.dist_path()).unwrap()).unwrap();
+    (bundle.target.output_format, assets, code)
+  };
+
+  // The target's own conditions come first, then the environment's. workerd resolves like wrangler
+  // does: as a worker, with package.json `browser` fields.
+  let (format, assets, code) = bundle("worker");
+  assert_eq!(format, OutputFormat::Esmodule);
+  assert_eq!(assets, ["bpkg/browser.js", "pkg/custom.js"]);
+  assert!(code.contains(r#"from "node:fs""#), "{code}");
+
+  let (format, assets, code) = bundle("deno");
+  assert_eq!(format, OutputFormat::Esmodule);
+  assert_eq!(assets, ["bpkg/main.js", "pkg/deno.js"]);
+  assert!(code.contains(r#"from "node:fs""#), "{code}");
+  // Bun runs a file that mentions a free `module` as CommonJS, even with `import` statements, so
+  // ES module bundles' runtime doesn't.
+  assert!(code.contains("var commonjsModule = undefined;"), "{code}");
+  assert!(!code.contains("typeof module"), "{code}");
+
+  let (format, assets, code) = bundle("node");
+  assert_eq!(format, OutputFormat::Commonjs);
+  assert_eq!(assets, ["bpkg/main.js", "pkg/node.js"]);
+  assert!(!code.contains("node:fs"), "{code}");
+  assert!(
+    code.contains("var commonjsModule = typeof module"),
+    "{code}"
+  );
 }
 
 #[test]
