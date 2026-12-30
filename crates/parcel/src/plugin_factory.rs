@@ -68,7 +68,11 @@ impl PluginFactory for DefaultPluginFactory {
     from: PathId,
   ) -> Result<Arc<dyn parcel_core::EntryResolver>, DiagnosticList> {
     Ok(match name {
-      "@parcel/entry-resolver-default" => Arc::new(parcel_core::DefaultEntryResolver),
+      "@parcel/entry-resolver-default" => Arc::new(if let Some(config) = config {
+        serde_json::from_value(config)?
+      } else {
+        parcel_core::DefaultEntryResolver::default()
+      }),
       _ => match self.resolve_plugin(PluginKind::EntryResolver, name, from, config)? {
         ResolvedPlugin::Native(plugin) => plugin,
         ResolvedPlugin::Js(plugin) => plugin,

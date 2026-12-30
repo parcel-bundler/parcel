@@ -5,7 +5,7 @@
   "source": "src/server.tsx",
   "targets": {
     "default": {
-      "context": "react-server",
+      "context": "node",
       "includeNodeModules": {
         "express": false
       }

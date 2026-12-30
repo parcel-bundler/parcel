@@ -1,0 +1,23 @@
+{
+  "description": "servers are React servers with the RSC config, without the react-server context",
+  "input": "index.jsx",
+  "skipNodeModules": true,
+  "bundles": [
+    {
+      "assets": [
+        "index.jsx"
+      ],
+      "environment": "node",
+      "contains": [
+        "createClientReference",
+        "ensureAsyncLocalStorage"
+      ]
+    },
+    {
+      "assets": [
+        "client.jsx"
+      ],
+      "environment": "browser"
+    }
+  ]
+}

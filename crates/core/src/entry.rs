@@ -186,7 +186,7 @@ pub fn resolve_entries_with_resolvers(
 ) -> Result<(Vec<Entry>, Vec<ResolvedEntries>), DiagnosticList> {
   let default: [Arc<dyn EntryResolver>; 1];
   let resolvers = if resolvers.is_empty() {
-    default = [Arc::new(DefaultEntryResolver)];
+    default = [Arc::new(DefaultEntryResolver::default())];
     &default
   } else {
     resolvers
@@ -323,17 +323,19 @@ pub fn resolve_target(
     pkg.as_ref().map(|(_, pkg)| pkg),
     default_dist_dir,
     &parcel_options.default_target_options,
+    false,
   )
 }
 
 /// Like [`resolve_target`], for an entry of the package `pkg`, building into `default_dist_dir`
-/// unless the target says otherwise.
+/// unless the target says otherwise. See [`with_environments`] for `rsc`.
 fn resolve_target_in(
   path: PathId,
   options: TargetOptions,
   pkg: Option<&Value>,
   default_dist_dir: PathId,
   defaults: &DefaultTargetOptions,
+  rsc: bool,
 ) -> Result<Target, Diagnostic> {
   let output_format = options
     .output_format
@@ -374,17 +376,20 @@ fn resolve_target_in(
     defines: options.defines.map_or_else(Defines::empty, Defines::new),
     conditions: options.conditions.unwrap_or_default(),
   };
-  with_environments(path, entry, options.environments)
+  with_environments(path, entry, options.environments, rsc)
 }
 
 /// Apply environment overrides after resolving the entry's own target, so each
 /// environment inherits the entry's final settings, including library defaults.
+/// With `rsc`, every server environment is a React server.
 fn with_environments(
   path: PathId,
-  entry: TargetConfig,
+  mut entry: TargetConfig,
   environments: Vec<TargetOptions>,
+  rsc: bool,
 ) -> Result<Target, Diagnostic> {
   let mut others: Vec<TargetConfig> = Vec::with_capacity(environments.len());
+  let mut has_browser = false;
   for other in environments {
     let environment = other.environment;
     if environment == entry.environment || others.iter().any(|t| t.environment == environment) {
@@ -401,8 +406,27 @@ fn with_environments(
       )));
     }
     check_isomorphic(environment, other.is_isomorphic)?;
-    others.push(configure(entry.derive(environment), other));
+    let mut target = configure(entry.derive(environment), other);
+    if rsc {
+      if target.environment.is_server() {
+        target.conditions.flags |= ExportsCondition::REACT_SERVER;
+      } else if target.environment == Environment::Browser {
+        target.flags.insert(EnvironmentFlags::ISOMORPHIC);
+        has_browser = true;
+      }
+    }
+    others.push(target);
   }
+
+  if rsc && entry.environment.is_server() {
+    entry.conditions.flags |= ExportsCondition::REACT_SERVER;
+    if !has_browser {
+      let mut browser = entry.derive(Environment::Browser);
+      browser.flags.insert(EnvironmentFlags::ISOMORPHIC);
+      others.push(browser);
+    }
+  }
+
   Ok(EntryTargets::new(entry, others).entry_target())
 }
 
@@ -608,7 +632,13 @@ fn default_output_format(
 
 /// Parcel's own entry resolver: resolves a file, a glob of files, or a package directory, building
 /// files for the targets in their package.json, and a package for its targets' `source`s.
-pub struct DefaultEntryResolver;
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+pub struct DefaultEntryResolver {
+  /// Whether apps use React Server Components: their server targets get the `react-server`
+  /// condition. Libraries' don't, since they may be for servers without it too.
+  rsc: bool,
+}
 
 impl EntryResolver for DefaultEntryResolver {
   fn resolve(
@@ -617,7 +647,7 @@ impl EntryResolver for DefaultEntryResolver {
     options: &ParcelOptions,
   ) -> Result<Option<Vec<Entry>>, DiagnosticList> {
     let defaults = &options.default_target_options;
-    let mut entries = EntryCollector::new(defaults.should_optimize);
+    let mut entries = EntryCollector::new(defaults.should_optimize, self.rsc);
     if options.input_fs.kind(path).contains(FileKind::IS_DIR) {
       entries.resolve_package_entries(&*options.input_fs, path, &options.project_root, defaults)?;
     } else {
@@ -642,14 +672,16 @@ struct EntryCollector {
   entries: Vec<Entry>,
   targets: HashSet<Arc<Target>>,
   should_optimize: bool,
+  rsc: bool,
 }
 
 impl EntryCollector {
-  fn new(should_optimize: bool) -> Self {
+  fn new(should_optimize: bool, rsc: bool) -> Self {
     EntryCollector {
       entries: Vec::new(),
       targets: HashSet::new(),
       should_optimize,
+      rsc,
     }
   }
 
@@ -688,6 +720,7 @@ impl EntryCollector {
         None,
         default_dist_dir,
         defaults,
+        self.rsc,
       )?;
       let target = self.target(target);
       self.add_entry(Entry::file(SourceUrl::from_path(&path), target));
@@ -782,6 +815,7 @@ impl EntryCollector {
         Some(pkg),
         default_dist_dir,
         defaults,
+        self.rsc,
       )?;
       let target = self.target(target);
       self.add_entry(Entry::file(SourceUrl::from_path(&path), target));
@@ -895,7 +929,7 @@ impl EntryCollector {
     config: TargetConfig,
     environments: Vec<TargetOptions>,
   ) -> Result<(), Diagnostic> {
-    let target = self.target(with_environments(source, config, environments)?);
+    let target = self.target(with_environments(source, config, environments, false)?);
     self.add_entry(Entry {
       dist_entry: Some(dist_entry),
       ..Entry::file(SourceUrl::from_path(&source), target)
@@ -2586,7 +2620,7 @@ mod tests {
     let options = parcel_options(&options, project_root);
     let resolvers: Vec<Arc<dyn super::EntryResolver>> = vec![
       Arc::new(GeneratedEntryResolver),
-      Arc::new(super::DefaultEntryResolver),
+      Arc::new(super::DefaultEntryResolver::default()),
     ];
     let entries = super::resolve_entries(&entries, &resolvers, &options).unwrap();
 
@@ -2910,6 +2944,92 @@ mod tests {
     ] {
       assert!(entries(pkg).is_err(), "{pkg} should be rejected");
     }
+  }
+
+  #[test]
+  fn rsc_option_configures_react_servers() {
+    let resolve = |pkg: &str, entry: &str, rsc: bool| {
+      let fs = MemoryFileSystem::new();
+      fs.create_dir(PathId::new(&test_path("/root"))).unwrap();
+      for (name, content) in [("package.json", pkg), ("index.js", "")] {
+        fs.write(
+          PathId::new(&test_path(&format!("/root/{name}"))),
+          content.as_bytes(),
+        )
+        .unwrap();
+      }
+      let options = parcel_options(
+        &memory_options(Arc::new(fs), "/root"),
+        PathId::new(&test_path("/root")),
+      );
+      let resolver: super::DefaultEntryResolver =
+        serde_json::from_value(serde_json::json!({ "rsc": rsc })).unwrap();
+      let entries =
+        super::EntryResolver::resolve(&resolver, PathId::new(&test_path(entry)), &options);
+      let mut entries = entries.unwrap().unwrap();
+      assert_eq!(entries.len(), 1);
+      entries.remove(0).target
+    };
+    let app = |pkg: &str, rsc| resolve(pkg, "/root/index.js", rsc);
+
+    for context in ["node", "bun", "deno", "workerd"] {
+      let pkg = format!(
+        r#"{{"targets": {{"server": {{
+          "context": "{context}",
+          "conditions": ["custom"],
+          "environments": {{"browser": {{"publicUrl": "/static/"}}}}
+        }}}}}}"#
+      );
+      let server = app(&pkg, true);
+      assert!(server.is_react_server());
+      assert_eq!(server.conditions.custom(), ["custom"]);
+      let client = server.with_environment(Environment::Browser);
+      assert!(client.is_react_client() && client.is_isomorphic());
+      assert_eq!(client.public_url, "/static/");
+
+      let server = app(&pkg, false);
+      assert!(!server.is_react());
+      assert!(
+        !server
+          .with_environment(Environment::Browser)
+          .is_isomorphic()
+      );
+    }
+
+    // The same target as the condition gives without the option, and the `react-server` shorthand.
+    let server = app(r#"{"engines": {"node": "*"}}"#, true);
+    assert!(server.is_react_server());
+    let client = server.with_environment(Environment::Browser);
+    assert!(client.is_isomorphic());
+    assert_eq!(client.with_environment(Environment::Node), server);
+    let configured = |context: &str, rsc| {
+      app(
+        &format!(r#"{{"targets": {{"server": {{"context": "{context}"}}}}}}"#),
+        rsc,
+      )
+    };
+    assert_eq!(configured("node", true), configured("react-server", false));
+    assert_eq!(configured("node", true), configured("react-server", true));
+
+    // A page's server environment is a React server, and pages without one don't get one.
+    let page = app(
+      r#"{"targets": {"page": {"context": "browser", "environments": {"node": {"conditions": ["custom"]}}}}}"#,
+      true,
+    );
+    assert!(page.is_react_client() && page.is_isomorphic());
+    let server = page.react_server().unwrap();
+    assert_eq!(server.conditions.custom(), ["custom"]);
+    let page = app("{}", true);
+    assert!(!page.is_react() && !page.is_isomorphic());
+
+    // Libraries are React servers only for the `react-server` condition.
+    let library = |exports: &str| {
+      let pkg =
+        format!(r#"{{"exports": {{"source": "./index.js", {exports}: "./dist/index.js"}}}}"#);
+      resolve(&pkg, "/root", true)
+    };
+    assert!(!library(r#""node""#).is_react());
+    assert!(library(r#""react-server""#).is_react_server());
   }
 
   #[test]

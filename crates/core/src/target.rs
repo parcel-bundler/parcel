@@ -99,7 +99,7 @@ impl TargetConfig {
   }
 
   /// See [`Target::is_react_server`].
-  fn is_react_server(&self) -> bool {
+  pub(crate) fn is_react_server(&self) -> bool {
     is_react_server(self.environment, &self.conditions)
   }
 
@@ -159,8 +159,7 @@ impl Default for EntryTargets {
 impl EntryTargets {
   /// The targets of an entry with the target `entry`, and `others` for other environments. Only
   /// the first configuration for each environment is kept, and they're ordered by environment, so
-  /// entries that configure the same targets in any order have equal ones. React servers render
-  /// client code, so the browser target of an entry that has one is isomorphic.
+  /// entries that configure the same targets in any order have equal ones.
   pub fn new(entry: TargetConfig, others: impl IntoIterator<Item = TargetConfig>) -> Arc<Self> {
     let mut targets: smallvec::SmallVec<[TargetConfig; 1]> = smallvec::smallvec![entry];
     for other in others {
@@ -169,14 +168,6 @@ impl EntryTargets {
       }
     }
     targets[1..].sort_by_key(|t| t.environment);
-    // TODO(rsc): Move to entry resolver?
-    if targets.iter().any(|t| t.is_react_server()) {
-      for target in &mut targets {
-        if target.environment == Environment::Browser {
-          target.flags.insert(EnvironmentFlags::ISOMORPHIC);
-        }
-      }
-    }
     Arc::new(EntryTargets { targets })
   }
 
@@ -211,13 +202,7 @@ impl EntryTargets {
   pub fn target(self: &Arc<Self>, environment: Environment) -> Target {
     match self.get(environment) {
       Some(config) => self.build(config),
-      None => {
-        let mut config = self.entry().derive(environment);
-        if environment == Environment::Browser && self.react_server().is_some() {
-          config.flags.insert(EnvironmentFlags::ISOMORPHIC);
-        }
-        self.build(&config)
-      }
+      None => self.build(&self.entry().derive(environment)),
     }
   }
 
@@ -416,15 +401,14 @@ impl Target {
   }
 
   /// Whether this is a target for browser code that the entry's server runs too, to render it: when
-  /// the browser environment is configured as `isomorphic`, or the entry has a React server. Not for
-  /// workers and worklets, nor static resources (see [`Self::for_static`]), which don't know their
-  /// entry.
+  /// the browser environment is configured as `isomorphic`, which entry resolution also does for an
+  /// entry with a React server. Not for workers and worklets, nor static resources (see
+  /// [`Self::for_static`]), which don't know their entry.
   pub fn is_isomorphic(&self) -> bool {
     self.flags.contains(EnvironmentFlags::ISOMORPHIC)
   }
 
-  /// Whether this is a target for the client code of an app with a React server. It's always
-  /// isomorphic.
+  /// Whether this is a target for the client code of an app with a React server.
   pub fn is_react_client(&self) -> bool {
     self.environment == Environment::Browser
       && self
@@ -1221,7 +1205,9 @@ mod tests {
       output_format: OutputFormat::Esmodule,
       ..Default::default()
     };
-    Arc::new(EntryTargets::new(config, vec![]).entry_target())
+    let mut browser = config.derive(Environment::Browser);
+    browser.flags.insert(EnvironmentFlags::ISOMORPHIC);
+    Arc::new(EntryTargets::new(config, vec![browser]).entry_target())
   }
 
   #[test]

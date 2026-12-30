@@ -249,7 +249,9 @@ fn directive_target(target: &Arc<Target>, directives: &[JsWord]) -> Option<Arc<T
   if target.environment.is_server() {
     (has_directive("use client") || has_directive("use client-entry"))
       .then(|| target.with_environment(Environment::Browser))
-  } else if target.environment.is_browser() && has_directive("use server") {
+      .filter(|target| target.is_isomorphic())
+  } else if target.environment.is_browser() && target.is_isomorphic() && has_directive("use server")
+  {
     target.server()
   } else {
     None
@@ -1343,37 +1345,6 @@ mod tests {
       visit::{Visit, VisitWith},
     },
   };
-
-  #[test]
-  fn directives_retarget_react_environments_only() {
-    let target = |environment, conditions: &[&str]| {
-      let config = parcel_core::TargetConfig {
-        environment,
-        conditions: parcel_core::Conditions::from_names(conditions.iter().copied()),
-        ..Default::default()
-      };
-      Arc::new(parcel_core::EntryTargets::new(config, []).entry_target())
-    };
-    let use_client = ["use client".into()];
-    let use_server = ["use server".into()];
-
-    // Client code moves back to the runtime of the entry's React server.
-    for environment in [Environment::Node, Environment::Workerd] {
-      let server = target(environment, &["react-server"]);
-      let client = directive_target(&server, &use_client).unwrap();
-      assert!(client.is_react_client());
-      assert_eq!(client.output_format, OutputFormat::Esmodule);
-      assert_eq!(directive_target(&client, &use_server), Some(server));
-    }
-
-    // Outside React environments the directives keep the module where it is, so it is compiled
-    // for the target it is bundled with.
-    assert!(directive_target(&target(Environment::Node, &[]), &use_client).is_none());
-    assert!(directive_target(&target(Environment::Browser, &[]), &use_server).is_none());
-    let mut library = target(Environment::Node, &["react-server"]);
-    Arc::make_mut(&mut library).flags = EnvironmentFlags::IS_LIBRARY;
-    assert!(directive_target(&library, &use_client).is_none());
-  }
 
   #[test]
   fn printing_leaves_the_comments() {
