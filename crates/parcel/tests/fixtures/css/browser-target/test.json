@@ -6,7 +6,7 @@
     {
       "assets": ["server.js"],
       "environment": "node",
-      "contains": ["public/style-", "public/icon-", "public/data-"]
+      "contains": ["\"/static/\"+(module.bundle.i[\"style-", "\"/static/\"+(module.bundle.i[\"icon-", "\"/static/\"+(module.bundle.i[\"data-"]
     },
     {
       "assets": ["style.css"],

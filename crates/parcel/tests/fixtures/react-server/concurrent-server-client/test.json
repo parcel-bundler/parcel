@@ -6,15 +6,15 @@
     "bundles": [
       {
         "assets": ["index.js"],
-        "context": "react-server"
+        "context": "node"
       },
       {
         "assets": ["server.js"],
-        "context": "react-server"
+        "context": "node"
       },
       {
         "assets": ["client.js"],
-        "context": "react-client"
+        "context": "browser"
       }
     ],
     "options": {
@@ -29,15 +29,15 @@
     "bundles": [
       {
         "assets": ["index.js"],
-        "context": "react-server"
+        "context": "node"
       },
       {
         "assets": ["server.js"],
-        "context": "react-server"
+        "context": "node"
       },
       {
         "assets": ["client.js"],
-        "context": "react-client"
+        "context": "browser"
       }
     ],
     "options": {

@@ -1115,7 +1115,7 @@ fn get_exports_star_dedupe() {
   // with the local export winning over `export *`.
   let exports = bundle_graph
     .asset_graph
-    .get_exports(client_index, Environment::ReactServer);
+    .get_exports(client_index, Environment::Node);
   for name in ["Client", "Extra", "Both", "Extra2"] {
     assert_eq!(
       exports.iter().filter(|(n, _)| n.as_str() == name).count(),
@@ -1138,7 +1138,7 @@ fn get_exports_star_dedupe() {
   // two different star sources is ambiguous.
   let exports = bundle_graph
     .asset_graph
-    .get_exports(client_index, Environment::ReactClient);
+    .get_exports(client_index, Environment::Browser);
   let client = &exports
     .iter()
     .find(|(n, _)| n.as_str() == "Client")

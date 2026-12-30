@@ -4,9 +4,8 @@ pub use crate::transformer::DeclarationGraph;
 use crate::{JsContent, JsOutput, transformer::Ast};
 use parcel_core::{
   Asset, AssetFlags, AssetGraph, AssetIndex, AssetNode, AssetNodeIndex, AssetSymbols,
-  BundleBehavior, Dependency, DependencyFlags, DependencyResolution, Environment, EnvironmentFlags,
-  ImportType, ImportedSymbol, LocalSymbol, Priority, SourceType, SpecifierType, SymbolName,
-  SymbolResolution,
+  BundleBehavior, Dependency, DependencyFlags, DependencyResolution, EnvironmentFlags, ImportType,
+  ImportedSymbol, LocalSymbol, Priority, SourceType, SpecifierType, SymbolName, SymbolResolution,
 };
 use std::{
   collections::{HashMap, HashSet},
@@ -19,19 +18,7 @@ use swc_core::{
   quote,
 };
 
-/// Whether a server import of this asset produces a React client reference.
-pub fn is_client_component(asset: &Asset) -> bool {
-  asset.target.environment == Environment::ReactClient
-    && asset
-      .content
-      .downcast_ref::<JsContent>()
-      .is_some_and(|content| {
-        content.directives.iter().any(|d| d == "use client")
-          && !content.directives.iter().any(|d| d == "use client-entry")
-      })
-}
-
-/// The synchronous edges followed when collecting the files a React client
+/// The synchronous edges followed when collecting the files a client
 /// reference must load. Keep placement and packaging on the same traversal.
 pub fn client_dependencies<'a>(
   graph: &'a AssetGraph,
@@ -45,7 +32,7 @@ pub fn client_dependencies<'a>(
       (dep.priority == Priority::Sync
         && dep.bundle_behavior == BundleBehavior::None
         && target.bundle_behavior == BundleBehavior::None
-        && target.target.environment == Environment::ReactClient)
+        && target.target.environment == asset.target.environment)
         .then_some(resolved)
     })
 }

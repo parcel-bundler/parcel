@@ -122,14 +122,8 @@ impl JsContent {
       options,
     );
     // Optimized modules skip interop for modules with the `__esModule` flag, and drop the flags
-    // nothing else reads (see `Interop`). Hot updates may replace a module with one without it,
-    // and React looks up client and server references itself.
-    let skips_interop = should_optimize
-      && options.hmr.is_none()
-      && !matches!(
-        bundle.target.environment,
-        Environment::ReactServer | Environment::ReactClient
-      );
+    // nothing else reads (see `Interop`). Hot updates may replace a module with one without it.
+    let skips_interop = should_optimize && options.hmr.is_none();
     let script_dependencies = match script {
       Some(asset_index) => asset_dependencies(
         asset_index,
@@ -290,7 +284,7 @@ impl JsContent {
     if script.is_none() {
       write_node_replacement_helpers(&mut printer, bundle_graph, bundle, options)?;
     }
-    let externals = write_external_imports(&mut printer, bundle_graph, bundle)?;
+    let externals = write_externals(&mut printer, bundle_graph, bundle)?;
     let sync_bundles =
       write_sync_bundle_imports(&mut printer, bundle_graph, bundle, &synthetic_assets)?;
     write_bundle_references(&mut printer, bundle_graph, bundle)?;
@@ -312,6 +306,17 @@ impl JsContent {
       false,
     )?;
 
+    // Hot updates may add the first one.
+    let has_file_urls = (options.hmr.is_some() && dependencies::has_file_urls(&bundle.target))
+      || synthetic_assets.iter().any(|asset| {
+        matches!(
+          asset,
+          SyntheticAsset::Bundle {
+            kind: BundleShim::FileUrl,
+            ..
+          }
+        )
+      });
     let mut first = !write_modules(&mut printer, modules)?;
     for synthetic_asset in synthetic_assets {
       if bundle.target.output_format == OutputFormat::Esmodule
@@ -371,6 +376,7 @@ impl JsContent {
       setup_modules,
       &externals,
       &sync_bundles,
+      has_file_urls,
       &options.project_root,
       should_optimize,
       options,
@@ -491,21 +497,26 @@ fn write_sync_bundle_imports(
   Ok(sync_bundles)
 }
 
-/// Hoists external modules because `require` is unavailable in ESM output.
-fn write_external_imports(
+/// The external modules the bundle requires. ESM output imports them up front, because `require` is
+/// unavailable, while CommonJS output requires each when it's used (see `write_runtime_globals`).
+/// Either way, the runtime finds them in the bundle's own `externals` rather than asking the other
+/// bundles, which may not be able to require them: a CommonJS server also loads ESM client bundles.
+fn write_externals(
   printer: &mut Printer,
   bundle_graph: &BundleGraph,
   bundle: &Bundle,
 ) -> Result<IndexSet<String>, DiagnosticList> {
   let mut externals = IndexSet::new();
-  if bundle.target.output_format != OutputFormat::Esmodule {
+  let is_esm = bundle.target.output_format == OutputFormat::Esmodule;
+  if !is_esm && bundle.target.output_format != OutputFormat::Commonjs {
     return Ok(externals);
   }
 
   for asset_index in &bundle.assets {
     let asset = &bundle_graph.asset_graph.asset(*asset_index);
     for (dependency_index, dependency) in asset.dependencies.iter().enumerate() {
-      if !dependency.flags.contains(DependencyFlags::OPTIONAL)
+      // An import of a missing module can't be caught.
+      if !(is_esm && dependency.flags.contains(DependencyFlags::OPTIONAL))
         && bundle_graph.dependency_resolution(*asset_index, dependency_index)
           == BundleGraphDependencyResolution::External
       {
@@ -514,6 +525,10 @@ fn write_external_imports(
         );
       }
     }
+  }
+
+  if !is_esm {
+    return Ok(externals);
   }
 
   for (index, external) in externals.iter().enumerate() {
@@ -1162,18 +1177,6 @@ fn write_modules(
   Ok(!first)
 }
 
-/// Server runtimes and Electron's main process resolve bundle URLs on disk relative to the runtime.
-fn uses_file_urls(bundle: &Bundle) -> bool {
-  matches!(
-    bundle.target.environment,
-    Environment::Node
-      | Environment::ElectronMain
-      | Environment::Bun
-      | Environment::Deno
-      | Environment::Workerd
-  )
-}
-
 fn write_runtime_globals(
   printer: &mut Printer,
   bundle_graph: &BundleGraph,
@@ -1181,6 +1184,7 @@ fn write_runtime_globals(
   setup_modules: &[Arc<GeneratedModule>],
   externals: &IndexSet<String>,
   sync_bundles: &IndexSet<u32>,
+  has_file_urls: bool,
   project_root: &PathId,
   should_optimize: bool,
   options: &ParcelOptions,
@@ -1200,12 +1204,13 @@ fn write_runtime_globals(
     false,
   )?;
   for (index, external) in externals.iter().enumerate() {
-    write!(
-      printer,
-      "{}:__parcelExternal{},",
-      serde_json::to_string(external)?,
-      index
-    )?;
+    let name = serde_json::to_string(external)?;
+    if bundle.target.output_format == OutputFormat::Esmodule {
+      write!(printer, "{name}:__parcelExternal{index},")?;
+    } else {
+      // A getter, so it's only required once the code that needs it runs.
+      write!(printer, "get {name}(){{return module.require({name})}},")?;
+    }
   }
   for bundle_index in sync_bundles {
     write!(
@@ -1258,13 +1263,10 @@ fn write_runtime_globals(
     )?;
   }
 
-  if has_runtime {
-    // In Node, URLs to other bundles (e.g. `new URL('./file.txt', import.meta.url)`) refer to their
-    // files rather than public URLs, so the runtime resolves them against this bundle's file URL.
-    // Any bundle that joins this root's runtime may reference URLs, so roots always set it.
-    let bundle_url = if !uses_file_urls(bundle) {
-      "null"
-    } else if bundle.target.output_format == OutputFormat::Esmodule {
+  // What `new URL('./file.txt', import.meta.url)` resolves against on servers (see
+  // `BundleShim::FileUrl`).
+  if has_file_urls {
+    let bundle_url = if bundle.target.output_format == OutputFormat::Esmodule {
       "import.meta.url"
     } else {
       "module.require('url').pathToFileURL(__filename).href"
@@ -1274,19 +1276,20 @@ fn write_runtime_globals(
       bundle_url,
       true,
     )?;
+  }
 
+  if has_runtime {
     // The runtime reads `module` through this rather than by name, since Bun runs a file that
-    // mentions a free `module` as CommonJS, even with `import` statements. React client bundles
-    // are ES modules that CommonJS servers require too, though: Node runs those that don't import
-    // anything as CommonJS, and the first bundle's runtime is the one that requires built-in
-    // modules for all of them.
-    let commonjs_module = if bundle.target.output_format == OutputFormat::Esmodule
-      && bundle.target.environment != Environment::ReactClient
-    {
-      "undefined"
-    } else {
-      "typeof module==='undefined'?undefined:module"
-    };
+    // mentions a free `module` as CommonJS, even with `import` statements. Browser bundles that
+    // servers render with are ES modules that CommonJS servers require too, though: Node runs those
+    // that don't import anything as CommonJS, and the first bundle's runtime is the one that
+    // requires built-in modules for all of them.
+    let commonjs_module =
+      if bundle.target.output_format == OutputFormat::Esmodule && !bundle.target.is_isomorphic() {
+        "undefined"
+      } else {
+        "typeof module==='undefined'?undefined:module"
+      };
     printer.write_var(
       runtime_name(should_optimize, "commonjsModule", RUNTIME_COMMONJS_MODULE),
       commonjs_module,

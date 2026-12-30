@@ -80,7 +80,10 @@ public struct Environment: RawRepresentable, Hashable, Sendable {
   public static let node = Self(rawValue: 4)
   public static let electronMain = Self(rawValue: 5)
   public static let electronRenderer = Self(rawValue: 6)
+  /// Deprecated: reserved, and never returned. Use ``browser``.
   public static let reactClient = Self(rawValue: 7)
+  /// Deprecated: reserved, and never returned. Use the server's runtime, e.g. ``node``, with the
+  /// `react-server` condition.
   public static let reactServer = Self(rawValue: 8)
   public static let bun = Self(rawValue: 9)
   public static let deno = Self(rawValue: 10)

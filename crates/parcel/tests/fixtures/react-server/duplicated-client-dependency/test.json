@@ -4,19 +4,19 @@
   "skipNodeModules": true,
   "options": {"mode": "production", "contentHash": true},
   "bundles": [
-    {"assets": ["index.jsx"], "context": "react-server"},
-    {"assets": [], "context": "react-server"},
+    {"assets": ["index.jsx"], "context": "node"},
+    {"assets": [], "context": "node"},
     {
       "assets": ["home.jsx"],
-      "context": "react-server",
+      "context": "node",
       "contains": ["\"Home\",[\"{{bundleName:home-widget.jsx}}\"]"]
     },
     {
       "assets": ["about.jsx"],
-      "context": "react-server",
+      "context": "node",
       "contains": ["\"About\",[\"{{bundleName:about-widget.jsx}}\"]"]
     },
-    {"assets": ["home-widget.jsx", "shared.js"], "context": "react-client"},
-    {"assets": ["about-widget.jsx", "shared.js"], "context": "react-client"}
+    {"assets": ["home-widget.jsx", "shared.js"], "context": "browser"},
+    {"assets": ["about-widget.jsx", "shared.js"], "context": "browser"}
   ]
 }

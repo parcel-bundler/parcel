@@ -218,11 +218,11 @@ impl Transformer for JsTransformer {
 
     // Avoid unnecessary shared bundles between actual client code and server code that explicitly
     // runs in the client environment (e.g. React during SSR).
-    if asset.target.environment != Environment::ReactClient
+    if asset.target.environment.is_server()
       && res
         .dependencies
         .iter()
-        .any(|dep| dep.target.environment == Environment::ReactClient)
+        .any(|dep| dep.target.is_isomorphic())
     {
       asset.flags.remove(AssetFlags::IS_BUNDLE_SPLITTABLE);
     }
@@ -305,7 +305,7 @@ impl Transformer for JsTransformer {
     // Its exports are server references, including those it re-exports from other modules.
     asset.flags.set(
       AssetFlags::KEEPS_REEXPORTS,
-      asset.target.environment == Environment::ReactServer
+      asset.target.is_react_server()
         && directives.iter().any(|directive| directive == "use server"),
     );
     let output = if JsContent::keeps_ast(&asset.target) {
@@ -627,6 +627,18 @@ fn config(
     }
   }
 
+  // Server code reads its environment when it runs, except for NODE_ENV. An explicit config can inline more.
+  let inlined_server_env = asset.target.environment.is_node().then(|| {
+    let mut inlined = match &transformer.inline_environment {
+      Some(_) => env.clone(),
+      None => HashMap::new(),
+    };
+    if let Some(node_env) = options.env.get("NODE_ENV") {
+      inlined.insert("NODE_ENV".into(), node_env.as_str().into());
+    }
+    inlined
+  });
+
   Ok(Config {
     filename: asset.loc.url.to_file_path()?,
     url: asset.loc.url.clone(),
@@ -639,6 +651,7 @@ fn config(
       asset.ty.clone()
     },
     env,
+    inlined_server_env,
     inline_fs,
     jsx_pragma: jsx_pragma.map(|s| s.to_string()),
     jsx_pragma_frag: jsx_pragma_frag.map(|s| s.to_string()),

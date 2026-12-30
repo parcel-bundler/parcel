@@ -25,9 +25,15 @@ pub enum Environment {
   PARCEL_ENV_NODE = 4,
   PARCEL_ENV_ELECTRON_MAIN = 5,
   PARCEL_ENV_ELECTRON_RENDERER = 6,
+  /// Deprecated and reserved: Parcel never returns it. Use `PARCEL_ENV_BROWSER`, which it's read
+  /// as.
   PARCEL_ENV_REACT_CLIENT = 7,
+  /// Deprecated and reserved: Parcel never returns it. Use the server's runtime, e.g.
+  /// `PARCEL_ENV_NODE`, which it's read as, with `PARCEL_EXPORTS_CONDITION_REACT_SERVER`.
   PARCEL_ENV_REACT_SERVER = 8,
+  /// Bun.
   PARCEL_ENV_BUN = 9,
+  /// Deno.
   PARCEL_ENV_DENO = 10,
   /// Cloudflare Workers.
   PARCEL_ENV_WORKERD = 11,
@@ -35,22 +41,57 @@ pub enum Environment {
 
 pub type EnvironmentFFI = u8;
 
-impl_enum_conversion! {
-  CoreEnvironment => Environment {
-    CoreEnvironment::Browser => Environment::PARCEL_ENV_BROWSER,
-    CoreEnvironment::WebWorker => Environment::PARCEL_ENV_WEB_WORKER,
-    CoreEnvironment::ServiceWorker => Environment::PARCEL_ENV_SERVICE_WORKER,
-    CoreEnvironment::Worklet => Environment::PARCEL_ENV_WORKLET,
-    CoreEnvironment::Node => Environment::PARCEL_ENV_NODE,
-    CoreEnvironment::ElectronMain => Environment::PARCEL_ENV_ELECTRON_MAIN,
-    CoreEnvironment::ElectronRenderer => Environment::PARCEL_ENV_ELECTRON_RENDERER,
-    CoreEnvironment::ReactClient => Environment::PARCEL_ENV_REACT_CLIENT,
-    CoreEnvironment::ReactServer => Environment::PARCEL_ENV_REACT_SERVER,
-    CoreEnvironment::Bun => Environment::PARCEL_ENV_BUN,
-    CoreEnvironment::Deno => Environment::PARCEL_ENV_DENO,
-    CoreEnvironment::Workerd => Environment::PARCEL_ENV_WORKERD,
+impl From<CoreEnvironment> for Environment {
+  fn from(value: CoreEnvironment) -> Self {
+    match value {
+      CoreEnvironment::Browser => Environment::PARCEL_ENV_BROWSER,
+      CoreEnvironment::WebWorker => Environment::PARCEL_ENV_WEB_WORKER,
+      CoreEnvironment::ServiceWorker => Environment::PARCEL_ENV_SERVICE_WORKER,
+      CoreEnvironment::Worklet => Environment::PARCEL_ENV_WORKLET,
+      CoreEnvironment::Node => Environment::PARCEL_ENV_NODE,
+      CoreEnvironment::ElectronMain => Environment::PARCEL_ENV_ELECTRON_MAIN,
+      CoreEnvironment::ElectronRenderer => Environment::PARCEL_ENV_ELECTRON_RENDERER,
+      CoreEnvironment::Bun => Environment::PARCEL_ENV_BUN,
+      CoreEnvironment::Deno => Environment::PARCEL_ENV_DENO,
+      CoreEnvironment::Workerd => Environment::PARCEL_ENV_WORKERD,
+    }
   }
 }
+
+/// `PARCEL_ENV_REACT_SERVER` also implies the `react-server` condition, which callers add.
+impl From<Environment> for CoreEnvironment {
+  fn from(value: Environment) -> Self {
+    match value {
+      Environment::PARCEL_ENV_BROWSER | Environment::PARCEL_ENV_REACT_CLIENT => {
+        CoreEnvironment::Browser
+      }
+      Environment::PARCEL_ENV_WEB_WORKER => CoreEnvironment::WebWorker,
+      Environment::PARCEL_ENV_SERVICE_WORKER => CoreEnvironment::ServiceWorker,
+      Environment::PARCEL_ENV_WORKLET => CoreEnvironment::Worklet,
+      Environment::PARCEL_ENV_NODE | Environment::PARCEL_ENV_REACT_SERVER => CoreEnvironment::Node,
+      Environment::PARCEL_ENV_ELECTRON_MAIN => CoreEnvironment::ElectronMain,
+      Environment::PARCEL_ENV_ELECTRON_RENDERER => CoreEnvironment::ElectronRenderer,
+      Environment::PARCEL_ENV_BUN => CoreEnvironment::Bun,
+      Environment::PARCEL_ENV_DENO => CoreEnvironment::Deno,
+      Environment::PARCEL_ENV_WORKERD => CoreEnvironment::Workerd,
+    }
+  }
+}
+
+impl_raw_enum!(Environment {
+  PARCEL_ENV_BROWSER,
+  PARCEL_ENV_WEB_WORKER,
+  PARCEL_ENV_SERVICE_WORKER,
+  PARCEL_ENV_WORKLET,
+  PARCEL_ENV_NODE,
+  PARCEL_ENV_ELECTRON_MAIN,
+  PARCEL_ENV_ELECTRON_RENDERER,
+  PARCEL_ENV_REACT_CLIENT,
+  PARCEL_ENV_REACT_SERVER,
+  PARCEL_ENV_BUN,
+  PARCEL_ENV_DENO,
+  PARCEL_ENV_WORKERD,
+});
 
 // OutputFormat (target, read-only)
 #[repr(u8)]
@@ -106,6 +147,7 @@ assert_flag_values! {
     SHOULD_SCOPE_HOIST => PARCEL_ENV_FLAG_SHOULD_SCOPE_HOIST,
     MODULE_TYPE_EXTENSION => PARCEL_ENV_FLAG_MODULE_TYPE_EXTENSION,
   }
+  ignored = [ISOMORPHIC];
 }
 
 // Engines (target, read-only)

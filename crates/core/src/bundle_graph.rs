@@ -59,11 +59,9 @@ bitflags::bitflags! {
     const NODE = 1 << 4;
     const ELECTRON_MAIN = 1 << 5;
     const ELECTRON_RENDERER = 1 << 6;
-    const REACT_CLIENT = 1 << 7;
-    const REACT_SERVER = 1 << 8;
-    const BUN = 1 << 9;
-    const DENO = 1 << 10;
-    const WORKERD = 1 << 11;
+    const BUN = 1 << 7;
+    const DENO = 1 << 8;
+    const WORKERD = 1 << 9;
   }
 }
 
@@ -77,8 +75,6 @@ impl From<Environment> for BundleEnvironments {
       Environment::Node => BundleEnvironments::NODE,
       Environment::ElectronMain => BundleEnvironments::ELECTRON_MAIN,
       Environment::ElectronRenderer => BundleEnvironments::ELECTRON_RENDERER,
-      Environment::ReactClient => BundleEnvironments::REACT_CLIENT,
-      Environment::ReactServer => BundleEnvironments::REACT_SERVER,
       Environment::Bun => BundleEnvironments::BUN,
       Environment::Deno => BundleEnvironments::DENO,
       Environment::Workerd => BundleEnvironments::WORKERD,
@@ -91,13 +87,11 @@ impl BundleEnvironments {
   pub const CLIENT: Self = Self::BROWSER
     .union(Self::WEB_WORKER)
     .union(Self::SERVICE_WORKER)
-    .union(Self::WORKLET)
-    .union(Self::REACT_CLIENT);
+    .union(Self::WORKLET);
 
   /// Environments whose bundles run on a server. Electron is neither: its main process and
   /// renderers ship together in the app, and nothing is served publicly.
   pub const SERVER: Self = Self::NODE
-    .union(Self::REACT_SERVER)
     .union(Self::BUN)
     .union(Self::DENO)
     .union(Self::WORKERD);
@@ -174,7 +168,7 @@ pub struct BundleGraph<'a> {
   bundle_indices: OnceLock<HashMap<u64, u32>>,
   /// Each bundle's `context_closure`, computed on first use. Indexed by bundle index.
   context_closures: OnceLock<Vec<OnceLock<Box<[usize]>>>>,
-  /// Each React server bundle's `client_bundles`, computed on first use. Indexed by bundle index.
+  /// Each server bundle's `client_bundles`, computed on first use. Indexed by bundle index.
   client_bundles: OnceLock<Vec<OnceLock<IndexSet<usize>>>>,
   bundle_environments: OnceLock<BundleEnvironments>,
   /// Assets that something outside the one bundle containing them may refer to by id (see
@@ -466,15 +460,13 @@ impl<'a> BundleGraph<'a> {
         continue;
       }
       let bundle = &self.bundles[index];
-      // Inline content runs in this context, but has no name of its own. Server rendering runs
-      // client code in the same process as the server, sharing its runtime. A root a generated
-      // module requires from runs here too, with everything it loads.
+      // Inline content runs in this context, but has no name of its own. Code for other
+      // environments that run in this one shares its runtime, e.g. client code a server renders. A
+      // root a generated module requires from runs here too, with everything it loads.
       let enters = bundle.bundle_behavior == BundleBehavior::Inline
         || (bundle.ty == AssetType::Js
           && (!bundle.is_context_root() || linked)
-          && (bundle.target.environment == root.target.environment
-            || (root.target.environment == Environment::ReactServer
-              && bundle.target.environment == Environment::ReactClient)));
+          && bundle.target.runs_in(root.target.environment));
       if bundle.bundle_behavior != BundleBehavior::Inline {
         closure.push(index);
       }
@@ -583,9 +575,9 @@ impl<'a> BundleGraph<'a> {
         }
 
         // Importers of each asset through static imports that evaluate it. An import that crosses
-        // environments (e.g. a client reference from the server) doesn't, and neither does one
-        // resolved to another bundle's URL or content. React Server Components are the exception:
-        // a server bundle group boundary's proxy module requires the original.
+        // environments (e.g. a client reference from the server) doesn't. One resolved to another
+        // bundle may be linked to a module that requires the original (e.g. at a React server bundle
+        // group boundary). Linkers ask before that's known, so assume it is.
         let mut importers = vec![Vec::new(); assets.len()];
         for (index, asset) in assets.iter().enumerate() {
           for (dep_index, target) in self.asset_graph.resolved_dependencies_with_indices(asset) {
@@ -595,15 +587,11 @@ impl<'a> BundleGraph<'a> {
             {
               continue;
             }
-            let evaluates = match self.dependency_resolution(AssetIndex(index as u32), dep_index) {
-              BundleGraphDependencyResolution::Asset(_) => true,
-              BundleGraphDependencyResolution::Bundle { .. } => matches!(
-                asset.target.environment,
-                Environment::ReactServer | Environment::ReactClient
-              ),
-              _ => false,
-            };
-            if evaluates {
+            if matches!(
+              self.dependency_resolution(AssetIndex(index as u32), dep_index),
+              BundleGraphDependencyResolution::Asset(_)
+                | BundleGraphDependencyResolution::Bundle { .. }
+            ) {
               importers[target.index()].push(index);
             }
           }
@@ -693,8 +681,8 @@ impl<'a> BundleGraph<'a> {
     })
   }
 
-  /// The React client bundles loaded along with a React server bundle, preferred first. Client
-  /// references in it should use the copies of modules in these bundles.
+  /// The client bundles loaded along with a server bundle that renders them, preferred first.
+  /// References to client code in it should use the copies of modules in these bundles.
   ///
   /// A shared server bundle may reference no client bundles of its own. Its references are the same
   /// for everything that loads it, so the client bundles most of those load come first.
@@ -709,7 +697,7 @@ impl<'a> BundleGraph<'a> {
         }
         let mut counts = IndexMap::<usize, usize>::new();
         for (index, bundle) in self.bundles.iter().enumerate() {
-          if bundle.target.environment == Environment::ReactServer
+          if bundle.target.environment.is_server()
             && bundle.referenced_bundles.contains(&bundle_index)
           {
             for client in self.referenced_client_bundles(index) {
@@ -722,12 +710,13 @@ impl<'a> BundleGraph<'a> {
       })
   }
 
-  /// The React client JS bundles in the static closure of a bundle, including itself.
+  /// The client JS bundles that servers render with in the static closure of a bundle, including
+  /// itself.
   pub fn referenced_client_bundles(&self, bundle_index: usize) -> impl Iterator<Item = usize> + '_ {
     self.referenced_bundles(bundle_index).filter(|&index| {
       let bundle = &self.bundles[index];
       bundle.ty == AssetType::Js
-        && bundle.target.environment == Environment::ReactClient
+        && bundle.target.is_isomorphic()
         && bundle.bundle_behavior != BundleBehavior::Inline
     })
   }

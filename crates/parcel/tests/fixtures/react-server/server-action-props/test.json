@@ -5,9 +5,9 @@
   "bundles": [
     {
       "assets": ["actions.js", "index.jsx"],
-      "context": "react-server",
+      "context": "node",
       "contains": ["registerServerReference"]
     },
-    {"assets": ["client.jsx"], "context": "react-client"}
+    {"assets": ["client.jsx"], "context": "browser"}
   ]
 }

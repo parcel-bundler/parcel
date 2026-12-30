@@ -7,14 +7,14 @@
       "assets": [
         "index.jsx"
       ],
-      "context": "react-server"
+      "context": "node"
     },
     {
       "assets": [
         "client.jsx",
         "other.jsx"
       ],
-      "context": "react-client",
+      "context": "browser",
       "type": "js"
     },
     {
@@ -22,7 +22,7 @@
         "client.jsx",
         "other.jsx"
       ],
-      "context": "react-client",
+      "context": "browser",
       "type": "css"
     }
   ]

@@ -302,9 +302,23 @@ enum Environment
   PARCEL_ENV_NODE = 4,
   PARCEL_ENV_ELECTRON_MAIN = 5,
   PARCEL_ENV_ELECTRON_RENDERER = 6,
+  /**
+   * Deprecated and reserved: Parcel never returns it. Use `PARCEL_ENV_BROWSER`, which it's read
+   * as.
+   */
   PARCEL_ENV_REACT_CLIENT = 7,
+  /**
+   * Deprecated and reserved: Parcel never returns it. Use the server's runtime, e.g.
+   * `PARCEL_ENV_NODE`, which it's read as, with `PARCEL_EXPORTS_CONDITION_REACT_SERVER`.
+   */
   PARCEL_ENV_REACT_SERVER = 8,
+  /**
+   * Bun.
+   */
   PARCEL_ENV_BUN = 9,
+  /**
+   * Deno.
+   */
   PARCEL_ENV_DENO = 10,
   /**
    * Cloudflare Workers.

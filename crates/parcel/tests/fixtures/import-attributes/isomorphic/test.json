@@ -1,0 +1,19 @@
+{
+  "description": "a server runs browser code whose environment is isomorphic",
+  "input": "index.js",
+  "output": "rendered on the server",
+  "bundles": [
+    {
+      "assets": [
+        "index.js"
+      ],
+      "environment": "node"
+    },
+    {
+      "assets": [
+        "client.js"
+      ],
+      "environment": "browser"
+    }
+  ]
+}

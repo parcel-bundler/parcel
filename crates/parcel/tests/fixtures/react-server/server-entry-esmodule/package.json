@@ -4,11 +4,5 @@
   "dependencies": {
     "react": "^19"
   },
-  "targets": {
-    "default": {
-      "context": "react-server",
-      "outputFormat": "esmodule"
-    }
-  },
   "type": "module"
 }

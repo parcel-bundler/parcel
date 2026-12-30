@@ -4,24 +4,24 @@
   "skipNodeModules": true,
   "options": {"config": ".parcelrc", "mode": "development", "contentHash": false},
   "bundles": [
-    {"assets": ["index.jsx"], "context": "react-server"},
+    {"assets": ["index.jsx"], "context": "node"},
     {
       "assets": ["home.jsx"],
-      "context": "react-server",
+      "context": "node",
       "contains": ["\"HomeWidget\",[\"{{bundleName:home-widget.jsx}}\",\"{{bundleName:header.jsx}}\"]"]
     },
     {
       "assets": ["about.jsx"],
-      "context": "react-server",
+      "context": "node",
       "contains": ["\"AboutWidget\",[\"{{bundleName:about-widget.jsx}}\",\"{{bundleName:header.jsx}}\"]"]
     },
     {
       "assets": ["layout.jsx"],
-      "context": "react-server",
+      "context": "node",
       "contains": ["\"Header\",[\"{{bundleName:header.jsx}}\"]"]
     },
-    {"assets": ["header.jsx"], "context": "react-client"},
-    {"assets": ["home-widget.jsx"], "context": "react-client"},
-    {"assets": ["about-widget.jsx"], "context": "react-client"}
+    {"assets": ["header.jsx"], "context": "browser"},
+    {"assets": ["home-widget.jsx"], "context": "browser"},
+    {"assets": ["about-widget.jsx"], "context": "browser"}
   ]
 }

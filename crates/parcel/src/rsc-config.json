@@ -1,0 +1,12 @@
+{
+  "extends": "@parcel/config-default",
+  "entryResolvers": [
+    {
+      "plugin": "@parcel/entry-resolver-default",
+      "config": {
+        "rsc": true
+      }
+    }
+  ],
+  "linkers": ["@parcel/linker-rsc"]
+}

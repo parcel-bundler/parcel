@@ -1,0 +1,10 @@
+{
+  "private": true,
+  "type": "module",
+  "targets": {
+    "default": {
+      "context": "deno",
+      "outputFormat": "esmodule"
+    }
+  }
+}

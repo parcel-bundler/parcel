@@ -42,7 +42,7 @@ pub struct Dependency {
 impl Dependency {
   /// Whether the importer can load what the dependency resolves to: code that it evaluates
   /// ([`ImportType::None`] evaluates to nothing, and [`ImportType::Assets`] to the files that load
-  /// it), in an environment that runs in the importer's (see `Environment::runs_in`). Otherwise the
+  /// it), in an environment that runs in the importer's (see [`Target::runs_in`]). Otherwise the
   /// target is built as a root of its own that something else starts, e.g. browser code a server
   /// renders a script tag for.
   ///
@@ -58,8 +58,7 @@ impl Dependency {
   /// environment of the page that uses it, whichever the dependency asks for. E.g. a module
   /// `"use client"` moves to the client depends on what macros emitted before for the server.
   pub fn crosses_environments(&self, importer: Environment, resolved: Option<&Target>) -> bool {
-    !self.target.environment.runs_in(importer)
-      && resolved.is_none_or(|target| !target.environment.runs_in(importer))
+    !self.target.runs_in(importer) && resolved.is_none_or(|target| !target.runs_in(importer))
   }
 
   /// Whether this is a static `import`/`export ... from` of a JS module, which the importer
@@ -185,7 +184,7 @@ pub enum Priority {
 
 bitflags! {
   #[derive(Debug, Clone, Copy, Hash)]
-  pub struct DependencyFlags: u8 {
+  pub struct DependencyFlags: u16 {
     const ENTRY    = 1 << 0;
     const OPTIONAL = 1 << 1;
     const NEEDS_STABLE_NAME = 1 << 2;
@@ -197,6 +196,9 @@ bitflags! {
     /// This only applies to the current dependency edge. The resolved asset retains the original
     /// target so its dependencies continue to follow the target's normal externalization policy.
     const FORCE_BUNDLE = 1 << 7;
+    /// The importer refers to the file itself, as `new URL('./file.txt', import.meta.url)`, so on a
+    /// server it gets a `file:` URL rather than the public one.
+    const FILE_URL = 1 << 8;
   }
 }
 

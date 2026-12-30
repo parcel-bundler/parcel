@@ -101,6 +101,8 @@ pub struct Config {
   pub target: Arc<Target>,
   pub asset_type: AssetType,
   pub env: HashMap<JsWord, JsWord>,
+  /// The variables to replace in `process.env` in server code, which reads the others at runtime.
+  pub inlined_server_env: Option<HashMap<JsWord, JsWord>>,
   pub inline_fs: bool,
   pub jsx_pragma: Option<String>,
   pub jsx_pragma_frag: Option<String>,
@@ -214,7 +216,7 @@ impl Config {
   }
 
   fn replace_env(&self) -> bool {
-    !self.is_node() || self.environment() == Environment::ReactServer
+    !self.is_node()
   }
 
   fn is_jsx(&self) -> bool {
@@ -244,16 +246,15 @@ fn directive_target(target: &Arc<Target>, directives: &[JsWord]) -> Option<Arc<T
   }
 
   let has_directive = |directive: &str| directives.iter().any(|d| d == directive);
-  match target.environment {
-    Environment::ReactServer
-      if has_directive("use client") || has_directive("use client-entry") =>
-    {
-      Some(target.with_environment(Environment::ReactClient))
-    }
-    Environment::ReactClient if has_directive("use server") => {
-      Some(target.with_environment(Environment::ReactServer))
-    }
-    _ => None,
+  if target.environment.is_server() {
+    (has_directive("use client") || has_directive("use client-entry"))
+      .then(|| target.with_environment(Environment::Browser))
+      .filter(|target| target.is_isomorphic())
+  } else if target.environment.is_browser() && target.is_isomorphic() && has_directive("use server")
+  {
+    target.server()
+  } else {
+    None
   }
 }
 
@@ -698,6 +699,7 @@ pub fn transform_to_ast(
             Optional::new(
               EnvReplacer {
                 replace_env: config.replace_env(),
+                inlined_env: config.inlined_server_env.as_ref(),
                 import_meta_env: Some(ImportMetaEnv {
                   mode: if config.is_development {
                     "development"
@@ -807,21 +809,8 @@ pub fn transform_to_ast(
             is_module,
           );
           // Imports only unrequested exports use aren't needed, since tree shaking removes those
-          // exports' functions. Libraries keep every function. Directives only matter in React
-          // environments, where they become client and server references whose exports are looked
-          // up by name at runtime.
-          if config.minify()
-            && !config.is_library()
-            && !(matches!(
-              config.environment(),
-              Environment::ReactServer | Environment::ReactClient
-            ) && result.directives.iter().any(|directive| {
-              matches!(
-                directive.as_str(),
-                "use client" | "use server" | "use client-entry" | "use server-entry"
-              )
-            }))
-          {
+          // exports' functions. Libraries keep every function.
+          if config.minify() && !config.is_library() {
             let default_export = declare_default_export(&mut module);
             collect.find_owned(&module, default_export, &comments);
           }
@@ -834,10 +823,7 @@ pub fn transform_to_ast(
             );
           }
 
-          if matches!(
-            config.environment(),
-            Environment::ReactClient | Environment::ReactServer
-          ) {
+          if config.target.is_react() {
             module.visit_with(&mut ReactLazy::new(&collect, &mut result.dependencies));
           }
 
@@ -898,10 +884,12 @@ pub fn transform_to_ast(
 
           result.used_esm_helpers = used_esm_helpers;
 
-          let rsc_runtime = match config.environment() {
-            Environment::ReactServer => Some("@parcel/rsc/runtime/server"),
-            Environment::ReactClient => Some("@parcel/rsc/runtime/client"),
-            _ => None,
+          let rsc_runtime = if config.target.is_react_server() {
+            Some("@parcel/rsc/runtime/server")
+          } else if config.target.is_react_client() {
+            Some("@parcel/rsc/runtime/client")
+          } else {
+            None
           };
           if let Some(specifier) = rsc_runtime
             && !result
@@ -1357,35 +1345,6 @@ mod tests {
       visit::{Visit, VisitWith},
     },
   };
-
-  #[test]
-  fn directives_retarget_react_environments_only() {
-    let target = |environment| {
-      Arc::new(Target {
-        environment,
-        ..Default::default()
-      })
-    };
-    let use_client = ["use client".into()];
-    let use_server = ["use server".into()];
-
-    let client = directive_target(&target(Environment::ReactServer), &use_client).unwrap();
-    assert_eq!(client.environment, Environment::ReactClient);
-    assert_eq!(client.output_format, OutputFormat::Esmodule);
-    let server = directive_target(&target(Environment::ReactClient), &use_server).unwrap();
-    assert_eq!(server.environment, Environment::ReactServer);
-
-    // Outside React environments the directives keep the module where it is, so it is compiled
-    // for the target it is bundled with.
-    assert!(directive_target(&target(Environment::Node), &use_client).is_none());
-    assert!(directive_target(&target(Environment::Browser), &use_server).is_none());
-    let library = Arc::new(Target {
-      environment: Environment::ReactServer,
-      flags: EnvironmentFlags::IS_LIBRARY,
-      ..Default::default()
-    });
-    assert!(directive_target(&library, &use_client).is_none());
-  }
 
   #[test]
   fn printing_leaves_the_comments() {

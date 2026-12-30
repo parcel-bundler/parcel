@@ -267,12 +267,11 @@ impl Config {
   }
 }
 
-/// The environment the `env` import attribute places the imported module in, e.g.
-/// `import x from './x' with {env: 'browser'}`. Any environment's name is accepted (see
-/// `Environment`'s `TryFrom<&str>`).
-fn dependency_environment(attributes: Option<&JsValue>) -> Option<Environment> {
+/// The name of the environment the `env` import attribute places the imported module in, e.g.
+/// `import x from './x' with {env: 'browser'}` (see [`Target::with_named_environment`]).
+fn dependency_environment(attributes: Option<&JsValue>) -> Option<&str> {
   match import_attribute(attributes?, "env")? {
-    JsValue::String(value) => Environment::try_from(value.as_str()).ok(),
+    JsValue::String(value) => Some(value.as_str()),
     _ => None,
   }
 }
@@ -440,22 +439,34 @@ impl<'a> DependencyCollector<'a> {
     match dependency_environment(attributes.as_ref()) {
       // The same target as `CSS.paintWorklet.addModule(new URL(...))`, e.g. for an audio worklet
       // imported with `{type: 'url', env: 'worklet'}`.
-      Some(Environment::Worklet) => {
+      Some("worklet") => {
         dependency.target = self
           .config
           .dependency_target(&DependencyKind::Worklet, SourceType::Module);
       }
-      Some(Environment::WebWorker) => {
+      Some("web-worker") => {
         dependency.target = self
           .config
           .dependency_target(&DependencyKind::WebWorker, SourceType::Module);
       }
-      Some(Environment::ServiceWorker) => {
+      Some("service-worker") => {
         dependency.target = self
           .config
           .dependency_target(&DependencyKind::ServiceWorker, SourceType::Module);
       }
-      Some(environment) => dependency.target = self.config.target.with_environment(environment),
+      Some(name) => match self.config.target.with_named_environment(name) {
+        Ok(target) => dependency.target = target,
+        Err(error) if name == "react-server" => self.diagnostics.push(Diagnostic {
+          hints: error.hints,
+          ..diagnostic(
+            error.message,
+            vec![highlight(&self.source_map, span)],
+            DiagnosticSeverity::Error,
+          )
+        }),
+        // Attributes other tools define are ignored.
+        Err(_) => {}
+      },
       None => {}
     }
     if let Some(import_type) = dependency_import_type(attributes.as_ref()) {
@@ -467,11 +478,7 @@ impl<'a> DependencyCollector<'a> {
         // environment already starts a bundle group of its own. Code in this one is isolated in
         // one, like a URL import's, so its files are all a page needs to load it.
         ImportType::Assets => {
-          if dependency
-            .target
-            .environment
-            .runs_in(self.config.target.environment)
-          {
+          if dependency.target.runs_in(self.config.target.environment) {
             BundleBehavior::Isolated
           } else {
             BundleBehavior::None
@@ -497,6 +504,8 @@ impl<'a> DependencyCollector<'a> {
   ) -> ast::Expr {
     // If not a library, replace with a require call pointing to a runtime that will resolve the url dynamically.
     if !self.config.standalone {
+      // Links generated for `__parcel_url_dep__`, e.g. in MDX, are optional.
+      let is_file_url = kind == DependencyKind::Url && !optional;
       let placeholder = self.add_dependency(
         specifier.clone(),
         span,
@@ -506,6 +515,9 @@ impl<'a> DependencyCollector<'a> {
         source_type,
         needs_stable_name,
       );
+      if is_file_url && let Some(dependency) = self.items.last_mut() {
+        dependency.flags |= DependencyFlags::FILE_URL;
+      }
       // Resolution drops the fragment, e.g. `#icon` in `sprite.svg#icon`, and sometimes the
       // query, so append them to the bundle's URL.
       let fragment = self
@@ -2793,7 +2805,7 @@ document.body.appendChild(img);
       DependencyKind::Url,
       "hero.jpg",
       Some(&hash),
-      DependencyFlags::empty(),
+      DependencyFlags::FILE_URL,
     );
   }
 

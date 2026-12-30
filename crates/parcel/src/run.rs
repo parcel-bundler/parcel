@@ -88,7 +88,7 @@ impl WorkerModules {
     for bundle in &bundle_graph.bundles {
       if bundle.ty != AssetType::Js
         || bundle.bundle_behavior == BundleBehavior::Inline
-        || !bundle.target.environment.runs_in(Environment::Workerd)
+        || !bundle.target.runs_in(Environment::Workerd)
       {
         continue;
       }

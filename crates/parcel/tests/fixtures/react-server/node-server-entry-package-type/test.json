@@ -1,22 +1,17 @@
 [
   {
-    "description": "should inherit the output format of a Node entry for a server entry it imports",
+    "description": "should build a Node entry with the \"react-server\" condition as a React server entry",
     "input": "index.jsx",
     "skipNodeModules": true,
     "bundles": [
       {
-        "assets": ["index.jsx"],
+        "assets": ["barrel.js", "index.jsx"],
         "context": "node",
         "outputFormat": "esmodule"
       },
       {
-        "assets": ["barrel.js"],
-        "context": "react-server",
-        "outputFormat": "esmodule"
-      },
-      {
         "assets": ["StarPage.jsx", "dynamic.js"],
-        "context": "react-server",
+        "context": "node",
         "outputFormat": "esmodule"
       },
       {

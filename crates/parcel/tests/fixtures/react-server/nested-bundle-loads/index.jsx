@@ -1,4 +1,4 @@
-import {load} from './server.js' with {env: 'react-server'};
+import {load} from './server.js' with {env: 'bun'};
 load().then(value => {
   output = value;
 });

@@ -170,6 +170,10 @@ parcelRequire.cache = cache;
 parcelRequire.parent = previousRequire;
 parcelRequire.distDir = distDir;
 parcelRequire.publicUrl = publicUrl;
+// What `new URL('./file.txt', import.meta.url)` resolves against, in server bundles.
+if (typeof bundleUrl !== 'undefined') {
+  parcelRequire.bundleUrl = bundleUrl;
+}
 // The dev server's origin, for `import.meta.devServer`. React's RSC client requests source maps of
 // server code from it.
 parcelRequire.devServer = HMR_ENABLED ? getDevServer() : null;
@@ -210,10 +214,8 @@ function parcelNodeRequire(name) {
 }
 
 function parcelResolve(bundleId) {
-  var name = importMap[bundleId] || bundleId;
-  // In Node, bundles are referenced by their file URLs. Bundle ids are dist-root-relative, and
-  // `distDir` is the path from this bundle's directory back to that root.
-  return bundleUrl ? new URL(distDir + name, bundleUrl).href : publicUrl + name;
+  // Bundle ids are dist-root-relative, and so is the public URL.
+  return publicUrl + (importMap[bundleId] || bundleId);
 }
 
 // Pending and completed stylesheet loads by URL, shared by every bundle on the page so concurrent

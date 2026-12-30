@@ -6,7 +6,6 @@
   },
   "targets": {
     "default": {
-      "context": "react-server",
       "outputFormat": "commonjs"
     }
   }
