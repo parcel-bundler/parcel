@@ -2996,7 +2996,7 @@ mod tests {
       );
     }
 
-    // The same target as the condition gives without the option, and the `react-server` shorthand.
+    // Node is the default, and `react-server` is a shorthand for it.
     let server = app(r#"{"engines": {"node": "*"}}"#, true);
     assert!(server.is_react_server());
     let client = server.with_environment(Environment::Browser);
@@ -3008,18 +3008,27 @@ mod tests {
         rsc,
       )
     };
-    assert_eq!(configured("node", true), configured("react-server", false));
     assert_eq!(configured("node", true), configured("react-server", true));
+    assert_eq!(app("{}", true), server);
+
+    // The condition alone doesn't make the browser environment isomorphic.
+    let condition = configured("react-server", false);
+    assert!(condition.is_react_server());
+    assert!(
+      !condition
+        .with_environment(Environment::Browser)
+        .is_isomorphic()
+    );
 
     // A page's server environment is a React server, and pages without one don't get one.
     let page = app(
       r#"{"targets": {"page": {"context": "browser", "environments": {"node": {"conditions": ["custom"]}}}}}"#,
       true,
     );
-    assert!(page.is_react_client() && page.is_isomorphic());
+    assert!(page.is_react_client());
     let server = page.react_server().unwrap();
     assert_eq!(server.conditions.custom(), ["custom"]);
-    let page = app("{}", true);
+    let page = app(r#"{"targets": {"page": {"context": "browser"}}}"#, true);
     assert!(!page.is_react() && !page.is_isomorphic());
 
     // Libraries are React servers only for the `react-server` condition.

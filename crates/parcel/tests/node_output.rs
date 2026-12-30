@@ -13,15 +13,15 @@ fn commonjs_servers_load_client_bundles_first() {
       std::process::id()
     ));
     let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-    // For `@parcel/rsc`.
-    let node_modules = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../node_modules");
-    std::os::unix::fs::symlink(node_modules, dir.join("node_modules")).unwrap();
+    fs::create_dir_all(dir.join("node_modules/@parcel")).unwrap();
+    // The RSC runtime. Its own dependencies resolve from the repo.
+    let rsc = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages-v3/rsc");
+    std::os::unix::fs::symlink(rsc, dir.join("node_modules/@parcel/rsc")).unwrap();
     for (file, code) in [
-      (
-        "package.json",
-        r#"{"private": true, "targets": {"default": {"context": "node", "conditions": ["react-server"]}}}"#,
-      ),
+      ("package.json", r#"{"private": true}"#),
+      // Marks the project root, which .parcelrc is read from.
+      ("yarn.lock", ""),
+      (".parcelrc", r#"{"extends": "@parcel/config-rsc"}"#),
       (
         "index.js",
         "import {client} from './client' with {env: 'react-client'};

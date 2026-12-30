@@ -81,3 +81,44 @@ fn stops_the_process_on_sigterm() {
 fn stops_the_process_on_sighup() {
   stops_the_process_on(libc::SIGHUP, "sighup");
 }
+
+/// A development server's bundles each have a runtime, and the first to load is the last one asked
+/// for a module that none of them have. A client bundle's can't require it, since it's an ES module.
+#[test]
+fn commonjs_servers_require_modules_after_client_bundles_load() {
+  let dir = project("client-bundles");
+  fs::create_dir_all(dir.join("node_modules/@parcel")).unwrap();
+  let rsc = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages-v3/rsc");
+  std::os::unix::fs::symlink(rsc, dir.join("node_modules/@parcel/rsc")).unwrap();
+  for (file, code) in [
+    ("yarn.lock", ""),
+    (".parcelrc", r#"{"extends": "@parcel/config-rsc"}"#),
+    (
+      "index.js",
+      "import {client} from './client' with {env: 'react-client'};
+import {writeFileSync} from 'node:fs';
+writeFileSync('output', client);",
+    ),
+    ("client.js", "export const client = 'client';"),
+  ] {
+    fs::write(dir.join(file), code).unwrap();
+  }
+
+  let mut parcel = Command::new(env!("CARGO_BIN_EXE_parcel"))
+    .args(["run", "index.js"])
+    .current_dir(&dir)
+    .stdout(Stdio::null())
+    .stderr(Stdio::null())
+    .spawn()
+    .unwrap();
+  let start = Instant::now();
+  let output = dir.join("output");
+  while !output.exists() && start.elapsed() < Duration::from_secs(30) {
+    std::thread::sleep(Duration::from_millis(50));
+  }
+  let ran = output.exists();
+  unsafe { libc::kill(parcel.id() as libc::pid_t, libc::SIGTERM) };
+  parcel.wait().unwrap();
+  let _ = fs::remove_dir_all(&dir);
+  assert!(ran, "the server failed to start");
+}

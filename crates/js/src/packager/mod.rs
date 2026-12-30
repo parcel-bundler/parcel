@@ -284,7 +284,7 @@ impl JsContent {
     if script.is_none() {
       write_node_replacement_helpers(&mut printer, bundle_graph, bundle, options)?;
     }
-    let externals = write_external_imports(&mut printer, bundle_graph, bundle)?;
+    let externals = write_externals(&mut printer, bundle_graph, bundle)?;
     let sync_bundles =
       write_sync_bundle_imports(&mut printer, bundle_graph, bundle, &synthetic_assets)?;
     write_bundle_references(&mut printer, bundle_graph, bundle)?;
@@ -497,21 +497,26 @@ fn write_sync_bundle_imports(
   Ok(sync_bundles)
 }
 
-/// Hoists external modules because `require` is unavailable in ESM output.
-fn write_external_imports(
+/// The external modules the bundle requires. ESM output imports them up front, because `require` is
+/// unavailable, while CommonJS output requires each when it's used (see `write_runtime_globals`).
+/// Either way, the runtime finds them in the bundle's own `externals` rather than asking the other
+/// bundles, which may not be able to require them: a CommonJS server also loads ESM client bundles.
+fn write_externals(
   printer: &mut Printer,
   bundle_graph: &BundleGraph,
   bundle: &Bundle,
 ) -> Result<IndexSet<String>, DiagnosticList> {
   let mut externals = IndexSet::new();
-  if bundle.target.output_format != OutputFormat::Esmodule {
+  let is_esm = bundle.target.output_format == OutputFormat::Esmodule;
+  if !is_esm && bundle.target.output_format != OutputFormat::Commonjs {
     return Ok(externals);
   }
 
   for asset_index in &bundle.assets {
     let asset = &bundle_graph.asset_graph.asset(*asset_index);
     for (dependency_index, dependency) in asset.dependencies.iter().enumerate() {
-      if !dependency.flags.contains(DependencyFlags::OPTIONAL)
+      // An import of a missing module can't be caught.
+      if !(is_esm && dependency.flags.contains(DependencyFlags::OPTIONAL))
         && bundle_graph.dependency_resolution(*asset_index, dependency_index)
           == BundleGraphDependencyResolution::External
       {
@@ -520,6 +525,10 @@ fn write_external_imports(
         );
       }
     }
+  }
+
+  if !is_esm {
+    return Ok(externals);
   }
 
   for (index, external) in externals.iter().enumerate() {
@@ -1195,12 +1204,13 @@ fn write_runtime_globals(
     false,
   )?;
   for (index, external) in externals.iter().enumerate() {
-    write!(
-      printer,
-      "{}:__parcelExternal{},",
-      serde_json::to_string(external)?,
-      index
-    )?;
+    let name = serde_json::to_string(external)?;
+    if bundle.target.output_format == OutputFormat::Esmodule {
+      write!(printer, "{name}:__parcelExternal{index},")?;
+    } else {
+      // A getter, so it's only required once the code that needs it runs.
+      write!(printer, "get {name}(){{return module.require({name})}},")?;
+    }
   }
   for bundle_index in sync_bundles {
     write!(

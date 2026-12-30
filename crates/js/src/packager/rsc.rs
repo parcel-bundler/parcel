@@ -742,7 +742,24 @@ fn link_resources(
     && plan.resources.is_empty()
     && (is_async || plan.client_entry.is_none())
   {
-    return Ok(None);
+    // A static import of a server entry is still in another bundle, which the default resolution
+    // would refer to by URL.
+    if is_async || original_asset.content.downcast_ref::<JsContent>().is_none() {
+      return Ok(None);
+    }
+    let mut module = GeneratedModule {
+      id: format!(
+        "rsc_r_{}_{}",
+        bundle_graph.asset_id(importer_index),
+        dependency_index
+      ),
+      requires_bundles: vec![bundle_index as usize],
+      ..Default::default()
+    };
+    module.code.push_str("module.exports=");
+    module.code.push(CodePart::Require(original));
+    module.code.push_str(";\n");
+    return Ok(Some(module));
   }
 
   let is_async_original = bundle_graph.is_async_asset(original);
