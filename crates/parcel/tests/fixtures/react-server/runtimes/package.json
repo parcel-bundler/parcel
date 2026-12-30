@@ -5,8 +5,8 @@
     "react": "^19"
   },
   "targets": {
-    "bun": {"context": "bun", "conditions": ["react-server"]},
-    "deno": {"context": "deno", "conditions": ["react-server"]},
-    "workerd": {"context": "workerd", "conditions": ["react-server"]}
+    "bun": {"context": "bun"},
+    "deno": {"context": "deno"},
+    "workerd": {"context": "workerd"}
   }
 }

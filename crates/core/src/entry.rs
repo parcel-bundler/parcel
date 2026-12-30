@@ -754,7 +754,7 @@ impl EntryCollector {
           configured_environment(context, conditions)?
         } else if engines.and_then(|e| e.get("electron")).is_some() {
           (Environment::ElectronMain, conditions)
-        } else if engines.and_then(|e| e.get("node")).is_some() {
+        } else if engines.and_then(|e| e.get("node")).is_some() || self.rsc {
           (Environment::Node, conditions)
         } else {
           (Environment::Browser, conditions)

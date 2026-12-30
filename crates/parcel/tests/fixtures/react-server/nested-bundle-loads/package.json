@@ -3,11 +3,5 @@
   "private": true,
   "dependencies": {
     "react": "^19"
-  },
-  "targets": {
-    "default": {
-      "context": "node",
-      "conditions": ["react-server"]
-    }
   }
 }
