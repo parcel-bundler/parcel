@@ -631,21 +631,15 @@ impl AssetGraphBuilder {
     }
     let changed_requests = self.requests.update(&self.assets, &changed);
 
-    // Only assets added since the last build need ids: replaced assets keep theirs.
-    // Production builds re-compute everything (incremental builds don't really happen there yet).
-    let project_root = &self.options.project_root;
-    let start = if self.options.mode == BuildMode::Production {
-      0
-    } else {
-      self.asset_ids.len()
-    };
-    let hashes = self.assets[start..]
-      .par_iter()
-      .map(|asset| asset.id_u64(project_root))
-      .collect();
-    if self.options.mode == BuildMode::Production {
-      self.asset_ids.assign_short(hashes);
-    } else {
+    // Development builds assign ids incrementally: only assets added since the last build need
+    // ids, and replaced assets keep theirs. Production builds assign short ids after bundling
+    // instead (see `bundler::bundle`), once the bundler has added any assets of its own.
+    if self.options.mode != BuildMode::Production {
+      let project_root = &self.options.project_root;
+      let hashes = self.assets[self.asset_ids.len()..]
+        .par_iter()
+        .map(|asset| asset.id_u64(project_root))
+        .collect();
       self.asset_ids.extend(hashes);
     }
 
