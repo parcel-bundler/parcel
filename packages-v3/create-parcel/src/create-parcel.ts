@@ -131,7 +131,11 @@ async function install(template: string, name: string) {
 
 function spawn(cmd: string, args: string[], opts: SpawnOptions) {
   return new Promise<void>((resolve, reject) => {
-    let p = _spawn(cmd, args, {...opts, shell: process.platform === 'win32'});
+    // Package managers use .cmd shims on Windows. git.exe accepts arguments directly.
+    let p = _spawn(cmd, args, {
+      ...opts,
+      shell: process.platform === 'win32' && cmd !== 'git',
+    });
     p.on('close', (code, signal) => {
       if (code || signal) {
         reject(new Error(`${cmd} failed with exit code ${code}`));
