@@ -1,0 +1,35 @@
+{
+  "description": "should remove unused calls annotated as pure in minified libraries, and keep annotations otherwise",
+  "input": ".",
+  "options": {
+    "mode": "production"
+  },
+  "bundles": [
+    {
+      "name": "index.production.js",
+      "assets": [
+        "index.js"
+      ],
+      "contains": [
+        "unannotated",
+        "used"
+      ],
+      "notContains": [
+        "unused template",
+        "unused pure",
+        "__PURE__",
+        "__NO_SIDE_EFFECTS__"
+      ]
+    },
+    {
+      "name": "index.js",
+      "assets": [
+        "index.js"
+      ],
+      "contains": [
+        "#__PURE__",
+        "#__NO_SIDE_EFFECTS__"
+      ]
+    }
+  ]
+}

@@ -1,9 +1,15 @@
 import {create, wrap} from './factory';
 globalThis.log = [];
 export class View {
-  render() { return 'view only'; }
+  render() {
+    const unused = /*#__PURE__*/ globalThis.missing('unused in part');
+    return 'view only';
+  }
 }
-export const action = /*#__PURE__*/ create(async () => 'action only');
+export const action = /*#__PURE__*/ create(async () => {
+  const unused = /*#__PURE__*/ globalThis.missing('unused in part');
+  return 'action only';
+});
 export const unused = /*@__PURE__*/ wrap('unused factory');
 class Token {
   constructor(value) { this.value = value; }

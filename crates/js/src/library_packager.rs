@@ -203,6 +203,8 @@ fn minify_library(ast: &mut Ast) {
       },
     );
     ast.program = program.expect_module();
+    // The minifier has read the annotations, which would otherwise be printed.
+    ast.comments = Default::default();
   });
 }
 

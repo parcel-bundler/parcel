@@ -284,6 +284,8 @@ pub fn tree_shake<'a>(
     }
 
     ast.program = module;
+    // The minifier has read the annotations, which would otherwise be printed.
+    ast.comments = Default::default();
     shake.helpers
   })
 }

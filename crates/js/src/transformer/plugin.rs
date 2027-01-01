@@ -1,6 +1,6 @@
 use std::{cell::RefCell, collections::HashMap, sync::Arc};
 
-use crate::transformer::{Config, transform_to_ast};
+use crate::transformer::{Config, is_annotation, transform_to_ast};
 use glob_match::glob_match;
 use parcel_core::*;
 use parcel_macros::MacroError;
@@ -309,15 +309,15 @@ impl Transformer for JsTransformer {
         && directives.iter().any(|directive| directive == "use server"),
     );
     let output = if JsContent::keeps_ast(&asset.target) {
-      let mut ast = res.ast;
-      // Minified output has no comments: swc's minifier and code generator print every comment
-      // they're given.
+      let ast = res.ast;
+      // Minified output has no comments, so only the annotations the minifier reads are kept until
+      // it runs, while packaging.
       if asset
         .target
         .flags
         .contains(EnvironmentFlags::SHOULD_OPTIMIZE)
       {
-        ast.comments = Default::default();
+        ast.comments.retain(is_annotation);
       }
       JsOutput::Ast {
         ast,

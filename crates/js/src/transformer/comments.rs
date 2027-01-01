@@ -25,6 +25,12 @@ pub struct ModuleComments {
   trailing: RwLock<CommentMap>,
 }
 
+/// Whether a comment is an annotation for the minifier, e.g. `#__PURE__` or `@__NO_SIDE_EFFECTS__`.
+pub fn is_annotation(comment: &Comment) -> bool {
+  comment.kind == CommentKind::Block
+    && (comment.text.contains("#__") || comment.text.contains("@__"))
+}
+
 /// Nothing a panic could interrupt leaves a map inconsistent.
 fn read(map: &RwLock<CommentMap>) -> RwLockReadGuard<'_, CommentMap> {
   map.read().unwrap_or_else(PoisonError::into_inner)
@@ -48,10 +54,16 @@ impl ModuleComments {
   /// Removes the comments that `keep` returns false for.
   pub fn retain(&self, mut keep: impl FnMut(&Comment) -> bool) {
     for map in [&self.leading, &self.trailing] {
-      write(map).retain(|_, comments| {
+      let mut map = write(map);
+      let len = map.len();
+      map.retain(|_, comments| {
         comments.retain(&mut keep);
         !comments.is_empty()
       });
+      // The AST may be kept until packaging, and copied there.
+      if map.len() < len {
+        map.shrink_to_fit();
+      }
     }
   }
 

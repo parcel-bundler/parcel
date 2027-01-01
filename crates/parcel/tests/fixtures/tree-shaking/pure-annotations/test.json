@@ -1,0 +1,67 @@
+[
+  {
+    "description": "should remove unused calls and tagged templates annotated as pure",
+    "input": "index.js",
+    "options": {
+      "mode": "production"
+    },
+    "bundles": [
+      {
+        "assets": [
+          "dep.js",
+          "index.js"
+        ],
+        "contains": [
+          "unannotated",
+          "used"
+        ],
+        "notContains": [
+          "unused template",
+          "unused pure",
+          "__PURE__",
+          "__NO_SIDE_EFFECTS__"
+        ]
+      }
+    ],
+    "output": "used",
+    "sideEffects": [
+      "dep",
+      "unannotated",
+      "used"
+    ]
+  },
+  {
+    "description": "should remove unused calls annotated as pure in classic scripts",
+    "input": "index.html",
+    "options": {
+      "mode": "production"
+    },
+    "bundles": [
+      {
+        "assets": [
+          "index.html"
+        ]
+      },
+      {
+        "assets": [
+          "script.js"
+        ],
+        "contains": [
+          "unannotated",
+          "used"
+        ],
+        "notContains": [
+          "unused template",
+          "unused pure",
+          "__PURE__",
+          "__NO_SIDE_EFFECTS__"
+        ]
+      }
+    ],
+    "output": "used",
+    "sideEffects": [
+      "unannotated",
+      "used"
+    ]
+  }
+]
