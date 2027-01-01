@@ -228,6 +228,9 @@ export interface Target {
   /** Conditions packages' `exports` resolve with, besides the environment's. */
   readonly conditions: ReadonlyArray<string>;
 
+  /** Whether servers run this browser code too, e.g. to render components to HTML. */
+  readonly isomorphic: boolean;
+
   /** Whether this is a library build (e.g. less loaders) */
   readonly isLibrary: boolean;
 
@@ -1105,6 +1108,11 @@ export type TargetDescriptor = {
    * from this one have them too, unless they set their own.
    */
   readonly conditions?: ReadonlyArray<string>;
+  /**
+   * Whether servers run the target's code too, e.g. components a server renders to HTML. Server
+   * code can then import it with `env: 'browser'` and run it. Only for the `browser` environment.
+   */
+  readonly isomorphic?: boolean;
   readonly isLibrary?: boolean;
   /**
    * The targets of other environments the entry's code switches to, keyed by environment, e.g.

@@ -309,6 +309,8 @@ impl EnvironmentFlags {
   pub const SHOULD_OPTIMIZE: EnvironmentFlags = EnvironmentFlags(2);
   pub const SHOULD_SCOPE_HOIST: EnvironmentFlags = EnvironmentFlags(4);
   pub const MODULE_TYPE_EXTENSION: EnvironmentFlags = EnvironmentFlags(8);
+  #[doc = " Browser code that servers run too."]
+  pub const IS_ISOMORPHIC: EnvironmentFlags = EnvironmentFlags(16);
 }
 impl ::std::ops::BitOr<EnvironmentFlags> for EnvironmentFlags {
   type Output = Self;
@@ -992,10 +994,12 @@ pub struct TargetOptions {
   pub conditions: ExportsConditions,
   pub custom_conditions: *const CustomCondition,
   pub custom_conditions_len: usize,
+  #[doc = " Whether servers run the target's code too, e.g. to render components to HTML. Only for a\n `PARCEL_ENV_BROWSER` target. Check `PARCEL_HAS_FIELD(target, is_isomorphic)` before setting\n it."]
+  pub is_isomorphic: bool,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-  ["Size of TargetOptions"][::std::mem::size_of::<TargetOptions>() - 112usize];
+  ["Size of TargetOptions"][::std::mem::size_of::<TargetOptions>() - 120usize];
   ["Alignment of TargetOptions"][::std::mem::align_of::<TargetOptions>() - 8usize];
   ["Offset of field: TargetOptions::size"][::std::mem::offset_of!(TargetOptions, size) - 0usize];
   ["Offset of field: TargetOptions::environment"]
@@ -1035,6 +1039,8 @@ const _: () = {
     [::std::mem::offset_of!(TargetOptions, custom_conditions) - 96usize];
   ["Offset of field: TargetOptions::custom_conditions_len"]
     [::std::mem::offset_of!(TargetOptions, custom_conditions_len) - 104usize];
+  ["Offset of field: TargetOptions::is_isomorphic"]
+    [::std::mem::offset_of!(TargetOptions, is_isomorphic) - 112usize];
 };
 #[doc = " An entry passed to `parcel_entries_add()`.\n\n Initialize it as `EntryOptions entry = {.size = sizeof(EntryOptions)};`, and zero any padding\n if you fill it in some other way: Parcel rejects an entry that sets a field it doesn't know."]
 #[repr(C)]

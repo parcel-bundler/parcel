@@ -133,6 +133,8 @@ pub enum EnvironmentFlags {
   PARCEL_ENV_FLAG_SHOULD_OPTIMIZE = 1 << 1,
   PARCEL_ENV_FLAG_SHOULD_SCOPE_HOIST = 1 << 2,
   PARCEL_ENV_FLAG_MODULE_TYPE_EXTENSION = 1 << 3,
+  /// Browser code that servers run too.
+  PARCEL_ENV_FLAG_IS_ISOMORPHIC = 1 << 4,
 }
 
 pub type EnvironmentFlagsFFI = u8;
@@ -146,8 +148,9 @@ assert_flag_values! {
     SHOULD_OPTIMIZE => PARCEL_ENV_FLAG_SHOULD_OPTIMIZE,
     SHOULD_SCOPE_HOIST => PARCEL_ENV_FLAG_SHOULD_SCOPE_HOIST,
     MODULE_TYPE_EXTENSION => PARCEL_ENV_FLAG_MODULE_TYPE_EXTENSION,
+    ISOMORPHIC => PARCEL_ENV_FLAG_IS_ISOMORPHIC,
   }
-  ignored = [ISOMORPHIC];
+  ignored = [];
 }
 
 // Engines (target, read-only)

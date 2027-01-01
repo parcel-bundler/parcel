@@ -1,0 +1,20 @@
+{
+  "description": "an entry resolver makes the browser code of a server isomorphic, so the server can run it",
+  "options": {"config": ".parcelrc"},
+  "input": ".",
+  "output": "rendered on the server",
+  "bundles": [
+    {
+      "assets": [
+        "server.js"
+      ],
+      "environment": "node"
+    },
+    {
+      "assets": [
+        "client.js"
+      ],
+      "environment": "browser"
+    }
+  ]
+}

@@ -222,6 +222,8 @@ public struct EnvironmentFlags: OptionSet, Hashable, Sendable {
   public static let shouldOptimize = Self(rawValue: 1 << 1)
   public static let shouldScopeHoist = Self(rawValue: 1 << 2)
   public static let moduleTypeExtension = Self(rawValue: 1 << 3)
+  /// Browser code that servers run too.
+  public static let isIsomorphic = Self(rawValue: 1 << 4)
 }
 
 public struct BundleFlags: OptionSet, Hashable, Sendable {

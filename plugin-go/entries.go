@@ -124,6 +124,10 @@ type TargetOptions struct {
 	Conditions       ExportsConditions
 	CustomConditions []string
 	IsLibrary        bool
+	// IsIsomorphic is whether servers run the target's code too, e.g. components
+	// a server renders to HTML. Server code can then import it with env:
+	// 'browser' and run it. Only for [EnvironmentBrowser].
+	IsIsomorphic bool
 	// Environments configures the targets of code the entry's code switches to
 	// another environment, each named by its Environment, e.g. the browser target
 	// of a server entry's client components. What they leave unset is that of the
@@ -256,6 +260,7 @@ func (t *TargetOptions) writeRaw(raw *C.TargetOptions, pinner *runtime.Pinner) {
 	raw.size = C.sizeof_TargetOptions
 	raw.environment = C.EnvironmentFFI(t.Environment)
 	raw.is_library = C.bool(t.IsLibrary)
+	raw.is_isomorphic = C.bool(t.IsIsomorphic)
 	if t.OutputFormat != nil {
 		raw.flags |= C.PARCEL_TARGET_HAS_OUTPUT_FORMAT
 		raw.output_format = C.OutputFormat(*t.OutputFormat)

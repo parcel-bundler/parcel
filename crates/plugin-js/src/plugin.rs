@@ -842,6 +842,8 @@ struct JsTargetOptions {
   defines: Option<std::collections::HashMap<String, String>>,
   conditions: Option<Conditions>,
   #[serde(default)]
+  isomorphic: bool,
+  #[serde(default)]
   is_library: bool,
   /// Keyed by the environment's name.
   #[serde(default)]
@@ -862,6 +864,8 @@ struct JsEnvironmentTargetOptions {
   should_optimize: Option<bool>,
   defines: Option<std::collections::HashMap<String, String>>,
   conditions: Option<Conditions>,
+  #[serde(default)]
+  isomorphic: bool,
 }
 
 impl JsEnvironmentTargetOptions {
@@ -882,6 +886,7 @@ impl JsEnvironmentTargetOptions {
       should_optimize: self.should_optimize,
       defines: self.defines,
       conditions,
+      is_isomorphic: self.isomorphic,
       ..Default::default()
     })
   }
@@ -898,7 +903,7 @@ impl TryFrom<JsTargetOptions> for TargetOptions {
       None => (Environment::default(), target.conditions),
     };
     Ok(TargetOptions {
-      is_isomorphic: false,
+      is_isomorphic: target.isomorphic,
       environment,
       output_format: target.output_format,
       source_type: target.source_type,
@@ -2364,6 +2369,11 @@ impl JsTarget {
   }
 
   #[qjs(get)]
+  fn isomorphic(&self) -> bool {
+    self.target.is_isomorphic()
+  }
+
+  #[qjs(get)]
   fn is_library(&self) -> bool {
     self.target.flags.contains(EnvironmentFlags::IS_LIBRARY)
   }
@@ -2986,6 +2996,10 @@ mod tests {
       entry.conditions,
       react_conditions(&["custom", "react-server"])
     );
+
+    let options = target(r#"{"environments": {"browser": {"isomorphic": true}}}"#).unwrap();
+    assert!(!options.is_isomorphic && options.environments[0].is_isomorphic);
+    assert!(target(r#"{"isomorphic": true}"#).unwrap().is_isomorphic);
 
     // Only the entry's target has an environment, is a library, or configures environments.
     for json in [

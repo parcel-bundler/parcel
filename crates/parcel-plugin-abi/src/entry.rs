@@ -107,6 +107,10 @@ pub struct TargetOptions {
   pub conditions: ExportsConditionsFFI,
   pub custom_conditions: *const CustomCondition,
   pub custom_conditions_len: usize,
+  /// Whether servers run the target's code too, e.g. to render components to HTML. Only for a
+  /// `PARCEL_ENV_BROWSER` target. Check `PARCEL_HAS_FIELD(target, is_isomorphic)` before setting
+  /// it.
+  pub is_isomorphic: bool,
 }
 
 impl_extensible!(
@@ -316,7 +320,7 @@ impl TargetOptions {
         false => None,
       },
       conditions,
-      is_isomorphic: false,
+      is_isomorphic: options.is_isomorphic,
       environments,
     })
   }

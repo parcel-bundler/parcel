@@ -594,6 +594,7 @@ fn test_transform_esm() {
       assert.equal(asset.target.environment, 'browser');
       assert.equal(asset.target.outputFormat, 'global');
       assert.equal(asset.target.sourceType, 'module');
+      assert.equal(asset.target.isomorphic, false);
       assert.equal(asset.target.isLibrary, false);
       assert.equal(asset.target.shouldOptimize, false);
       assert.equal(asset.target.isBrowser(), true);

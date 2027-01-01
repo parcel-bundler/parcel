@@ -43,7 +43,7 @@ private struct FrameworkPlugin: EntryResolver, Linker, Resolver {
             customConditions: ["my-framework"],
             isLibrary: true,
             environments: [
-              TargetOptions(.browser, publicURL: "/client/"),
+              TargetOptions(.browser, publicURL: "/client/", isIsomorphic: true),
               TargetOptions(.reactServer, defines: [:], customConditions: []),
             ]),
           code: .string(""),
@@ -176,6 +176,7 @@ private struct RecordedTarget: Equatable {
   var shouldOptimize: Bool
   var includeNodeModules: Bool
   var isLibrary: Bool
+  var isIsomorphic: Bool
   var safari: UInt16?
   var distDir: String?
   var publicURL: String?
@@ -267,6 +268,7 @@ private func readTarget(_ raw: UnsafePointer<CParcelABI.TargetOptions>) -> Recor
   let padding = [
     offset(\.is_library) + 1..<offset(\.engines),
     offset(\.conditions) + 4..<offset(\.custom_conditions),
+    offset(\.is_isomorphic) + 1..<MemoryLayout<Raw>.stride,
   ]
   guard target.size == UInt(MemoryLayout<Raw>.size),
     padding.allSatisfy({ bytes[$0].allSatisfy { $0 == 0 } })
@@ -286,6 +288,7 @@ private func readTarget(_ raw: UnsafePointer<CParcelABI.TargetOptions>) -> Recor
     environment: target.environment, flags: target.flags, outputFormat: target.output_format,
     sourceType: target.source_type, shouldOptimize: target.should_optimize,
     includeNodeModules: target.include_node_modules, isLibrary: target.is_library,
+    isIsomorphic: target.is_isomorphic,
     safari: target.engines?.pointee.safari,
     distDir: string(target.dist_dir, target.dist_dir_len),
     publicURL: string(target.public_url, target.public_url_len),
@@ -503,7 +506,7 @@ private func linkOutcome(
       client.target
         == RecordedTarget(
           environment: 0, flags: 0, outputFormat: 0, sourceType: 0, shouldOptimize: false,
-          includeNodeModules: false, isLibrary: false, safari: 15 << 8 | 4, distDir: nil,
+          includeNodeModules: false, isLibrary: false, isIsomorphic: false, safari: 15 << 8 | 4, distDir: nil,
           publicURL: "", defines: nil, conditions: 0, customConditions: [], environments: []))
 
     let server = entries[1]
@@ -516,6 +519,7 @@ private func linkOutcome(
     #expect(target.outputFormat == OutputFormat.commonJS.rawValue)
     #expect(target.sourceType == SourceType.script.rawValue)
     #expect(!target.shouldOptimize && target.includeNodeModules && target.isLibrary)
+    #expect(!target.isIsomorphic && target.environments.first?.isIsomorphic == true)
     #expect(target.safari == nil)
     #expect(target.distDir == "/out")
     #expect(target.publicURL == "/static/")

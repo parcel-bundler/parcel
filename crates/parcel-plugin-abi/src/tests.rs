@@ -3193,6 +3193,16 @@ fn entries_add_rejects_what_it_cannot_honor() {
     context.handle(),
     &entry_options(file_path, &target)
   ));
+  // Only browser code can be isomorphic.
+  let target = TargetOptions {
+    environment: Environment::PARCEL_ENV_NODE as u8,
+    is_isomorphic: true,
+    ..TargetOptions::default()
+  };
+  assert!(!parcel_entries_add(
+    context.handle(),
+    &entry_options(file_path, &target)
+  ));
   // Conditions without the array they say there are.
   let target = TargetOptions {
     flags: TargetOptionFlags::PARCEL_TARGET_HAS_CONDITIONS as u8,
@@ -3232,6 +3242,7 @@ fn entries_add_configures_other_environments() {
     environment: Environment::PARCEL_ENV_BROWSER as u8,
     public_url: public_url.as_ptr(),
     public_url_len: public_url.len(),
+    is_isomorphic: true,
     ..TargetOptions::default()
   }];
   let target = TargetOptions {
@@ -3250,6 +3261,9 @@ fn entries_add_configures_other_environments() {
   };
   let client = server.target.with_environment(CoreEnvironment::Browser);
   assert_eq!(client.public_url, "/static/");
+  assert!(client.is_isomorphic() && !server.target.is_isomorphic());
+  let flags = parcel_target_get_env_flags(&*client as *const CoreTarget as Target);
+  assert!(flags & EnvironmentFlags::PARCEL_ENV_FLAG_IS_ISOMORPHIC as u8 != 0);
   // What it leaves unset is derived from the server's target.
   assert_eq!(client.output_format, CoreOutputFormat::Esmodule);
   assert_eq!(client.dist_dir, server.target.dist_dir);

@@ -35,6 +35,8 @@ pub struct TargetOptions {
   /// Conditions to resolve packages' `exports` with: see [`TargetOptions::conditions`].
   pub conditions: Option<Conditions>,
   pub is_library: bool,
+  /// Whether servers run the code too: see [`TargetOptions::isomorphic`].
+  pub is_isomorphic: bool,
   /// The targets of other environments the entry's code switches to: see
   /// [`TargetOptions::environment_target`].
   pub environments: Vec<TargetOptions>,
@@ -61,6 +63,7 @@ impl TargetOptions {
       defines: None,
       conditions: None,
       is_library: false,
+      is_isomorphic: false,
       environments: Vec::new(),
     }
   }
@@ -139,6 +142,14 @@ impl TargetOptions {
 
   pub fn library(mut self) -> Self {
     self.is_library = true;
+    self
+  }
+
+  /// Marks the code of a browser target as also running on servers, e.g. components a server
+  /// renders to HTML. Server code can then import it with `env: 'browser'` and run it. An error
+  /// for any other environment.
+  pub fn isomorphic(mut self) -> Self {
+    self.is_isomorphic = true;
     self
   }
 
@@ -232,6 +243,7 @@ impl TargetOptions {
         raw.include_node_modules = include;
       }
       raw.is_library = self.is_library;
+      raw.is_isomorphic = self.is_isomorphic;
       if let Some(engines) = &engines {
         raw.engines = engines;
       }
