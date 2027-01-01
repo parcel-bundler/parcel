@@ -201,6 +201,7 @@ func TestConstantsMatchHeader(t *testing.T) {
 		{"EnvFlagShouldOptimize", "PARCEL_ENV_FLAG_SHOULD_OPTIMIZE", int(parcel.EnvFlagShouldOptimize)},
 		{"EnvFlagShouldScopeHoist", "PARCEL_ENV_FLAG_SHOULD_SCOPE_HOIST", int(parcel.EnvFlagShouldScopeHoist)},
 		{"EnvFlagModuleTypeExtension", "PARCEL_ENV_FLAG_MODULE_TYPE_EXTENSION", int(parcel.EnvFlagModuleTypeExtension)},
+		{"EnvFlagIsIsomorphic", "PARCEL_ENV_FLAG_IS_ISOMORPHIC", int(parcel.EnvFlagIsIsomorphic)},
 		// DiagnosticSeverity
 		{"SeverityError", "PARCEL_SEVERITY_ERROR", int(parcel.SeverityError)},
 		{"SeverityWarning", "PARCEL_SEVERITY_WARNING", int(parcel.SeverityWarning)},

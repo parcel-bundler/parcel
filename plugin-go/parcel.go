@@ -2103,4 +2103,6 @@ const (
 	EnvFlagShouldOptimize      EnvironmentFlags = 1 << 1
 	EnvFlagShouldScopeHoist    EnvironmentFlags = 1 << 2
 	EnvFlagModuleTypeExtension EnvironmentFlags = 1 << 3
+	// EnvFlagIsIsomorphic is set for browser code that servers run too.
+	EnvFlagIsIsomorphic EnvironmentFlags = 1 << 4
 )

@@ -95,6 +95,10 @@ public struct TargetOptions: Hashable, Sendable {
   /// Conditions like ``conditions`` that have no flag, e.g. a framework's.
   public var customConditions: [String]?
   public var isLibrary: Bool
+  /// Whether servers run the target's code too, e.g. components a server renders to
+  /// HTML. Server code can then import it with `env: 'browser'` and run it. Only for
+  /// ``Environment/browser``.
+  public var isIsomorphic: Bool
   /// The targets of other environments the entry's code switches to, e.g. the
   /// browser target of a server entry's client components:
   /// `TargetOptions(.node, environments: [TargetOptions(.browser, publicURL: "/static/")])`.
@@ -117,6 +121,7 @@ public struct TargetOptions: Hashable, Sendable {
     conditions: ExportsConditions? = nil,
     customConditions: [String]? = nil,
     isLibrary: Bool = false,
+    isIsomorphic: Bool = false,
     environments: [TargetOptions] = []
   ) {
     self.environment = environment
@@ -131,6 +136,7 @@ public struct TargetOptions: Hashable, Sendable {
     self.conditions = conditions
     self.customConditions = customConditions
     self.isLibrary = isLibrary
+    self.isIsomorphic = isIsomorphic
     self.environments = environments
   }
 
@@ -172,6 +178,7 @@ public struct TargetOptions: Hashable, Sendable {
     }
     raw.pointee.flags = flags.rawValue
     raw.pointee.is_library = isLibrary
+    raw.pointee.is_isomorphic = isIsomorphic
     if let engines {
       let rawEngines = memory.sized(CParcelABI.Engines.self)
       engines.write(to: rawEngines)

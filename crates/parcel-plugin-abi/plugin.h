@@ -583,6 +583,10 @@ enum EnvironmentFlags
   PARCEL_ENV_FLAG_SHOULD_OPTIMIZE = (1 << 1),
   PARCEL_ENV_FLAG_SHOULD_SCOPE_HOIST = (1 << 2),
   PARCEL_ENV_FLAG_MODULE_TYPE_EXTENSION = (1 << 3),
+  /**
+   * Browser code that servers run too.
+   */
+  PARCEL_ENV_FLAG_IS_ISOMORPHIC = (1 << 4),
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L
@@ -1297,6 +1301,12 @@ typedef struct TargetOptions {
   ExportsConditions conditions;
   const struct CustomCondition *custom_conditions;
   uintptr_t custom_conditions_len;
+  /**
+   * Whether servers run the target's code too, e.g. to render components to HTML. Only for a
+   * `PARCEL_ENV_BROWSER` target. Check `PARCEL_HAS_FIELD(target, is_isomorphic)` before setting
+   * it.
+   */
+  bool is_isomorphic;
 } TargetOptions;
 
 /**

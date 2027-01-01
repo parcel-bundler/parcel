@@ -110,6 +110,7 @@ import Testing
     #expect(
       EnvironmentFlags.moduleTypeExtension.rawValue
         == PARCEL_ENV_FLAG_MODULE_TYPE_EXTENSION.rawValue)
+    #expect(EnvironmentFlags.isIsomorphic.rawValue == PARCEL_ENV_FLAG_IS_ISOMORPHIC.rawValue)
 
     #expect(BundleFlags.needsStableName.rawValue == PARCEL_BUNDLE_FLAG_NEEDS_STABLE_NAME.rawValue)
     #expect(BundleFlags.isSplittable.rawValue == PARCEL_BUNDLE_FLAG_IS_SPLITTABLE.rawValue)

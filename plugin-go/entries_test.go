@@ -77,11 +77,11 @@ func TestResolveEntryPassesEverythingAnEntrySets(t *testing.T) {
 					CustomConditions:   []string{heap("a"), heap("b")},
 					IsLibrary:          true,
 					Environments: []TargetOptions{
-						{PublicURL: Ptr(heap("/client/"))},
+						{PublicURL: Ptr(heap("/client/")), IsIsomorphic: true},
 						{Environment: EnvironmentReactServer, Defines: map[string]string{heap("X"): heap("1")}},
 					},
 				},
-			}, `file="/server.js" code="server()" to="/dist/server.mjs" {env=4 format=2 source=1 optimize=1 node_modules=1 library engines=1202,0f04 dist="/dist" url="/static/" defines[__DEV__:false] conditions=10000[a,b] {env=0 url="/client/"} {env=8 defines[X:1]}}`},
+			}, `file="/server.js" code="server()" to="/dist/server.mjs" {env=4 format=2 source=1 optimize=1 node_modules=1 library engines=1202,0f04 dist="/dist" url="/static/" defines[__DEV__:false] conditions=10000[a,b] {env=0 isomorphic url="/client/"} {env=8 defines[X:1]}}`},
 		} {
 			resolved, message := callResolveEntry(resolvesTo(test.entry), "/project")
 			if !resolved || message != "" {

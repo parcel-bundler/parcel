@@ -79,6 +79,7 @@ static void fw_print_target(const struct TargetOptions *target) {
   if (target->flags & PARCEL_TARGET_HAS_SHOULD_OPTIMIZE) fw_print(" optimize=%d", target->should_optimize);
   if (target->flags & PARCEL_TARGET_HAS_INCLUDE_NODE_MODULES) fw_print(" node_modules=%d", target->include_node_modules);
   if (target->is_library) fw_print(" library");
+  if (target->is_isomorphic) fw_print(" isomorphic");
   if (target->engines) {
     if (target->engines->size != sizeof(struct Engines)) abort();
     fw_print(" engines=%04x,%04x", target->engines->node, target->engines->safari);
