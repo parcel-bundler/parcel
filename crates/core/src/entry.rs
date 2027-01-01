@@ -1303,6 +1303,8 @@ pub fn find_project_root(fs: &dyn FileSystem, entries: &Vec<PathId>, cwd: PathId
       "yarn.lock",
       "package-lock.json",
       "pnpm-lock.yaml",
+      "bun.lock",
+      "bun.lockb",
       ".git",
       ".hg",
     ] {
@@ -2608,6 +2610,32 @@ mod tests {
     fs.write(PathId::new(&test_path("/root/src/a.js")), b"")
       .unwrap();
     Arc::new(fs)
+  }
+
+  #[test]
+  fn find_project_root_recognizes_bun_lockfiles() {
+    for lockfile in ["bun.lock", "bun.lockb"] {
+      let fs = MemoryFileSystem::new();
+      fs.create_dir_all(PathId::new(&test_path("/root/app/src")))
+        .unwrap();
+      fs.write(PathId::new(&test_path("/root/package-lock.json")), b"")
+        .unwrap();
+      fs.write(
+        PathId::new(&test_path(&format!("/root/app/{lockfile}"))),
+        b"",
+      )
+      .unwrap();
+      fs.write(PathId::new(&test_path("/root/app/src/a.js")), b"")
+        .unwrap();
+
+      let entries = vec![PathId::new(&test_path("/root/app/src/a.js"))];
+      let root = super::find_project_root(
+        &fs,
+        &entries,
+        PathId::new(&test_path("/root/app")),
+      );
+      assert_eq!(root, PathId::new(&test_path("/root/app")));
+    }
   }
 
   #[test]
