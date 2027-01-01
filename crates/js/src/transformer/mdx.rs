@@ -245,6 +245,18 @@ impl VisitMut for DependencyVisitor {
             && !specifier.value.starts_with("?")
             && !specifier.value.starts_with("#")
           {
+            if element == "a" {
+              // Check for virtual paths
+              let path = specifier
+                .value
+                .as_str()
+                .and_then(|s| s.split_once('#'))
+                .map_or(specifier.value.as_str().unwrap_or(""), |p| p.0);
+              if path.rfind('.').unwrap_or(0) <= path.rfind('/').unwrap_or(0) {
+                continue;
+              }
+            }
+
             prop.value = Some(JSXAttrValue::JSXExprContainer(JSXExprContainer {
               expr: JSXExpr::Expr(Box::new(Expr::Call(CallExpr {
                 callee: Callee::Expr(Box::new(Expr::Ident(Ident::new_no_ctxt(
