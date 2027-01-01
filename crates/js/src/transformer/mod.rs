@@ -47,7 +47,7 @@ use parcel_macros::{MacroCallback, MacroError, Macros};
 use rustc_hash::FxHashSet;
 
 use crate::runtime_modules::{EsmHelpers, REACT_REFRESH};
-pub use comments::ModuleComments;
+pub use comments::{ModuleComments, is_annotation};
 use react_compiler::react_compiler;
 use react_lazy::ReactLazy;
 pub use swc_core::ecma::preset_env::{Version, Versions};
