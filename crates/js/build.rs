@@ -40,6 +40,7 @@ const RUNTIME_GLOBALS: &[(&str, &str)] = &[
   ("$parcel$exportAll", "a"),
   ("$parcel$interopDefault", "i"),
   ("$parcel$defineInteropFlag", "f"),
+  ("$parcel$interopNamespace", "n"),
 ];
 
 fn main() {

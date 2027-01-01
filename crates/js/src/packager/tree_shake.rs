@@ -73,6 +73,8 @@ pub enum ResolvedSymbol<'a> {
   EsmDefault,
   Split(&'a str),
   Symbol(&'a str),
+  /// A namespace object from a CommonJS module (see `$parcel$interopNamespace`).
+  CjsNamespace,
 }
 
 impl<'a> serde::Serialize for ResolvedSymbol<'a> {
@@ -82,6 +84,7 @@ impl<'a> serde::Serialize for ResolvedSymbol<'a> {
   {
     match self {
       ResolvedSymbol::EsmDefault => "default".serialize(serializer),
+      ResolvedSymbol::CjsNamespace => "cjsNamespace".serialize(serializer),
       ResolvedSymbol::Split(s) | ResolvedSymbol::Symbol(s) => s.serialize(serializer),
     }
   }
@@ -513,6 +516,18 @@ impl<'a> TreeShake<'a> {
     }
   }
 
+  fn interop_namespace_expr(&self, id: &ModuleId<'_>) -> Expr {
+    quote!(
+      "$interopNamespace($required)" as Expr,
+      interopNamespace: Ident = Ident::new(
+        EsmHelpers::INTEROP_NAMESPACE.function().into(),
+        DUMMY_SP,
+        SyntaxContext::empty().apply_mark(self.unresolved_mark),
+      ),
+      required: Expr = self.require_call(id),
+    )
+  }
+
   /// Makes a `require` call's callee and its argument `expr` require the module `id`.
   fn set_required(&self, callee: &mut Callee, expr: &mut Expr, id: &ModuleId<'_>) {
     // Only the runtime's require has a relative form; `import()` doesn't.
@@ -730,9 +745,19 @@ impl<'a> VisitMut for TreeShake<'a> {
               // A namespace resolution already contains every export from this dependency,
               // including symbols that were resolved to a more specific asset. Keep the
               // namespace object intact so its property getters preserve live bindings.
-              if let Some((_, id, _)) = symbols.iter().find(|(key, _, _)| *key == "*") {
+              if let Some((_, id, exp)) = symbols.iter().find(|(key, _, _)| *key == "*")
+                && !matches!(exp, ResolvedSymbol::CjsNamespace)
+              {
                 self.set_required(&mut call.callee, expr, id);
                 return;
+              }
+
+              if symbols
+                .iter()
+                .any(|(_, _, exp)| matches!(exp, ResolvedSymbol::CjsNamespace))
+              {
+                self.helpers |=
+                  EsmHelpers::INTEROP_NAMESPACE | EsmHelpers::EXPORT | EsmHelpers::EXPORT_ALL;
               }
 
               // The object stands in for the dependency's ES module namespace. Its `default`
@@ -774,6 +799,7 @@ impl<'a> VisitMut for TreeShake<'a> {
                     };
                     let required = self.require_call(id);
                     let prop = match exp {
+                      ResolvedSymbol::CjsNamespace => value(self.interop_namespace_expr(id)),
                       // A getter alone would delay initialization until the first
                       // read, after subsequent static imports. Synchronous parts
                       // publish immutable bindings, so read them immediately.

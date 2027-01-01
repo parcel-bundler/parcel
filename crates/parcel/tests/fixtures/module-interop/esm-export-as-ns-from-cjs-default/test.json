@@ -1,0 +1,5 @@
+{
+  "description": "export * as ns from a CJS module with exports.default gives ns.default as module.exports",
+  "input": "index.js",
+  "output": ["object", "function"]
+}
