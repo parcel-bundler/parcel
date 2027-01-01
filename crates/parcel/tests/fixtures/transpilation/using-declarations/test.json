@@ -1,0 +1,10 @@
+{
+  "description": "should parse using and await using declarations in JavaScript",
+  "input": "index.js",
+  "bundles": [
+    {
+      "assets": ["index.js"],
+      "contains": ["using file =", "await using connection ="]
+    }
+  ]
+}
