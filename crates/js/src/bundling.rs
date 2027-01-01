@@ -351,7 +351,8 @@ pub fn module_parts(
       },
       globals: ast.globals.clone(),
       source_map: ast.source_map.clone(),
-      comments: Default::default(),
+      // Annotations on the declarations, which the minifier reads.
+      comments: ast.comments.clone(),
       global_mark: ast.global_mark,
       unresolved_mark: ast.unresolved_mark,
     };
@@ -485,6 +486,7 @@ impl Body {
       symbol: symbol.clone(),
       owners: Vec::new(),
       resolved,
+      members: None,
     });
   }
 }

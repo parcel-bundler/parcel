@@ -287,6 +287,8 @@ pub fn tree_shake<'a>(
     }
 
     ast.program = module;
+    // The minifier has read the annotations, which would otherwise be printed.
+    ast.comments = Default::default();
     shake.helpers
   })
 }
@@ -758,11 +760,23 @@ impl<'a> VisitMut for TreeShake<'a> {
                   EsmHelpers::INTEROP_NAMESPACE | EsmHelpers::EXPORT | EsmHelpers::EXPORT_ALL;
               }
 
+              // The object stands in for the dependency's ES module namespace. Its `default`
+              // getter already returns the default export, so mark it as an ES module for the
+              // importer's default interop to read `default` rather than use the whole object.
+              let es_module_flag = symbols
+                .iter()
+                .any(|(key, _, _)| *key == "default")
+                .then(|| {
+                  PropOrSpread::Prop(Box::new(Prop::KeyValue(KeyValueProp {
+                    key: PropName::Ident("__esModule".into()),
+                    value: Box::new(true.into()),
+                  })))
+                });
               *node = Expr::Object(ObjectLit {
                 span: DUMMY_SP,
-                props: symbols
-                  .iter()
-                  .map(|(key, id, exp)| {
+                props: es_module_flag
+                  .into_iter()
+                  .chain(symbols.iter().map(|(key, id, exp)| {
                     let key = || PropName::Str((*key).into());
                     let value = |expr| {
                       Prop::KeyValue(KeyValueProp {
@@ -810,7 +824,7 @@ impl<'a> VisitMut for TreeShake<'a> {
                       )]),
                     };
                     PropOrSpread::Prop(Box::new(prop))
-                  })
+                  }))
                   .collect(),
               });
             }

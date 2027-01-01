@@ -124,6 +124,8 @@ pub fn minify_script(ast: &mut Ast) {
       body: script.body.into_iter().map(ModuleItem::Stmt).collect(),
       shebang: script.shebang,
     };
+    // The minifier has read the annotations, which would otherwise be printed.
+    ast.comments = Default::default();
   });
   ast.finalize();
 }

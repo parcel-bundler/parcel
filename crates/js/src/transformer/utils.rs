@@ -300,7 +300,6 @@ pub enum BailoutReason {
   ModuleReassignment,
   NonStaticDynamicImport,
   NonStaticAccess,
-  ThisInExport,
 }
 
 impl BailoutReason {
@@ -349,10 +348,6 @@ impl BailoutReason {
       BailoutReason::NonStaticAccess => (
         "Non-static access of an `import` or `require`. This causes all exports of the resolved module to be included.",
         "https://parceljs.org/features/tree-shaking/#dynamic-member-accesses",
-      ),
-      BailoutReason::ThisInExport => (
-        "Module contains `this` access of an exported value. This disables tree shaking for the module and its dependencies.",
-        "https://parceljs.org/features/tree-shaking/#avoiding-bail-outs",
       ),
     }
   }

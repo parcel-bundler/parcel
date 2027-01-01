@@ -1,8 +1,10 @@
-use std::collections::HashSet;
+use std::{borrow::Cow, collections::HashSet};
+
+use rayon::prelude::*;
 
 use crate::{
-  BundleBehavior, Diagnostic, DiagnosticList, ParcelOptions, asset_graph::AssetGraph,
-  bundle_graph::BundleGraph, config::ParcelConfig, namer::name,
+  AssetIds, BuildMode, BundleBehavior, Diagnostic, DiagnosticList, ParcelOptions,
+  asset_graph::AssetGraph, bundle_graph::BundleGraph, config::ParcelConfig, namer::name,
 };
 
 pub trait Bundler: Send + Sync {
@@ -20,6 +22,23 @@ pub fn bundle<'a>(
 ) -> Result<BundleGraph<'a>, DiagnosticList> {
   let mut bundle_graph = config.bundler.bundle(asset_graph, options)?;
   bundle_graph.project_root = options.project_root.clone();
+
+  // Production ids are assigned once the bundler has added any assets of its own (such as
+  // export splitting's parts), so each asset is hashed once. Development builds assign them
+  // incrementally in `AssetGraphBuilder` instead, so assets keep their ids across rebuilds.
+  if options.mode == BuildMode::Production {
+    let project_root = &options.project_root;
+    let mut ids = AssetIds::default();
+    ids.assign_short(
+      bundle_graph
+        .asset_graph
+        .assets
+        .par_iter()
+        .map(|asset| asset.id_u64(project_root))
+        .collect(),
+    );
+    bundle_graph.asset_graph.asset_ids = Cow::Owned(ids);
+  }
 
   let mut seen_bundles = HashSet::new();
   let mut duplicate_bundles = HashSet::new();
