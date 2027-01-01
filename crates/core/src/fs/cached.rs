@@ -155,6 +155,41 @@ impl CachedFileSystem {
   pub fn clear(&self) {
     self.paths.pin().clear();
   }
+
+  /// Returns paths whose cached symlink target no longer matches the file system.
+  ///
+  /// Retargeting a symlink (`rm link && ln -s other`) replaces the link without changing the
+  /// resolved target file's metadata, so file-only cache validation misses it. Comparing the cached
+  /// [`read_link`](FileSystem::read_link) result detects that case.
+  fn symlink_target_changed(&self, path: PathId, entry: &CacheEntry) -> bool {
+    let Some(cached) = entry.read_link.get() else {
+      return false;
+    };
+    let is_symlink = entry
+      .kind
+      .get()
+      .copied()
+      .unwrap_or_else(|| self.inner.kind(path))
+      .contains(FileKind::IS_SYMLINK);
+    if !is_symlink {
+      return false;
+    }
+    !matches!(
+      self.inner.read_link(path),
+      Ok(fresh) if fresh == *cached
+    )
+  }
+
+  pub fn retargeted_symlinks(&self) -> Vec<PathId> {
+    let paths = self.paths.pin();
+    let mut retargeted = Vec::new();
+    for (path, PathEntry(entry)) in paths.iter() {
+      if self.symlink_target_changed(*path, entry) {
+        retargeted.push(*path);
+      }
+    }
+    retargeted
+  }
 }
 
 impl FileSystem for CachedFileSystem {
@@ -182,11 +217,22 @@ impl FileSystem for CachedFileSystem {
   }
 
   fn read_link(&self, path: PathId) -> Result<PathId> {
-    let entry = self.entry(path);
-    if let Some(link) = entry.read_link.get() {
-      return Ok(*link);
+    {
+      let paths = self.paths.pin();
+      if let Some(PathEntry(entry)) = paths.get(&path) {
+        if let Some(link) = entry.read_link.get() {
+          match self.inner.read_link(path) {
+            Ok(fresh) if fresh == *link => return Ok(*link),
+            _ => {
+              drop(paths);
+              self.invalidate([path]);
+            }
+          }
+        }
+      }
     }
     let result = self.inner.read_link(path)?;
+    let entry = self.entry(path);
     let _ = entry.read_link.set(result);
     Ok(result)
   }
@@ -538,7 +584,7 @@ mod tests {
   /// A mock file system with an explicit symlink table, for testing incremental canonicalization
   /// deterministically (without touching the real file system).
   struct SymlinkFileSystem {
-    links: std::collections::HashMap<PathBuf, PathBuf>,
+    links: std::sync::RwLock<std::collections::HashMap<PathBuf, PathBuf>>,
     read_link_calls: AtomicUsize,
   }
 
@@ -548,7 +594,7 @@ mod tests {
     }
     fn kind(&self, path: PathId) -> FileKind {
       path.with_path(|path| {
-        if self.links.contains_key(path) {
+        if self.links.read().unwrap().contains_key(path) {
           FileKind::IS_FILE | FileKind::IS_SYMLINK
         } else {
           FileKind::IS_DIR
@@ -566,13 +612,16 @@ mod tests {
       path.with_path(|path| {
         let target = self
           .links
+          .read()
+          .unwrap()
           .get(path)
+          .cloned()
           .ok_or_else(|| Error::new(ErrorKind::NotFound, "not a symlink"))?;
         // Resolve relative link targets against the link's directory, matching `OsFileSystem`.
         let resolved = if target.is_absolute() {
-          normalize_path(target)
+          normalize_path(&target)
         } else {
-          resolve_path(path, target)
+          resolve_path(path, &target)
         };
         Ok(PathId::new(&resolved))
       })
@@ -606,7 +655,7 @@ mod tests {
       .map(|(from, to)| (test_path(from), test_path(to)))
       .collect();
     let inner = Arc::new(SymlinkFileSystem {
-      links,
+      links: std::sync::RwLock::new(links),
       read_link_calls: AtomicUsize::new(0),
     });
     let fs = CachedFileSystem::new(inner.clone());
@@ -650,5 +699,21 @@ mod tests {
       fs.canonicalize(pid("/a")).is_err(),
       "a circular symlink must error rather than loop forever"
     );
+  }
+
+  #[test]
+  fn retargeted_symlinks_detects_changed_link_target() {
+    let (inner, fs) = symlink_fs(&[("/dir/link", "../a")]);
+    assert_eq!(fs.canonicalize(pid("/dir/link")).unwrap(), pid("/a"));
+    assert!(fs.retargeted_symlinks().is_empty());
+
+    inner
+      .links
+      .write()
+      .unwrap()
+      .insert(test_path("/dir/link"), test_path("../b"));
+    assert_eq!(fs.retargeted_symlinks(), vec![pid("/dir/link")]);
+    fs.invalidate(fs.retargeted_symlinks());
+    assert_eq!(fs.canonicalize(pid("/dir/link")).unwrap(), pid("/b"));
   }
 }
