@@ -1018,6 +1018,8 @@ fn parse(
       decorators: config.decorators,
       import_attributes: true,
       allow_return_outside_function: true,
+      // `using` and `await using` declarations, which swc always parses in TypeScript.
+      explicit_resource_management: true,
       ..Default::default()
     })
   };
@@ -1427,5 +1429,72 @@ mod tests {
         .iter()
         .all(|context| *context != SyntaxContext::empty())
     );
+  }
+
+  fn transform_javascript(code: &str) -> TransformAstResult {
+    transform_to_ast(
+      Config {
+        filename: PathId::new(Path::new("index.js")),
+        project_root: PathId::new(Path::new("/")),
+        code: code.as_bytes().to_vec(),
+        ..Default::default()
+      },
+      &parcel_core::MemoryFileSystem::new(),
+      None,
+    )
+    .unwrap()
+  }
+
+  fn printed_code(result: &TransformAstResult) -> String {
+    let (code, _) = result.ast.to_code(false, None, false).unwrap();
+    String::from_utf8(code).unwrap()
+  }
+
+  #[test]
+  fn parses_using_declarations() {
+    let result = transform_javascript(
+      r#"
+        function run(resource) {
+          using file = resource();
+          return file;
+        }
+        run(getResource);
+      "#,
+    );
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    let code = printed_code(&result);
+    assert!(code.contains("using file = resource()"), "{code}");
+  }
+
+  #[test]
+  fn parses_await_using_declarations() {
+    let result = transform_javascript(
+      r#"
+        async function run(resource) {
+          await using connection = await resource();
+          return connection;
+        }
+        run(connect);
+      "#,
+    );
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    let code = printed_code(&result);
+    assert!(
+      code.contains("await using connection = await resource()"),
+      "{code}"
+    );
+  }
+
+  #[test]
+  fn using_remains_an_identifier() {
+    let result = transform_javascript(
+      r#"
+        const using = (value) => value + 1;
+        console.log(using(1));
+      "#,
+    );
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    let code = printed_code(&result);
+    assert!(code.contains("const using ="), "{code}");
   }
 }
