@@ -2039,7 +2039,6 @@ checksum = "d466e9454f08e4a911e14806c24e16fba1b4c121d1ea474396f396069cf949d9"
 dependencies = [
  "equivalent",
  "hashbrown 0.17.1",
- "rayon",
  "serde",
  "serde_core",
 ]
@@ -2225,6 +2224,47 @@ dependencies = [
 ]
 
 [[package]]
+name = "kamadak-exif"
+version = "0.6.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8772c92c0f41c4a672cbdee6728253e5ae8fcc1c5eb5c6c676579565684bbf68"
+dependencies = [
+ "mutate_once",
+]
+
+[[package]]
+name = "lastpng"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e96125db9f634c71ce90bef9cd1416f89dceb38d5edbc7e17250f95e9e9098bd"
+dependencies = [
+ "crc32fast",
+ "lastpng-deflate",
+]
+
+[[package]]
+name = "lastpng-cli"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9600f59b62c6b39c384a2523d6a963c0b793dd8596d50c095e7698148f01928d"
+dependencies = [
+ "clap",
+ "crc32fast",
+ "kamadak-exif",
+ "lastpng",
+ "png",
+ "rayon",
+ "tempfile",
+ "walkdir",
+]
+
+[[package]]
+name = "lastpng-deflate"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8762c227096fe5af7e989172e5b052b1f7bdf2e63471b786d57447cb39cdb63a"
+
+[[package]]
 name = "lazy_static"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2241,23 +2281,6 @@ name = "libc"
 version = "0.2.189"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3eaf3ede3fee6db1a4c2ee091bf8a8b4dccdc6d17f656fb07896ee72867612f2"
-
-[[package]]
-name = "libdeflate-sys"
-version = "1.26.1"
-source = "git+https://github.com/devongovett/libdeflater?branch=parallel#9bf65c02052b972151d40866c2fff5eab36d8ddd"
-dependencies = [
- "cc",
-]
-
-[[package]]
-name = "libdeflater"
-version = "1.26.1"
-source = "git+https://github.com/devongovett/libdeflater?branch=parallel#9bf65c02052b972151d40866c2fff5eab36d8ddd"
-dependencies = [
- "libdeflate-sys",
- "rayon",
-]
 
 [[package]]
 name = "libfuzzer-sys"
@@ -2562,6 +2585,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "mutate_once"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "13d2233c9842d08cfe13f9eac96e207ca6a2ea10b80259ebe8ad0268be27d2af"
+
+[[package]]
 name = "napi"
 version = "2.16.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2855,19 +2884,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "oxipng"
-version = "10.2.1"
-source = "git+https://github.com/devongovett/oxipng?branch=parallel-deflate#ef7589cc9571694a7dd87b62c2eaac653b0ff78b"
-dependencies = [
- "indexmap 2.14.0",
- "libdeflater",
- "log",
- "rayon",
- "rgb",
- "rustc-hash",
-]
-
-[[package]]
 name = "oxvg_ast"
 version = "0.0.9"
 source = "git+https://github.com/devongovett/oxvg.git?branch=attr-id-index#a833165590d57c57b8eb7ab331cb58350b2efa19"
@@ -3026,6 +3042,7 @@ dependencies = [
  "flate2",
  "glob-match",
  "httparse",
+ "image",
  "indexmap 2.14.0",
  "is-macro",
  "json-sourcemap",
@@ -3180,9 +3197,9 @@ version = "0.1.0"
 dependencies = [
  "fast_image_resize",
  "image",
+ "lastpng-cli",
  "mozjpeg",
  "mozjpeg-sys",
- "oxipng",
  "parcel-core",
  "webp",
 ]

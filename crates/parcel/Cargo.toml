@@ -74,6 +74,7 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [dev-dependencies]
+image = { version = "0.25.9", default-features = false, features = ["png"] }
 lightningcss = { version = "1.0.0-alpha.72", default-features = false, features = [
   "into_owned",
   "visitor",
