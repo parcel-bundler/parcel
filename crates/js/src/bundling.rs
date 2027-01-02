@@ -363,6 +363,8 @@ pub fn module_parts(
       },
       source_size,
       declaration_graph: None,
+      // Parts only have the declarations their exports use.
+      pure_initializers: Vec::new(),
       used_esm_helpers: content.used_esm_helpers,
       esm_prologue_len,
       directives: Vec::new(),

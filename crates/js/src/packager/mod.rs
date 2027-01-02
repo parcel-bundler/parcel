@@ -1,4 +1,4 @@
-use std::{fmt::Write, sync::Arc};
+use std::{collections::HashSet, fmt::Write, sync::Arc};
 
 use crate::transformer::{
   Ast,
@@ -12,7 +12,8 @@ use rayon::iter::{IndexedParallelIterator, IntoParallelRefIterator, ParallelIter
 use swc_core::{
   common::{DUMMY_SP, SyntaxContext},
   ecma::ast::{
-    Expr, Ident, ImportDecl, ImportSpecifier, ImportStarAsSpecifier, ModuleDecl, ModuleItem,
+    Decl, Expr, Id, Ident, ImportDecl, ImportSpecifier, ImportStarAsSpecifier, ModuleDecl,
+    ModuleItem, Pat, Stmt,
   },
   quote, quote_expr,
 };
@@ -645,6 +646,34 @@ impl<'a> RenderedModule<'a> {
   }
 }
 
+/// Replaces the initializers of variables that only unrequested exports use with undefined, e.g.
+/// `once(() => 1)` in `export const a = /* @__PURE__ */ once(() => 1)`. What they import may have been
+/// removed already, so they can't be left to run if the minifier doesn't remove them, e.g. because
+/// they refer to each other.
+fn remove_unused_initializers(ast: &mut Ast, content: &JsContent, asset: &Asset) {
+  let unused: HashSet<&Id> = (content.pure_initializers.iter())
+    .filter(|initializer| {
+      !(initializer.owners.iter()).any(|&owner| asset.symbols.is_owner_requested(owner))
+    })
+    .map(|initializer| &initializer.binding)
+    .collect();
+  if unused.is_empty() {
+    return;
+  }
+  for item in &mut ast.program.body {
+    let ModuleItem::Stmt(Stmt::Decl(Decl::Var(var))) = item else {
+      continue;
+    };
+    for decl in &mut var.decls {
+      if let Pat::Ident(name) = &decl.name
+        && unused.contains(&name.to_id())
+      {
+        decl.init = Some(Expr::undefined(DUMMY_SP));
+      }
+    }
+  }
+}
+
 fn render_asset_module<'a>(
   asset: &Asset,
   id: ModuleId<'a>,
@@ -683,6 +712,7 @@ fn render_asset_module<'a>(
   }
 
   let mut ast = content.ast()?.clone();
+  remove_unused_initializers(&mut ast, content, asset);
   if is_async {
     // The runtime's module evaluator runs it (see `tla-runtime.js`).
     wrap_async_module(

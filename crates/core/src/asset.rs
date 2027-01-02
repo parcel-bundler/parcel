@@ -552,7 +552,7 @@ impl AssetSymbols {
   }
 
   /// Whether an import owner is requested. An owner the asset doesn't export always is.
-  fn is_owner_requested(&self, owner: u32) -> bool {
+  pub fn is_owner_requested(&self, owner: u32) -> bool {
     self
       .exports
       .get(owner as usize)

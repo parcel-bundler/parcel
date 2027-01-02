@@ -116,6 +116,9 @@ pub struct Collect {
   declarations: Vec<Option<Id>>,
   /// Statements that must run whenever the module is evaluated.
   initialization: Vec<u32>,
+  /// Variables whose initializers run when the module is evaluated, but have no side effects.
+  /// Some may turn out to have to run (see `initialization`).
+  pure_initializers: Vec<u32>,
   /// Local PURE callees and the initializers that invoke them.
   pure_calls: HashMap<u32, Vec<u32>>,
   /// The top-level declaration being visited (see `owned`).
@@ -161,6 +164,7 @@ impl Collect {
       owned: HashMap::new(),
       declarations: Vec::new(),
       initialization: Vec::new(),
+      pure_initializers: Vec::new(),
       pure_calls: HashMap::new(),
       declaration: None,
       export_owner: None,
@@ -196,13 +200,18 @@ impl Collect {
     self.into_symbols_and_graph(dep_index, &[]).0
   }
 
-  /// The module's symbols and the dependencies between movable declarations.
+  /// The module's symbols, the dependencies between movable declarations, and the initializers to
+  /// remove along with the exports that use them.
   /// `dep_index` returns the index of the dependency an import source refers to.
   pub fn into_symbols_and_graph(
     self,
     dep_index: impl Fn(&JsWord) -> u32,
     body: &[ModuleItem],
-  ) -> (AssetSymbols, Option<Box<DeclarationGraph>>) {
+  ) -> (
+    AssetSymbols,
+    Option<Box<DeclarationGraph>>,
+    Vec<PureInitializer>,
+  ) {
     // Exports are only removed from static ES modules.
     let find_import_owners =
       self.find_import_owners && self.is_esm && !self.has_cjs_exports && self.is_static();
@@ -218,7 +227,8 @@ impl Collect {
       self_references,
       owned,
       declarations,
-      initialization,
+      mut initialization,
+      pure_initializers,
       has_cjs_exports,
       ..
     } = self;
@@ -317,11 +327,18 @@ impl Collect {
     // The index of each of the module's own exports, by name.
     let mut export_indices: HashMap<JsWord, u32> = HashMap::new();
     // The exports each top-level declaration is exported as.
-    let declaration_indices: HashMap<&JsWord, usize> = declarations
-      .iter()
-      .enumerate()
-      .filter_map(|(index, id)| id.as_ref().map(|id| (&id.0, index)))
-      .collect();
+    let mut declaration_indices: HashMap<&JsWord, usize> = HashMap::new();
+    let mut has_ambiguous_exports = false;
+    for (index, id) in declarations.iter().enumerate() {
+      if let Some(id) = id
+        && let Some(other) = declaration_indices.insert(&id.0, index)
+      {
+        // The module also declares the name of a generated variable (see `declare_default_export`).
+        // Exports only have names, so either may be the one exported. Keep both.
+        has_ambiguous_exports = true;
+        initialization.extend([other as u32, index as u32]);
+      }
+    }
     let mut declaration_exports: Vec<Vec<u32>> = vec![Vec::new(); declarations.len()];
     for (exported_name, export) in exports {
       let exported = SymbolName::from(exported_name.as_str());
@@ -362,8 +379,10 @@ impl Collect {
     // An import read only by movable declarations is needed exactly when
     // an export using one of those declarations is requested.
     let mut graph = None;
+    let mut owned_initializers = Vec::new();
     if find_import_owners {
       if symbols.exports.len() > 1
+        && !has_ambiguous_exports
         && symbols.indirect.is_empty()
         && exports_all.is_empty()
         && !has_unused_dynamic_import
@@ -384,6 +403,15 @@ impl Collect {
         graph.dependencies = dependencies;
         graph.initialization = initialization;
       }
+      owned_initializers = pure_initializers
+        .into_iter()
+        .filter_map(|decl| {
+          Some(PureInitializer {
+            binding: declarations[decl as usize].clone()?,
+            owners: owners[decl as usize].clone()?,
+          })
+        })
+        .collect();
       let mut needed = Vec::with_capacity(symbols.imports.len());
       for (import, local) in symbols.imports.iter_mut().zip(import_locals) {
         let using = match local.and_then(|local| owned.get(local)) {
@@ -477,7 +505,7 @@ impl Collect {
       graph.import_users = users.into_iter().map(|(users, _)| users).collect();
     }
 
-    (symbols, graph)
+    (symbols, graph, owned_initializers)
   }
 }
 
@@ -1500,8 +1528,11 @@ impl Collect {
                 if var.kind != VarDeclKind::Const && default_export != Some(id!(name.id)) {
                   continue;
                 }
+                let decl = self.declarations.len() as u32;
                 if !self.pure_initializer(init, comments) {
-                  self.initialization.push(self.declarations.len() as u32);
+                  self.initialization.push(decl);
+                } else if !matches!(init.unwrap_parens(), Expr::Lit(_)) {
+                  self.pure_initializers.push(decl);
                 }
               }
               self.add_declaration(id!(name.id));
@@ -1749,6 +1780,16 @@ pub fn declare_default_export(module: &mut Module) -> Option<Id> {
     ],
   );
   Some(id)
+}
+
+/// A top-level variable whose initializer has no side effects, but runs when the module is evaluated,
+/// e.g. `const a = /* @__PURE__ */ foo()`. Once none of its owners are requested, neither are the
+/// imports only it uses, so it can no longer run.
+#[derive(Debug)]
+pub struct PureInitializer {
+  pub binding: Id,
+  /// The exports that use the variable (see `ImportedSymbol::owners`). If empty, nothing does.
+  pub owners: Vec<u32>,
 }
 
 /// Edges between movable top-level declarations, indexed in lowered source order.
