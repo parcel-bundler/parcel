@@ -279,6 +279,18 @@ fn test_text_decoder_invalid_utf8() {
 }
 
 #[test]
+fn test_text_decoder_fatal_invalid_utf8() {
+  run(
+    r#"
+    import assert from 'assert';
+    const decoder = new TextDecoder('utf-8', {fatal: true});
+    assert.equal(decoder.decode(new Uint8Array([0xef, 0xbb, 0xbf, 0xc3, 0xa9])), 'é');
+    assert.throws(() => decoder.decode(new Uint8Array([0xc3, 0x28])), TypeError);
+    "#,
+  );
+}
+
+#[test]
 fn test_url_path() {
   run(
     r#"
