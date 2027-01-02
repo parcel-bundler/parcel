@@ -27,8 +27,8 @@ use std::{
   sync::Arc,
 };
 
-pub use collect::DeclarationGraph;
 use collect::{Collect, declare_default_export, import_namespace};
+pub use collect::{DeclarationGraph, PureInitializer};
 use define_replacer::DefineReplacer;
 pub use dependency_collector::{DependencyKind, dependency_collector};
 use env_replacer::*;
@@ -301,6 +301,8 @@ pub struct TransformAstResult {
   /// The symbols the module imports and exports, referring to `dependencies` by index.
   pub symbols: AssetSymbols,
   pub(crate) declaration_graph: Option<Box<DeclarationGraph>>,
+  /// The initializers to remove when none of the exports that use them are requested.
+  pub(crate) pure_initializers: Vec<PureInitializer>,
   /// How the module exports its symbols, if they could be statically analyzed.
   pub flags: AssetFlags,
   /// The index of the dependency on the React Server Components runtime, if any.
@@ -904,7 +906,12 @@ pub fn transform_to_ast(
             result.dependencies.push(dependency);
           }
 
-          (result.symbols, result.flags, result.declaration_graph) = asset_symbols(
+          (
+            result.symbols,
+            result.flags,
+            result.declaration_graph,
+            result.pure_initializers,
+          ) = asset_symbols(
             collect,
             &result.dependencies,
             &runtime_dependencies,
@@ -959,8 +966,13 @@ fn asset_symbols(
   dependencies: &[Dependency],
   runtime_dependencies: &[u32],
   body: &[ModuleItem],
-) -> (AssetSymbols, AssetFlags, Option<Box<DeclarationGraph>>) {
-  let (mut symbols, flags, graph) = if collect.is_static() {
+) -> (
+  AssetSymbols,
+  AssetFlags,
+  Option<Box<DeclarationGraph>>,
+  Vec<PureInitializer>,
+) {
+  let (mut symbols, flags, graph, initializers) = if collect.is_static() {
     let flags = collect.asset_flags();
     let indices: HashMap<&str, u32> = dependencies
       .iter()
@@ -970,8 +982,9 @@ fn asset_symbols(
         (key, index as u32)
       })
       .collect();
-    let (symbols, graph) = collect.into_symbols_and_graph(|source| indices[source.as_str()], body);
-    (symbols, flags, graph)
+    let (symbols, graph, initializers) =
+      collect.into_symbols_and_graph(|source| indices[source.as_str()], body);
+    (symbols, flags, graph, initializers)
   } else {
     // Could not statically analyze symbols. Assume everything is imported.
     let mut symbols = AssetSymbols::default();
@@ -983,7 +996,7 @@ fn asset_symbols(
         import_namespace(&mut symbols, index as u32);
       }
     }
-    (symbols, AssetFlags::empty(), None)
+    (symbols, AssetFlags::empty(), None, Vec::new())
   };
 
   for &dep_index in runtime_dependencies {
@@ -992,7 +1005,7 @@ fn asset_symbols(
   symbols.imports.sort_by_key(|symbol| symbol.dep_index);
   symbols.indirect.sort_by_key(|symbol| symbol.dep_index);
   symbols.star.sort_by_key(|symbol| symbol.dep_index);
-  (symbols, flags, graph)
+  (symbols, flags, graph, initializers)
 }
 
 pub type ParseResult<T> = Result<T, Vec<Error>>;

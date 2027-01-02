@@ -338,6 +338,14 @@ impl Transformer for JsTransformer {
       } else {
         None
       },
+      pure_initializers: (res.pure_initializers.into_iter())
+        .map(|mut initializer| {
+          for owner in &mut initializer.owners {
+            *owner += export_offset;
+          }
+          initializer
+        })
+        .collect(),
       output,
       shebang: res.shebang,
       directives,

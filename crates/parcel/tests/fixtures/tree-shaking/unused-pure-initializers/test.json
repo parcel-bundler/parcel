@@ -1,0 +1,131 @@
+[
+  {
+    "description": "unused pure initializers: a chain of unused exports doesn't run",
+    "input": "chain-index.js",
+    "options": {
+      "mode": "production"
+    },
+    "output": "chain",
+    "sideEffects": [
+      "chain"
+    ]
+  },
+  {
+    "description": "unused pure initializers: unused exports of a module imported for its side effects don't run",
+    "input": "side-effect-import.js",
+    "options": {
+      "mode": "production"
+    },
+    "output": "done",
+    "sideEffects": [
+      "loaded"
+    ],
+    "bundles": [
+      {
+        "type": "js",
+        "assets": [
+          "loaded.js",
+          "side-effect-import.js",
+          "utils.js"
+        ],
+        "notContains": [
+          "unused-sentinel"
+        ]
+      }
+    ]
+  },
+  {
+    "description": "unused pure initializers: unused exports that refer to each other don't run",
+    "input": "cycle-index.js",
+    "options": {
+      "mode": "production"
+    },
+    "output": "cycle",
+    "sideEffects": [
+      "cycle"
+    ]
+  },
+  {
+    "description": "unused pure initializers: a long chain of unused exports doesn't run",
+    "input": "long-chain-index.js",
+    "options": {
+      "mode": "production"
+    },
+    "output": "long chain",
+    "sideEffects": [
+      "long chain"
+    ]
+  },
+  {
+    "description": "unused pure initializers: side effects in arguments and unannotated calls are kept",
+    "input": "effects-index.js",
+    "options": {
+      "mode": "production"
+    },
+    "output": "effects",
+    "sideEffects": [
+      "argument",
+      "unannotated",
+      "nested"
+    ]
+  },
+  {
+    "description": "unused pure initializers: initializers that used exports need are kept",
+    "input": "used-index.js",
+    "options": {
+      "mode": "production"
+    },
+    "output": "base list",
+    "bundles": [
+      {
+        "type": "js",
+        "assets": [
+          "used-index.js",
+          "used.js",
+          "utils.js"
+        ],
+        "notContains": [
+          "unused-sentinel"
+        ]
+      }
+    ]
+  },
+  {
+    "description": "unused pure initializers: a name shared with the default export is kept",
+    "input": "default-name-index.js",
+    "options": {
+      "mode": "production"
+    },
+    "output": "named"
+  },
+  {
+    "description": "unused pure initializers: both exports sharing a name are kept",
+    "input": "default-name-both.js",
+    "options": {
+      "mode": "production"
+    },
+    "output": [
+      "default",
+      "named"
+    ]
+  },
+  {
+    "description": "unused pure initializers: all are kept when the namespace is used",
+    "input": "namespace.js",
+    "options": {
+      "mode": "production"
+    },
+    "output": "5unused-sentinel/page"
+  },
+  {
+    "description": "unused pure initializers: unused exports of an async module don't run",
+    "input": "async-index.js",
+    "options": {
+      "mode": "production"
+    },
+    "output": "async",
+    "sideEffects": [
+      "async"
+    ]
+  }
+]

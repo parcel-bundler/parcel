@@ -17,6 +17,9 @@ pub use transformer::JsTransformer;
 struct JsContent {
   source_size: usize,
   declaration_graph: Option<Box<transformer::DeclarationGraph>>,
+  /// The initializers to remove when none of the exports that use them are requested (see
+  /// `packager::remove_unused_initializers`).
+  pure_initializers: Vec<transformer::PureInitializer>,
   output: JsOutput,
   shebang: Option<String>,
   directives: Vec<String>,
