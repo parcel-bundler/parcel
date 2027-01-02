@@ -1,0 +1,13 @@
+{
+  "description": "should load CSS files, partials, and indexes from extensionless Sass URLs",
+  "options": {"config": "../.parcelrc"},
+  "input": "index.scss",
+  "bundles": [
+    {
+      "name": "index.css",
+      "type": "css",
+      "assets": ["index.scss"],
+      "contains": [".theme", ".layout", ".component"]
+    }
+  ]
+}
